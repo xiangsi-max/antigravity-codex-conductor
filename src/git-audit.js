@@ -386,9 +386,18 @@ async function buildScopedDiff(cwd, touchedFiles, maxBytes = 32 * 1024, execFile
     };
   }
 
-  const headRef = opts.headBefore || null;
-  let baseRef = headRef;
-  if (!baseRef) {
+  const hasExplicitHeadBefore = Object.prototype.hasOwnProperty.call(opts || {}, "headBefore");
+  const EMPTY_TREE_SHA1 = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+  const EMPTY_TREE_SHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
+  let baseRef = opts.headBefore || null;
+  if (hasExplicitHeadBefore && opts.headBefore === null) {
+    const headCheck = await runGitCommand(root, ["rev-parse", "--verify", "HEAD"], execFileFn, 3000);
+    if (headCheck.ok) {
+      const fmtRes = await runGitCommand(root, ["rev-parse", "--show-object-format"], execFileFn, 3000);
+      const isSha256 = fmtRes.ok && fmtRes.stdout.trim() === "sha256";
+      baseRef = isSha256 ? EMPTY_TREE_SHA256 : EMPTY_TREE_SHA1;
+    }
+  } else if (!baseRef) {
     const headCheck = await runGitCommand(root, ["rev-parse", "--verify", "HEAD"], execFileFn, 3000);
     if (headCheck.ok) baseRef = "HEAD";
   }
@@ -417,6 +426,19 @@ async function buildScopedDiff(cwd, touchedFiles, maxBytes = 32 * 1024, execFile
       shortLines.push(`${code} ${p}`);
       if (code === "??") untracked.push(p);
     }
+  }
+
+  if (baseRef && diffResList[1] && !diffResList[1].ok) {
+    return {
+      available: false,
+      reason: diffResList[1].stderr || "git diff failed against baseline",
+      directory: root,
+      status: shortLines.join("\n"),
+      stat: "",
+      patch: "",
+      truncated: false,
+      scoped: true,
+    };
   }
 
   const statOut = (diffResList[0]?.ok ? diffResList[0].stdout : "").trim();

@@ -72,7 +72,7 @@ function evaluatePreInvocationHook(input, opts = {}) {
     const statePath = resolveStatePath(opts);
     const settings = readConductorSettings(statePath);
     const signature = settings.collaborationEnabled
-      ? `on:${settings.preferredProvider || "auto"}:${settings.preferredModel || "auto"}:${settings.quotaSaverMode ? 1 : 0}:${settings.autoShareSession ? 1 : 0}`
+      ? `on:${settings.preferredProvider || "auto"}:${settings.preferredModel || "auto"}:${settings.fastModel || "auto"}:${settings.quotaSaverMode ? 1 : 0}:${settings.autoShareSession ? 1 : 0}`
       : "off";
 
     const artifactDir =
@@ -80,6 +80,7 @@ function evaluatePreInvocationHook(input, opts = {}) {
     const convId =
       typeof payload.conversationId === "string" ? payload.conversationId.trim() : "";
 
+    let wasUnchanged = false;
     if (artifactDir && convId) {
       const scratchDir = path.join(artifactDir, "scratch");
       const markerPath = path.join(scratchDir, ".codex_collab_hook_state.json");
@@ -95,32 +96,39 @@ function evaluatePreInvocationHook(input, opts = {}) {
         markers = {};
       }
 
-      if (markers[convId] === signature) {
+      wasUnchanged = markers[convId] === signature;
+      if (!settings.collaborationEnabled && wasUnchanged) {
         return {};
       }
 
-      try {
-        fs.mkdirSync(scratchDir, { recursive: true });
-        markers[convId] = signature;
-        // Keep marker map compact
-        const keys = Object.keys(markers);
-        if (keys.length > 50) {
-          for (const oldKey of keys.slice(0, keys.length - 50)) {
-            delete markers[oldKey];
+      if (!wasUnchanged) {
+        try {
+          fs.mkdirSync(scratchDir, { recursive: true });
+          markers[convId] = signature;
+          // Keep marker map compact
+          const keys = Object.keys(markers);
+          if (keys.length > 50) {
+            for (const oldKey of keys.slice(0, keys.length - 50)) {
+              delete markers[oldKey];
+            }
           }
+          fs.writeFileSync(markerPath, JSON.stringify(markers), "utf8");
+        } catch {
+          // Non-fatal if scratch isn't writable
         }
-        fs.writeFileSync(markerPath, JSON.stringify(markers), "utf8");
-      } catch {
-        // Non-fatal if scratch isn't writable
       }
     }
 
-    const modelHint = settings.preferredModel
-      ? `model: ${settings.preferredModel}${settings.fastModel ? `, fastAsk: ${settings.fastModel}` : ""}`
-      : "model: auto";
-    const message = settings.collaborationEnabled
-      ? `[Codex Conductor] Collaboration Mode is ON (provider: ${settings.preferredProvider || "auto"}, ${modelHint}, sharedSession: ${settings.autoShareSession ? "ON" : "OFF"}, quotaSaver: ${settings.quotaSaverMode ? "ON" : "OFF"}). Keep requirements aligned via sessionContext / codex_sync_context so Codex shares context across turns without duplicating full-repo scans.`
-      : "[Codex Conductor] Collaboration Mode is OFF (Antigravity Solo Mode). Work solo as Antigravity only; do NOT call Codex dispatch/review tools unless the user turns Collaboration Mode ON.";
+    const modelHint = `model: ${settings.preferredModel || "auto"}${settings.fastModel ? `, fastAsk: ${settings.fastModel}` : ""}`;
+    let message;
+    if (!settings.collaborationEnabled) {
+      message =
+        "[Codex Conductor] Collaboration Mode is OFF (Antigravity Solo Mode). Work solo as Antigravity only; do NOT call Codex dispatch/review tools unless the user turns Collaboration Mode ON.";
+    } else if (wasUnchanged) {
+      message = `[Codex Conductor] Collaboration ON (${settings.preferredProvider || "auto"}, ${modelHint}). Mandatory gates: sync context (codex_sync_context/sessionContext), delegate non-trivial coding/tests/debugging via codex_dispatch (worktree: true if parallel), and run codex_review/codex_ask before finishing or committing.`;
+    } else {
+      message = `[Codex Conductor] Collaboration Mode is ON (provider: ${settings.preferredProvider || "auto"}, ${modelHint}, sharedSession: ${settings.autoShareSession ? "ON" : "OFF"}, quotaSaver: ${settings.quotaSaverMode ? "ON" : "OFF"}). MANDATORY WORKFLOW: For any non-trivial coding, refactoring, debugging, or multi-file change, sync requirements via codex_sync_context/sessionContext, delegate focused implementation/tests via codex_dispatch (use worktree: true when editing in parallel), and run codex_review or codex_ask before finishing or committing. Do NOT silently complete multi-file engineering work solo.`;
+    }
 
     return {
       injectSteps: [

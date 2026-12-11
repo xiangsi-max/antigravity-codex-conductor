@@ -476,3 +476,138 @@ test("TaskManager honors preferredModel/effort, fastModel on ask(), and shared s
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
   }
 });
+
+test("TaskManager honors autoShareSession opt-out, workspace CWD checks on explicit keys, revised brief injection, dispatch profile/autoApprove options, worktree isolation, and external default safety", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-v071-hardening-"));
+  const dataDir = path.join(tmpDir, "data");
+  const wsOne = path.join(tmpDir, "repo-one");
+  const wsTwo = path.join(tmpDir, "repo-two");
+  fs.mkdirSync(wsOne, { recursive: true });
+  fs.mkdirSync(wsTwo, { recursive: true });
+  const logFile = path.join(tmpDir, "args.jsonl");
+
+  const store = new TaskStore({ dataDir });
+  const sharedSessions = new SharedSessionStore({ dataDir });
+  const extPayloads = [];
+  const externalProviders = new ExternalProviderStore({
+    dataDir,
+    fetchFn: async (_url, init) => {
+      extPayloads.push(JSON.parse(init.body));
+      return {
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        json: async () => ({
+          model: "deepseek-reasoner",
+          choices: [{ message: { content: "External mock reply" } }],
+          usage: { prompt_tokens: 10, completion_tokens: 5 },
+        }),
+      };
+    },
+  });
+  externalProviders.upsert({
+    id: "deepseek",
+    name: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    apiKey: "sk-test-123456",
+    defaultModel: "deepseek-reasoner",
+  });
+
+  const resolver = () => ({
+    ok: true,
+    executable: process.execPath,
+    spawnCommand: process.execPath,
+    spawnPrefixArgs: [MOCK_CODEX],
+    needsShellFallback: false,
+    source: "test-mock",
+  });
+  const { spawn } = require("node:child_process");
+  const spawnFn = (cmd, args, opts) =>
+    spawn(cmd, args, {
+      ...opts,
+      env: { ...process.env, MOCK_CODEX_LOG_ARGS: logFile },
+    });
+
+  try {
+    const manager = new TaskManager({ store, sharedSessions, externalProviders, resolver, spawnFn });
+
+    // 1. Seed session in wsOne, edit brief, clear goal -> authoritative replacement delivered on warm resume
+    sharedSessions.upsertBrief("shared-key", { cwd: wsOne, goal: "Goal v1", constraints: ["No deps"] });
+    const d1 = await manager.dispatch({ prompt: "Turn 1", cwd: wsOne, role: "reviewer", sessionKey: "shared-key" });
+    await manager.waitForTasks({ taskIds: [d1.taskId], mode: "all", timeoutMs: 8000 });
+
+    sharedSessions.upsertBrief("shared-key", { goal: "Goal v2 updated" });
+    const d2 = await manager.dispatch({ prompt: "Turn 2 warm resume", cwd: wsOne, role: "reviewer", sessionKey: "shared-key" });
+    await manager.waitForTasks({ taskIds: [d2.taskId], mode: "all", timeoutMs: 8000 });
+    assert.equal(d2.reusedSession, true);
+
+    sharedSessions.upsertBrief("shared-key", { goal: "", constraints: [] });
+    const dCleared = await manager.dispatch({ prompt: "Turn 3 cleared", cwd: wsOne, role: "reviewer", sessionKey: "shared-key" });
+    await manager.waitForTasks({ taskIds: [dCleared.taskId], mode: "all", timeoutMs: 8000 });
+    assert.equal(dCleared.reusedSession, true);
+
+    // 2. Same explicit sessionKey in a DIFFERENT workspace (wsTwo) must be isolated from wsOne's brief AND thread
+    const dOther = await manager.dispatch({ prompt: "Turn in wsTwo", cwd: wsTwo, role: "reviewer", sessionKey: "shared-key" });
+    await manager.waitForTasks({ taskIds: [dOther.taskId], mode: "all", timeoutMs: 8000 });
+    assert.equal(dOther.reusedSession, false);
+    assert.notEqual(dOther.sessionKey, "shared-key");
+
+    // 3. Explicit profile skips warm resume AND is not bound; autoApprove: true starts fresh even after read-only/unapproved thread
+    const dProf = await manager.dispatch({ prompt: "Turn with profile", cwd: wsTwo, role: "reviewer", profile: "custom-prof" });
+    await manager.waitForTasks({ taskIds: [dProf.taskId], mode: "all", timeoutMs: 8000 });
+    assert.equal(dProf.reusedSession, false);
+
+    const dAuto = await manager.dispatch({ prompt: "Turn with autoApprove", cwd: wsTwo, role: "implementer", autoApprove: true });
+    await manager.waitForTasks({ taskIds: [dAuto.taskId], mode: "all", timeoutMs: 8000 });
+    assert.equal(dAuto.reusedSession, false);
+
+    // 4. Explicit fork must record turn in wsTwo session history while NOT overwriting wsTwo activeThreadId
+    const beforeForkThread = sharedSessions.getSession(wsTwo).activeThreadId;
+    const beforeForkTurns = sharedSessions.getSession(wsTwo).turnCount;
+    const f1 = await manager.fork({ taskId: dOther.taskId, cwd: wsTwo, prompt: "Fork branch", worktree: false });
+    await manager.waitForTasks({ taskIds: [f1.taskId], mode: "all", timeoutMs: 8000 });
+    assert.equal(sharedSessions.getSession(wsTwo).activeThreadId, beforeForkThread);
+    assert.equal(sharedSessions.getSession(wsTwo).turnCount, beforeForkTurns + 1);
+
+    // 5. External preferredModel never breaks CLI dispatch (even when external provider is disabled!)
+    externalProviders.setEnabled("deepseek", false);
+    store.setModelSettings({ model: "deepseek/deepseek-reasoner" });
+    const dExtSafe = await manager.dispatch({ prompt: "CLI fallback check", cwd: wsTwo, role: "reviewer", reuseSession: false });
+    await manager.waitForTasks({ taskIds: [dExtSafe.taskId], mode: "all", timeoutMs: 8000 });
+    assert.equal(dExtSafe.model, null);
+    await assert.rejects(
+      () => manager.dispatch({ prompt: "Explicit ext disallowed", cwd: wsTwo, role: "reviewer", model: "deepseek/deepseek-reasoner" }),
+      /only supported for codex_ask/i
+    );
+    externalProviders.setEnabled("deepseek", true);
+
+    // 6. autoShareSession: false prevents stored brief injection AND prevents turnCount mutation on both paths
+    sharedSessions.upsertBrief("shared-key", { goal: "Goal v2 updated" });
+    store.updateSettings({ autoShareSession: false });
+    const prevTurns = sharedSessions.getSession("shared-key").turnCount;
+    const dOff = await manager.dispatch({ prompt: "No share CLI", cwd: wsOne, role: "reviewer", sessionKey: "shared-key" });
+    await manager.waitForTasks({ taskIds: [dOff.taskId], mode: "all", timeoutMs: 8000 });
+    assert.equal(dOff.reusedSession, false);
+
+    const askExtOff = await manager.ask({ prompt: "No share external", cwd: wsOne, model: "deepseek/deepseek-reasoner", sessionKey: "shared-key", syncWaitMs: 5000 });
+    assert.equal(askExtOff.settled, true);
+    assert.equal(sharedSessions.getSession("shared-key").turnCount, prevTurns);
+    assert.ok(!/Goal v2 updated/.test(extPayloads[0].messages[extPayloads[0].messages.length - 1].content));
+
+    const calls = fs.readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.match(calls[1].stdinPrompt, /Goal v2 updated/);
+    assert.match(calls[2].stdinPrompt, /Authoritative Replacement/);
+    assert.match(calls[2].stdinPrompt, /discard previous goal/);
+    const wsTwoCall = calls.find((c) => c.stdinPrompt.includes("Turn in wsTwo"));
+    assert.ok(wsTwoCall && !/Goal v2 updated/.test(wsTwoCall.stdinPrompt));
+    const profCall = calls.find((c) => c.stdinPrompt.includes("Turn with profile"));
+    assert.ok(profCall && profCall.args.includes("-p") && profCall.args.includes("custom-prof"));
+    const autoCall = calls.find((c) => c.stdinPrompt.includes("Turn with autoApprove"));
+    assert.ok(autoCall && autoCall.args.includes("--approve-for-me"));
+    const offCall = calls.find((c) => c.stdinPrompt.includes("No share CLI"));
+    assert.ok(offCall && !/Goal v2 updated/.test(offCall.stdinPrompt));
+  } finally {
+    await new Promise((r) => setTimeout(r, 80));
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); } catch {}
+  }
+});

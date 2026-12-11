@@ -109,8 +109,11 @@ test("git-audit handles unborn initial commits, spaces/brackets/Unicode filename
     assert.ok(delta.allTouchedFiles.includes("docs/中文 文件.md"));
     assert.ok(delta.allTouchedFiles.includes("src/staged.js"));
 
-    const scoped = await buildScopedDiff(unbornRepo, delta.allTouchedFiles);
+    const scoped = await buildScopedDiff(unbornRepo, delta.allTouchedFiles, undefined, undefined, {
+      headBefore: beforeUnborn.head,
+    });
     assert.equal(scoped.available, true);
+    assert.match(scoped.patch, /export const first = true/);
     assert.match(scoped.patch, /export const bracket = 1/);
     assert.match(scoped.patch, /export const s = 2/);
 
@@ -126,6 +129,36 @@ test("git-audit handles unborn initial commits, spaces/brackets/Unicode filename
     assert.equal(capped.truncated, true);
     assert.ok(Buffer.byteLength(capped.text, "utf8") <= 90);
     assert.equal(capped.text.includes("\uFFFD"), false);
+
+    // SHA-256 repository unborn -> first commit scoped diff (when installed Git supports sha256)
+    const shaRepo = fs.mkdtempSync(path.join(os.tmpdir(), "cc-git-sha256-"));
+    try {
+      let supportsSha256 = true;
+      try {
+        execFileSync("git", ["init", "--object-format=sha256"], { cwd: shaRepo, stdio: "ignore" });
+      } catch {
+        supportsSha256 = false;
+      }
+      if (supportsSha256) {
+        execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: shaRepo, stdio: "ignore" });
+        execFileSync("git", ["config", "user.name", "Test"], { cwd: shaRepo, stdio: "ignore" });
+        const b256 = await snapshotGitWorkspace(shaRepo);
+        assert.equal(b256.unborn, true);
+        fs.writeFileSync(path.join(shaRepo, "sha.js"), "export const sha256Repo = true;\n", "utf8");
+        execFileSync("git", ["add", "sha.js"], { cwd: shaRepo, stdio: "ignore" });
+        execFileSync("git", ["commit", "-m", "sha256 init"], { cwd: shaRepo, stdio: "ignore" });
+        const a256 = await snapshotGitWorkspace(shaRepo);
+        const d256 = await computeGitDelta(b256, a256);
+        assert.ok(d256.committedFiles.includes("sha.js"));
+        const s256 = await buildScopedDiff(shaRepo, d256.allTouchedFiles, undefined, undefined, {
+          headBefore: b256.head,
+        });
+        assert.equal(s256.available, true);
+        assert.match(s256.patch, /export const sha256Repo = true/);
+      }
+    } finally {
+      fs.rmSync(shaRepo, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(unbornRepo, { recursive: true, force: true });
     fs.rmSync(otherRepo, { recursive: true, force: true });

@@ -336,6 +336,19 @@ class ExternalProviderStore {
   }
 
   /**
+   * Return true if `<providerId>/<modelId>` belongs to any configured external provider
+   * (whether currently enabled or disabled), preventing external IDs from being sent to Codex CLI.
+   * @param {string | undefined | null} modelString
+   */
+  isExternalModelId(modelString) {
+    const raw = String(modelString || "").trim();
+    const slash = raw.indexOf("/");
+    if (slash <= 0 || slash >= raw.length - 1) return false;
+    const providerId = raw.slice(0, slash).toLowerCase();
+    return this.providers.some((p) => p.id === providerId);
+  }
+
+  /**
    * Resolve `<providerId>/<modelId>` to an enabled external provider, or `null` if handled by Codex.
    * @param {string | undefined | null} modelString
    */

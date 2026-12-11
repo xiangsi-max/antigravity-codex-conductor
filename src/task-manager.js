@@ -11,7 +11,7 @@ const { resolveCodexBinary } = require("./codex-resolver");
 const { STRUCTURED_REVIEW_SCHEMA, buildRolePrompt, resolveRoleOptions } = require("./roles");
 const { createStreamParser, truncateText } = require("./event-parser");
 const { TERMINAL_STATES } = require("./store");
-const { buildSharedContextBlock } = require("./shared-session");
+const { buildSharedContextBlock, normalizeSessionKey } = require("./shared-session");
 const { getGitRoot, snapshotGitWorkspace, computeGitDelta, buildScopedDiff, canonicalPath } = require("./git-audit");
 
 const MAX_TIMELINE_EVENTS = 60;
@@ -201,13 +201,24 @@ class TaskManager extends EventEmitter {
 
   _resolveEffectiveModel(explicitModel, kind = "exec") {
     const raw = explicitModel === null || explicitModel === undefined ? "" : String(explicitModel).trim();
-    if (raw && raw.toLowerCase() !== "auto") return raw;
+    if (raw && raw.toLowerCase() !== "auto") {
+      if (kind !== "ask" && this.externalProviders?.isExternalModelId(raw)) {
+        throw new Error(
+          `External provider model "${raw}" is only supported for codex_ask / fastModel; choose a Codex CLI model or "auto" for ${kind}.`
+        );
+      }
+      return raw;
+    }
     if (raw.toLowerCase() === "auto") return null;
     const settings = this.store.getSettings();
     if (kind === "ask" && settings.quotaSaverMode && settings.fastModel) {
       return settings.fastModel;
     }
-    return settings.preferredModel || null;
+    const pref = settings.preferredModel || null;
+    if (pref && kind !== "ask" && this.externalProviders?.isExternalModelId(pref)) {
+      return null;
+    }
+    return pref;
   }
 
   _resolveEffectiveEffort(explicitEffort) {
@@ -217,9 +228,32 @@ class TaskManager extends EventEmitter {
     return this.store.getSettings().preferredReasoningEffort || null;
   }
 
-  _prepareSharedContext(args, { cwd, sandbox, worktree, ephemeral, provider }) {
+  _prepareSharedContext(args, { cwd, sandbox, autoApprove = false, worktree, ephemeral, provider, allowResume = true }) {
     const settings = this.store.getSettings();
-    const sessionKey = args.sessionKey || cwd;
+    const canonCwd = canonicalPath(cwd);
+    const requestedKey = normalizeSessionKey(args.sessionKey || cwd);
+
+    // Prevent explicit keys already bound to a different workspace from leaking or mixing briefs
+    let sessionKey = requestedKey;
+    if (this.sharedSessions) {
+      const existingByKey = this.sharedSessions.getSession(requestedKey);
+      const existingCanon =
+        existingByKey?.canonicalCwd || (existingByKey?.cwd ? canonicalPath(existingByKey.cwd) : null);
+      if (existingByKey && existingCanon && existingCanon !== canonCwd) {
+        sessionKey = normalizeSessionKey(cwd);
+      }
+    }
+
+    if (!settings.autoShareSession) {
+      return {
+        sessionKey,
+        autoResumeThreadId: null,
+        contextHeader: args.sessionContext ? buildSharedContextBlock(null, args.sessionContext) : "",
+        briefRevision: 0,
+        recordSession: false,
+      };
+    }
+
     if (this.sharedSessions && args.sessionContext) {
       const briefPatch =
         typeof args.sessionContext === "string"
@@ -230,23 +264,35 @@ class TaskManager extends EventEmitter {
     const session = this.sharedSessions ? this.sharedSessions.getSession(sessionKey) : null;
     const canReuseThread = Boolean(
       this.sharedSessions &&
-        settings.autoShareSession &&
+        allowResume !== false &&
         args.reuseSession !== false &&
         !ephemeral &&
         !worktree &&
+        !autoApprove &&
+        !args.profile &&
+        !session?.activeThreadAutoApprove &&
+        !session?.activeThreadProfile &&
         !args.outputSchema &&
         !Array.isArray(args.images) &&
         session?.activeThreadId &&
+        session.activeThreadCwd === canonCwd &&
         session.activeThreadSandbox === sandbox &&
         (session.activeThreadProvider || null) === (provider || null)
     );
+    const briefRev = Number(session?.briefRevision || 1);
+    const briefChangedSinceThread =
+      canReuseThread && briefRev !== Number(session?.activeThreadBriefRev || 0);
     const contextHeader = canReuseThread
-      ? (args.sessionContext ? buildSharedContextBlock(null, args.sessionContext) : "")
+      ? (briefChangedSinceThread || args.sessionContext
+          ? buildSharedContextBlock(session, args.sessionContext, { authoritativeUpdate: briefChangedSinceThread })
+          : "")
       : buildSharedContextBlock(session, args.sessionContext);
     return {
       sessionKey,
       autoResumeThreadId: canReuseThread ? session.activeThreadId : null,
       contextHeader,
+      briefRevision: briefRev,
+      recordSession: true,
     };
   }
 
@@ -420,7 +466,7 @@ class TaskManager extends EventEmitter {
         if (cur.compactMode && res.content.length > 4000) {
           cur.savedHandoffChars = res.content.length - 4000;
         }
-        if (this.sharedSessions) {
+        if (this.sharedSessions && ctxPrep.recordSession) {
           this.sharedSessions.recordTurn(ctxPrep.sessionKey, {
             taskId,
             cwd,
@@ -516,12 +562,15 @@ class TaskManager extends EventEmitter {
     const effectiveModel = this._resolveEffectiveModel(args.model, args._askTier ? "ask" : "exec");
     const effectiveEffort = this._resolveEffectiveEffort(args.reasoningEffort);
     const ephemeral = this._resolveEphemeral(args.ephemeral);
+    const allowResume = !args.profile && !roleCfg.autoApprove;
     const ctxPrep = this._prepareSharedContext(args, {
       cwd,
       sandbox: roleCfg.sandbox,
+      autoApprove: Boolean(roleCfg.autoApprove),
       worktree: roleCfg.worktree,
       ephemeral,
       provider: effectiveProvider,
+      allowResume,
     });
 
     const rolePrompt = buildRolePrompt(roleCfg.role, args.prompt, {
@@ -607,7 +656,10 @@ class TaskManager extends EventEmitter {
       parentThreadId: ctxPrep.autoResumeThreadId || null,
       sessionKey: ctxPrep.sessionKey,
       reusedSession: Boolean(ctxPrep.autoResumeThreadId),
-      bindThread: Boolean(!ephemeral && !roleCfg.worktree),
+      bindThread: Boolean(ctxPrep.recordSession && !ephemeral && !roleCfg.worktree && !args.profile),
+      recordSession: Boolean(ctxPrep.recordSession),
+      profile: args.profile ? String(args.profile) : null,
+      briefRevision: ctxPrep.briefRevision,
       compactMode: Boolean(settings.quotaSaverMode),
       lastMessagePath,
       outputSchemaPath,
@@ -673,6 +725,9 @@ class TaskManager extends EventEmitter {
       model: effectiveModel || null,
       reasoningEffort: effectiveEffort || null,
       provider: effectiveProvider || null,
+      sessionKey: normalizeSessionKey(args.sessionKey || parentTask?.sessionKey || cwd),
+      recordSession: Boolean(this.store.getSettings().autoShareSession),
+      bindThread: false,
       parentTaskId: parentTask?.taskId || null,
       parentThreadId: threadId,
       lastMessagePath,
@@ -739,6 +794,9 @@ class TaskManager extends EventEmitter {
       model: effectiveModel || null,
       reasoningEffort: effectiveEffort || null,
       provider: effectiveProvider || null,
+      sessionKey: normalizeSessionKey(args.sessionKey || parentTask?.sessionKey || cwd),
+      recordSession: Boolean(this.store.getSettings().autoShareSession),
+      bindThread: false,
       parentTaskId: parentTask?.taskId || null,
       parentThreadId: threadId,
       lastMessagePath,
@@ -818,6 +876,9 @@ class TaskManager extends EventEmitter {
         model: effectiveModel || null,
         reasoningEffort: effectiveEffort || null,
         provider: effectiveProvider || null,
+        sessionKey: normalizeSessionKey(args.sessionKey || cwd),
+        recordSession: Boolean(this.store.getSettings().autoShareSession),
+        bindThread: false,
         parentTaskId: null,
         parentThreadId: null,
         lastMessagePath,
@@ -867,6 +928,9 @@ class TaskManager extends EventEmitter {
       model: effectiveModel || null,
       reasoningEffort: effectiveEffort || null,
       provider: effectiveProvider || null,
+      sessionKey: normalizeSessionKey(args.sessionKey || cwd),
+      recordSession: Boolean(this.store.getSettings().autoShareSession),
+      bindThread: false,
       parentTaskId: null,
       parentThreadId: null,
       lastMessagePath,
@@ -1223,7 +1287,7 @@ class TaskManager extends EventEmitter {
                 current.savedHandoffChars = current.lastMessage.length - 4000;
               }
 
-              if (this.sharedSessions && current.status === "completed") {
+              if (this.sharedSessions && cfg.recordSession && current.status === "completed") {
                 try {
                   this.sharedSessions.recordTurn(cfg.sessionKey || current.cwd, {
                     taskId: current.taskId,
@@ -1231,8 +1295,11 @@ class TaskManager extends EventEmitter {
                     role: current.role,
                     threadId: current.codexThreadId,
                     sandbox: current.sandbox,
+                    autoApprove: current.autoApprove,
+                    profile: cfg.profile || null,
                     provider: current.provider,
-                    bindThread: cfg.bindThread !== false,
+                    bindThread: cfg.bindThread === true,
+                    briefRevision: cfg.briefRevision,
                     summary: current.lastMessage,
                   });
                 } catch {
@@ -1451,7 +1518,7 @@ class TaskManager extends EventEmitter {
         task.gitDelta.allTouchedFiles || [],
         maxBytes,
         this.execFileFn,
-        { headBefore: task.gitDelta.headBefore || null }
+        { headBefore: task.gitDelta.headBefore ?? null }
       );
     }
 

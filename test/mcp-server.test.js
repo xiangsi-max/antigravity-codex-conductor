@@ -138,10 +138,10 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       jsonrpc: "2.0",
       id: 310,
       method: "tools/call",
-      params: { name: "codex_set_model", arguments: { model: "gpt-5.3-codex", fastModel: "o3", reasoningEffort: "medium" } },
+      params: { name: "codex_set_model", arguments: { model: "gpt-5.3-codex", fastModel: "deepseek/deepseek-reasoner", reasoningEffort: "medium" } },
     });
     assert.equal(setModelRes.result.structuredContent.settings.preferredModel, "gpt-5.3-codex");
-    assert.equal(setModelRes.result.structuredContent.settings.fastModel, "o3");
+    assert.equal(setModelRes.result.structuredContent.settings.fastModel, "deepseek/deepseek-reasoner");
     assert.equal(setModelRes.result.structuredContent.settings.preferredReasoningEffort, "medium");
 
     const syncCtxRes = await server.handleMessage({
@@ -159,7 +159,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       jsonrpc: "2.0",
       id: 312,
       method: "tools/call",
-      params: { name: "codex_ui_set_model", arguments: { model: "" } },
+      params: { name: "codex_ui_set_model", arguments: { model: "", fastModel: "" } },
     });
     assert.equal(uiModelRes.result.structuredContent.settings.preferredModel, null);
 
@@ -181,6 +181,23 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       },
     });
     assert.equal(uiProvRes.result.structuredContent.providers.length, 1);
+
+    const badExtDefault = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 314,
+      method: "tools/call",
+      params: { name: "codex_set_model", arguments: { model: "deepseek/deepseek-reasoner" } },
+    });
+    assert.equal(badExtDefault.result.isError, true);
+    assert.match(badExtDefault.result.content[0].text, /fastModel/i);
+
+    const badGeneralSettings = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 315,
+      method: "tools/call",
+      params: { name: "codex_ui_update_settings", arguments: { preferredModel: "deepseek/deepseek-reasoner" } },
+    });
+    assert.equal(badGeneralSettings.result.isError, true);
 
     const uiPingRes = await server.handleMessage({
       jsonrpc: "2.0",
@@ -351,6 +368,45 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
     });
     assert.equal(collabOff.result.structuredContent.settings.collaborationEnabled, false);
 
+    // codex_wait caps long lastMessage AND large structured reviewResult at ~4000 chars when quotaSaverMode is ON
+    store.updateSettings({ quotaSaverMode: true });
+    store.putTask({
+      taskId: "t_long_wait",
+      role: "reviewer",
+      roleLabel: "Reviewer",
+      title: "Long Wait Task",
+      status: "completed",
+      phase: "completed",
+      cwd: tmpDir,
+      sandbox: "read-only",
+      lastMessage: "A".repeat(7500),
+      reviewResult: {
+        verdict: "request_changes",
+        riskLevel: "high",
+        summary: "S".repeat(1200),
+        findings: Array.from({ length: 18 }, (_, i) => ({
+          severity: "medium",
+          file: `src/file-${i}.js`,
+          line: i + 1,
+          title: `Finding ${i}`,
+          detail: "D".repeat(300),
+          suggestion: "Fix",
+        })),
+      },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    const waitCapped = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 409,
+      method: "tools/call",
+      params: { name: "codex_wait", arguments: { taskIds: ["t_long_wait"], mode: "all", timeoutMs: 2000 } },
+    });
+    const cappedTask = waitCapped.result.structuredContent.tasks[0];
+    assert.ok(cappedTask.lastMessage.length < 4100);
+    assert.equal(cappedTask.reviewResult.truncated, true);
+    assert.ok(JSON.stringify(cappedTask.reviewResult).length <= 4050);
+
     store.putTask({
       taskId: "t_err_preview",
       role: "custom",
@@ -462,7 +518,11 @@ test("CLI --doctor --json exits cleanly and reports v0.7.0 diagnostics with safe
     const parsed = JSON.parse(out);
     assert.equal(parsed.version, "0.7.0");
     assert.equal(parsed.ok, true);
-    assert.equal(parsed.safetyAudit.officialCliOnly, true);
+    assert.equal(parsed.safetyAudit.officialCliOnly, false);
+    assert.equal(parsed.safetyAudit.customOverride, true);
+    assert.equal(parsed.safetyAudit.officialCliProtocolOnly, true);
+    assert.equal(parsed.safetyAudit.binaryProvenance, "custom-override");
+    assert.equal(parsed.safetyAudit.provenanceVerified, false);
     assert.equal(parsed.safetyAudit.zeroCookieOrSessionAccess, true);
     assert.equal(parsed.pluginChecks.uiBuildOk, true);
     assert.equal(parsed.pluginChecks.dualEngineReady, true);

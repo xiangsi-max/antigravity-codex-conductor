@@ -517,19 +517,19 @@
   function renderModelSelect(settings) {
     const preferred = (settings && settings.preferredModel) || "";
     const merged = (modelsState && Array.isArray(modelsState.models)) ? modelsState.models : [];
+    const cliModels = merged.filter((m) => m && m.id && m.source !== "external");
     const seen = new Set();
     const options = [
       `<option value="" ${preferred === "" ? "selected" : ""}>${esc(t("modelAuto"))}</option>`,
     ];
-    if (preferred && !merged.some((m) => m.id === preferred)) {
+    if (preferred && !cliModels.some((m) => m.id === preferred)) {
       seen.add(preferred);
       options.push(`<option value="${esc(preferred)}" selected>${esc(preferred)}</option>`);
     }
-    for (const m of merged.slice(0, 32)) {
-      if (!m || !m.id || seen.has(m.id)) continue;
+    for (const m of cliModels.slice(0, 32)) {
+      if (seen.has(m.id)) continue;
       seen.add(m.id);
-      const label = m.source === "external" ? `${m.id} [ext]` : m.id;
-      options.push(`<option value="${esc(m.id)}" ${preferred === m.id ? "selected" : ""}>${esc(label)}</option>`);
+      options.push(`<option value="${esc(m.id)}" ${preferred === m.id ? "selected" : ""}>${esc(m.id)}</option>`);
     }
     return `
       <label class="cc-deck-select">
@@ -615,13 +615,26 @@
     `;
   }
 
+  function normWsPath(p) {
+    const s = String(p || "").trim().replace(/[\\/]+$/, "");
+    return /^[A-Za-z]:[\\/]/.test(s) ? s.replace(/\\/g, "/").toLowerCase() : s;
+  }
+
   function getActiveSession() {
     const sessions = (snapshot && Array.isArray(snapshot.sessions)) ? snapshot.sessions : [];
     const tasks = (snapshot && Array.isArray(snapshot.tasks)) ? snapshot.tasks : [];
     const sel = tasks.find((tk) => tk.taskId === selectedTaskId) || tasks[0] || null;
-    if (sel && sel.cwd) {
-      const match = sessions.find((s) => s.cwd === sel.cwd || s.key === sel.sessionKey);
-      if (match) return match;
+    if (sel) {
+      if (sel.sessionKey) {
+        const byKey = sessions.find((s) => s.key === sel.sessionKey);
+        if (byKey) return byKey;
+      }
+      const selCwd = normWsPath(sel.cwd);
+      if (selCwd) {
+        const byCwd = sessions.find((s) => normWsPath(s.cwd) === selCwd || normWsPath(s.key) === selCwd);
+        if (byCwd) return byCwd;
+      }
+      return null;
     }
     return sessions[0] || null;
   }
@@ -629,7 +642,8 @@
   function renderSharedSessionBriefCard() {
     const sess = getActiveSession();
     const tasks = (snapshot && Array.isArray(snapshot.tasks)) ? snapshot.tasks : [];
-    const fallbackCwd = (sess && sess.cwd) || (tasks[0] && tasks[0].cwd) || "";
+    const selTask = tasks.find((tk) => tk.taskId === selectedTaskId) || tasks[0] || null;
+    const fallbackCwd = (sess && sess.cwd) || (selTask && selTask.cwd) || "";
 
     if (editingSession) {
       return `
@@ -1063,13 +1077,16 @@
                    ${filteredModels.slice(0, 32).map((m) => {
                      const isDefault = activeModel === m.id;
                      const isFast = fastModel === m.id;
+                     const isExt = m.source === "external";
                      return `
                        <tr>
                          <td class="cc-mono"><strong>${esc(m.id)}</strong></td>
-                         <td><span class="cc-badge ${m.source === "external" ? "worktree" : "role"}">${esc(m.source)}</span></td>
+                         <td><span class="cc-badge ${isExt ? "worktree" : "role"}">${esc(m.source)}</span></td>
                          <td class="cc-mono">${esc((m.reasoningEfforts || []).join(", ") || "—")}</td>
                          <td style="text-align:right;white-space:nowrap">
-                           <button class="cc-btn ${isDefault ? "cc-btn-success" : "cc-btn-primary"}" data-set-default-model="${esc(m.id)}">${esc(isDefault ? t("isDefaultModel") : t("useDefaultModel"))}</button>
+                           ${isExt
+                             ? `<span class="cc-badge" title="External models route via Fast Ask / codex_ask">Ask-only</span>`
+                             : `<button class="cc-btn ${isDefault ? "cc-btn-success" : "cc-btn-primary"}" data-set-default-model="${esc(m.id)}">${esc(isDefault ? t("isDefaultModel") : t("useDefaultModel"))}</button>`}
                            <button class="cc-btn ${isFast ? "cc-btn-success" : ""}" data-set-fast-model="${esc(m.id)}">${esc(isFast ? t("isFastModel") : t("useFastModel"))}</button>
                            <button class="cc-btn" data-copy-model="${esc(m.id)}">${copiedId === m.id ? esc(t("copied")) : esc(t("copy"))}</button>
                          </td>
@@ -1221,13 +1238,15 @@
     const caps = (health && health.capabilities) || {};
     const warnings = (health && Array.isArray(health.warnings) ? health.warnings : []);
     const capEntries = Object.entries(caps);
-    const safety = (snapshot && snapshot.safetyAudit) || {
-      officialCliOnly: true,
-      zeroCookieOrSessionAccess: true,
-      zeroCredentialExfiltration: true,
-      localOnlyStorage: true,
-      note: "Uses only official `codex` CLI subcommands (`exec`, `app-server --stdio`) and explicit API endpoints.",
-    };
+    const safety = snapshot && snapshot.safetyAudit ? snapshot.safetyAudit : null;
+    const badgeLabel = !safety
+      ? "UNVERIFIED"
+      : (safety.officialCliOnly && safety.officialCliProtocolOnly
+          ? "OFFICIAL PROTOCOL"
+          : (safety.customOverride ? "CUSTOM OVERRIDE" : "UNVERIFIED"));
+    const badgeCls = safety && safety.officialCliOnly ? "safe" : "";
+    const boolColor = (v) => (v === true ? "var(--cc-success)" : (v === false ? "var(--cc-warning)" : "var(--cc-text-dim)"));
+    const boolStr = (v) => (v === true ? "true" : (v === false ? "false" : "unverified"));
 
     const toggleRow = (id, label, desc, on) => `
       <div class="cc-setting-row">
@@ -1247,15 +1266,15 @@
         <div class="cc-card cc-safety-card">
           <div class="cc-card-head">
             <h3 class="cc-section-title">${esc(t("safetyTitle"))}</h3>
-            <span class="cc-pill safe"><span class="cc-dot ok"></span><strong>VERIFIED SAFE</strong></span>
+            <span class="cc-pill ${badgeCls}"><span class="cc-dot ${safety && safety.officialCliOnly ? "ok" : "warn"}"></span><strong>${esc(badgeLabel)}</strong></span>
           </div>
           <div class="cc-cap-grid">
-            <div class="cc-cap-item"><span>Official CLI Only</span><span style="color:var(--cc-success)">${safety.officialCliOnly ? "true" : "false"}</span></div>
-            <div class="cc-cap-item"><span>Zero Cookie / Hijack</span><span style="color:var(--cc-success)">${safety.zeroCookieOrSessionAccess ? "true" : "false"}</span></div>
-            <div class="cc-cap-item"><span>Zero Key Exfiltration</span><span style="color:var(--cc-success)">${safety.zeroCredentialExfiltration ? "true" : "false"}</span></div>
-            <div class="cc-cap-item"><span>100% Local Storage</span><span style="color:var(--cc-success)">${safety.localOnlyStorage ? "true" : "false"}</span></div>
+            <div class="cc-cap-item"><span>Binary Discovery</span><span style="color:${boolColor(safety && safety.officialCliOnly)}">${esc((safety && safety.binaryProvenance) || "unverified")}</span></div>
+            <div class="cc-cap-item"><span>Official CLI Only</span><span style="color:${boolColor(safety && safety.officialCliOnly)}">${esc(boolStr(safety && safety.officialCliOnly))}</span></div>
+            <div class="cc-cap-item"><span>Zero Cookie / Hijack</span><span style="color:${boolColor(safety && safety.zeroCookieOrSessionAccess)}">${esc(boolStr(safety && safety.zeroCookieOrSessionAccess))}</span></div>
+            <div class="cc-cap-item"><span>Zero Key Exfiltration</span><span style="color:${boolColor(safety && safety.zeroCredentialExfiltration)}">${esc(boolStr(safety && safety.zeroCredentialExfiltration))}</span></div>
           </div>
-          <div style="font-size:11.5px;color:var(--cc-text-muted)">${esc(safety.note || "")}</div>
+          <div style="font-size:11.5px;color:var(--cc-text-muted)">${esc((safety && safety.note) || "Safety audit telemetry unavailable on this snapshot.")}</div>
         </div>
 
         <div class="cc-card">
@@ -1458,9 +1477,10 @@
     bind("cc-edit-session", () => {
       const sess = getActiveSession();
       const tasksList = (snapshot && Array.isArray(snapshot.tasks)) ? snapshot.tasks : [];
+      const selTk = tasksList.find((tk) => tk.taskId === selectedTaskId) || tasksList[0] || null;
       sessionDraft = {
-        key: (sess && sess.key) || "",
-        cwd: (sess && sess.cwd) || (tasksList[0] && tasksList[0].cwd) || "",
+        key: (sess && sess.key) || (selTk && selTk.sessionKey) || "",
+        cwd: (sess && sess.cwd) || (selTk && selTk.cwd) || "",
         goal: (sess && sess.goal) || "",
         decisions: sess && Array.isArray(sess.decisions) ? sess.decisions.join("\n") : "",
         constraints: sess && Array.isArray(sess.constraints) ? sess.constraints.join("\n") : "",
@@ -1468,13 +1488,19 @@
       editingSession = true;
       render();
     });
+    const goalDraftEl = /** @type {HTMLInputElement | null} */ (document.getElementById("f-sess-goal"));
+    if (goalDraftEl) goalDraftEl.oninput = () => { sessionDraft.goal = goalDraftEl.value; };
+    const decDraftEl = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("f-sess-decisions"));
+    if (decDraftEl) decDraftEl.oninput = () => { sessionDraft.decisions = decDraftEl.value; };
+    const conDraftEl = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("f-sess-constraints"));
+    if (conDraftEl) conDraftEl.oninput = () => { sessionDraft.constraints = conDraftEl.value; };
     bind("cc-cancel-session", () => { editingSession = false; render(); });
     bind("cc-save-session", async () => {
       const gEl = /** @type {HTMLInputElement | null} */ (document.getElementById("f-sess-goal"));
       const dEl = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("f-sess-decisions"));
       const cEl = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("f-sess-constraints"));
       const splitLines = (v) => String(v || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-      await bridge.manageSession({
+      const saved = await bridge.manageSession({
         action: "update",
         key: sessionDraft.key || undefined,
         cwd: sessionDraft.cwd || undefined,
@@ -1482,7 +1508,10 @@
         decisions: splitLines(dEl ? dEl.value : sessionDraft.decisions),
         constraints: splitLines(cEl ? cEl.value : sessionDraft.constraints),
       });
-      editingSession = false;
+      if (saved) {
+        editingSession = false;
+        render();
+      }
     });
     bind("cc-clear-session", async () => {
       const btn = document.getElementById("cc-clear-session");
@@ -1739,7 +1768,9 @@
         didInitialModels = true;
         void bridge.getModels(false);
       }
-      render();
+      if (!editingSession) {
+        render();
+      }
     } else if (evt.type === "quota") {
       quotaState = evt.data;
       render();

@@ -144,25 +144,40 @@
   function renderModelSelect(settings) {
     const preferred = (settings && settings.preferredModel) || "";
     const merged = (modelsState && Array.isArray(modelsState.models)) ? modelsState.models : [];
+    const cliModels = merged.filter((m) => m && m.id && m.source !== "external");
     const seen = new Set();
     const opts = [`<option value="" ${preferred === "" ? "selected" : ""}>${esc(t("modelAuto"))}</option>`];
-    if (preferred && !merged.some((m) => m.id === preferred)) {
+    if (preferred && !cliModels.some((m) => m.id === preferred)) {
       seen.add(preferred);
       opts.push(`<option value="${esc(preferred)}" selected>${esc(preferred)}</option>`);
     }
-    for (const m of merged.slice(0, 24)) {
-      if (!m || !m.id || seen.has(m.id)) continue;
+    for (const m of cliModels.slice(0, 24)) {
+      if (seen.has(m.id)) continue;
       seen.add(m.id);
-      const label = m.source === "external" ? `${m.id} [ext]` : m.id;
-      opts.push(`<option value="${esc(m.id)}" ${preferred === m.id ? "selected" : ""}>${esc(label)}</option>`);
+      opts.push(`<option value="${esc(m.id)}" ${preferred === m.id ? "selected" : ""}>${esc(m.id)}</option>`);
     }
     return `<label class="cs-field-inline"><span>${esc(t("model"))}</span><select class="cs-select" id="cs-model">${opts.join("")}</select></label>`;
   }
 
+  function normWsPath(p) {
+    const s = String(p || "").trim().replace(/[\\/]+$/, "");
+    return /^[A-Za-z]:[\\/]/.test(s) ? s.replace(/\\/g, "/").toLowerCase() : s;
+  }
+
   function renderSharedSessionCard(task) {
     const sessions = (snapshot && Array.isArray(snapshot.sessions)) ? snapshot.sessions : [];
-    const cwd = (task && (task.worktreePath || task.cwd)) || "";
-    const sess = (cwd && sessions.find((s) => s.cwd === cwd)) || sessions[0] || null;
+    let sess = null;
+    if (task) {
+      if (task.sessionKey) {
+        sess = sessions.find((s) => s.key === task.sessionKey) || null;
+      }
+      if (!sess) {
+        const taskCwd = normWsPath(task.cwd || task.worktreePath);
+        sess = (taskCwd && sessions.find((s) => normWsPath(s.cwd) === taskCwd || normWsPath(s.key) === taskCwd)) || null;
+      }
+    } else {
+      sess = sessions[0] || null;
+    }
     if (!sess || (!sess.goal && !sess.activeThreadId)) return "";
     return `
       <div class="cs-card cs-session-card">

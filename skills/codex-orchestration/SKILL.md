@@ -17,7 +17,13 @@ Use this skill whenever Antigravity delegates implementation, refactoring, or de
 If this is the first Codex call in a session or an invocation fails:
 1. Call `codex_doctor` to verify local binary resolution, Git availability, and authentication (`custom` / `magpie` provider, `OPENAI_API_KEY`, or `codex login`), plus whether any local loopback relay port is listening.
 2. To switch between providers side-by-side (e.g. Magpie vs CC Switch channels) without editing `~/.codex/config.toml`, call `codex_set_provider(provider="<name>")` (or `"auto"` to follow `config.toml`), or pass `provider` per call.
-3. Optionally call `codex_open_status` (compact right-pane `Codex Status` card) for quick worker monitoring, or `codex_open_console` for the full 4-tab Analytics, Git Delta Diff, Providers, and Health dashboard.
+3. Optionally call `codex_open_status` (compact right-pane `Codex Status` card) for quick worker monitoring, or `codex_open_console` for the full 5-tab Analytics, Git Delta Diff, Providers, Threads, and Health dashboard.
+
+### Mandatory Collaboration Gates
+When **Collaboration Mode is ON**, enforce three checkpoints so Antigravity never silently falls back to solo execution:
+1. **Delegation Gate**: For multi-file feature work (>= 2 files), new modules, test suites, or complex debugging, plan and invoke `codex_dispatch` (with `worktree: true` when working in parallel) instead of implementing everything single-handedly.
+2. **Context Sync Gate**: Call `codex_sync_context` or pass `sessionContext` when goals/constraints change so Codex reuses warm prompt-cached threads with current requirements.
+3. **Pre-Commit Review Gate**: Run `codex_review` (structured cross-model review) or `codex_ask` before claiming non-trivial changes done or committing. Pure Q&A and 1-line typo fixes are exempt.
 
 ## Choosing `codex_ask` vs `codex_dispatch`
 - **Quick single-turn / hybrid sync (`codex_ask`)**: Waits briefly inline via `syncWaitMs` (default `45000ms` / clamped `0..150000ms`). If Codex finishes within `syncWaitMs`, the result is returned directly without an extra `codex_wait` call; if still running, it returns cleanly with `taskId` so you continue via `codex_wait`. Pass `<providerId>/<modelId>` (discovered via `codex_list_models`, e.g. `deepseek/deepseek-reasoner`) to route a read-only second opinion to any enabled external provider.

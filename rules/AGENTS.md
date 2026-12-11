@@ -8,6 +8,12 @@ Codex Conductor includes a persistent **Collaboration Mode** toggle (`OFF` by de
 - **Antigravity (Conductor & Verifier)**: Owns planning, broad docs/web/MCP research, multimodal & live browser/E2E verification, diff acceptance, and final integration.
 - **Codex (Sandbox Worker & Cross-Reviewer)**: Owns focused implementation/refactoring in isolated Git worktrees, persistent multi-turn thread debugging (`codex_resume` / `codex_fork`), and independent cross-model reviews (`codex_review`).
 
+## Mandatory Collaboration Gates (When Collaboration Mode is ON)
+- **Planning & Delegation Gate**: For non-trivial engineering tasks (editing >= 2 files, adding new modules/features, writing test suites, or complex debugging), explicitly assign focused implementation/test/audit subtasks to Codex (`codex_dispatch` / `codex_ask`) instead of doing everything solo.
+- **Context Sync Gate**: Sync workspace `goal`, `decisions`, and `constraints` via `codex_sync_context` or `sessionContext` so Codex shares requirements and reuses warm threads.
+- **Pre-Completion / Pre-Commit Review Gate**: Before claiming non-trivial code changes complete, committing, or pushing, run `codex_review` (structured cross-model review) or `codex_ask` to verify the diff independently.
+- **Fast-Path Exemption**: Pure Q&A, single-line typo edits, and quick read-only lookups may run directly in Antigravity without extra Codex latency.
+
 ## Safety & Coordination Guardrails
 1. **Shared Session Continuity**: Pass `sessionContext` (goal, decisions, constraints) or call `codex_sync_context` when starting or pivoting work so Codex always shares Antigravity's requirements and reuses warm prompt-cached threads (`autoShareSession: true`).
 2. **Quota-Saver Discipline**: Never ask Codex to dump whole files back into Antigravity. Use `codex_ask` (fast read-only Q&A / second opinion, automatically routed to `fastModel` or external providers when configured) and keep handoffs concise (`quotaSaverMode: true`).

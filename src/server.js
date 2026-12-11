@@ -31,13 +31,40 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([
 ]);
 const MAX_RESULT_TEXT_CHARS = 24000;
 const COMPACT_HANDOFF_CHARS = 4000;
-const OFFICIAL_SAFETY_AUDIT = Object.freeze({
-  officialCliOnly: true,
-  zeroCookieOrSessionAccess: true,
-  zeroCredentialExfiltration: true,
-  localOnlyStorage: true,
-  note: "Uses only official local codex CLI (app-server / exec) and user-configured provider settings; never scrapes web sessions, cookies, or OAuth tokens.",
-});
+
+/**
+ * Compute verifiable official CLI & local hygiene diagnostics from runtime health.
+ * Distinguishes binary discovery from cryptographic/OS publisher provenance.
+ * @param {any} health
+ */
+function buildSafetyAudit(health) {
+  const binaryOk = Boolean(health?.binary ? health.binary.ok : health?.ok);
+  const versionVerified = Boolean(health?.ok && health?.version);
+  const binarySource = String(health?.binary?.source || (health?.ok ? "test-or-custom" : "unknown"));
+  const isCustomOverride =
+    binarySource.includes("CODEX_PATH") ||
+    binarySource.includes("CODEX_CLI_PATH") ||
+    binarySource === "option:codexPath";
+  const officialCliOnly = Boolean(binaryOk && versionVerified && !isCustomOverride);
+  return {
+    officialCliOnly,
+    officialCliProtocolOnly: true,
+    binarySource,
+    customOverride: isCustomOverride,
+    binaryProvenance: isCustomOverride
+      ? "custom-override"
+      : (binaryOk && versionVerified ? "discovered-unverified" : "missing"),
+    provenanceVerified: false,
+    zeroCookieOrSessionAccess: true,
+    zeroCredentialExfiltration: true,
+    localOnlyStorage: true,
+    note: isCustomOverride
+      ? `Custom binary override (${binarySource}) is active; official CLI flags are used without scraping cookies or browser sessions, though binary provenance is user-supplied.`
+      : (officialCliOnly
+          ? `Discovered local Codex CLI (${binarySource}) via official CLI flags without scraping cookies or OAuth tokens (OS publisher signature not verified).`
+          : "Codex CLI discovery or version probe did not complete; runtime executes official CLI flags only."),
+  };
+}
 
 /**
  * Determine whether `openWorldHint` should be true (defaults to `false` for strict sandbox compatibility).
@@ -88,13 +115,45 @@ function sanitizeTaskSummary(task, opts = {}) {
     commandsRunCount: task.commandsRunCount || 0,
     eventsCount: task.eventsCount || 0,
     lastMessage: truncateText(task.lastMessage || "", maxMsg),
-    reviewResult: task.reviewResult || null,
+    reviewResult: compactReviewSummary(task.reviewResult, opts.compactReview),
     error: task.error ? truncateText(task.error, 4000) : null,
   };
   if (opts.includeEvents) {
     out.recentEvents = Array.isArray(task.recentEvents) ? task.recentEvents.slice(-40) : [];
   }
   return out;
+}
+
+function compactReviewSummary(reviewResult, compact = false) {
+  if (!reviewResult || typeof reviewResult !== "object") return reviewResult || null;
+  if (!compact) return reviewResult;
+  const rawJson = JSON.stringify(reviewResult);
+  if (rawJson.length <= COMPACT_HANDOFF_CHARS) return reviewResult;
+  const allFindings = Array.isArray(reviewResult.findings) ? reviewResult.findings : [];
+  const base = {
+    verdict: reviewResult.verdict,
+    riskLevel: reviewResult.riskLevel,
+    summary: truncateText(reviewResult.summary || "", 600),
+    findingsCount: allFindings.length,
+    findings: [],
+    truncated: true,
+  };
+  let budget = COMPACT_HANDOFF_CHARS - JSON.stringify(base).length;
+  for (const f of allFindings) {
+    const slim = {
+      severity: f.severity,
+      file: f.file,
+      line: f.line,
+      title: truncateText(f.title || "", 160),
+      detail: truncateText(f.detail || "", 260),
+      suggestion: truncateText(f.suggestion || "", 200),
+    };
+    const cost = JSON.stringify(slim).length + 2;
+    if (cost > budget) break;
+    base.findings.push(slim);
+    budget -= cost;
+  }
+  return base;
 }
 
 /**
@@ -621,12 +680,12 @@ function createConductorServer(opts = {}) {
       name: "codex_set_model",
       title: "Switch Codex Default Model & Quota-Saver",
       description:
-        "Persist the default Codex model (or external <provider>/<model>), optional fastModel for lightweight codex_ask, reasoningEffort, quotaSaverMode, and autoShareSession toggles without editing ~/.codex/config.toml.",
+        "Persist the default Codex CLI model, optional fastModel (Codex CLI or external <provider>/<model>) for lightweight codex_ask, reasoningEffort, quotaSaverMode, and autoShareSession toggles without editing ~/.codex/config.toml.",
       inputSchema: {
         type: "object",
         properties: {
-          model: { type: "string", description: "Model ID from codex_list_models, or 'auto' to follow config.toml." },
-          fastModel: { type: "string", description: "Optional lightweight model for codex_ask in Quota-Saver mode, or 'auto'." },
+          model: { type: "string", description: "Codex CLI model ID from codex_list_models (codex source), or 'auto' to follow config.toml." },
+          fastModel: { type: "string", description: "Optional lightweight model (Codex or external <provider>/<model>) for codex_ask in Quota-Saver mode, or 'auto'." },
           reasoningEffort: { type: "string", enum: ["auto", "low", "medium", "high", "xhigh"] },
           quotaSaverMode: { type: "boolean", description: "Enable concise handoffs, fast-tier routing, and warm prompt-cache reuse." },
           autoShareSession: { type: "boolean", description: "Automatically share requirements and warm thread context across turns." },
@@ -980,7 +1039,7 @@ function createConductorServer(opts = {}) {
     return {
       version,
       health,
-      safetyAudit: OFFICIAL_SAFETY_AUDIT,
+      safetyAudit: buildSafetyAudit(health),
       settings: store.getSettings(),
       telemetry: telemetry.summarize({ days: 7 }),
       sessions: sharedSessions.listSessions(),
@@ -1101,7 +1160,7 @@ function createConductorServer(opts = {}) {
       ]
         .filter(Boolean)
         .join("\n");
-      return okResult(summary, { ...health, settings, safetyAudit: OFFICIAL_SAFETY_AUDIT });
+      return okResult(summary, { ...health, settings, safetyAudit: buildSafetyAudit(health) });
     }
 
     const requireCollabMode = () => {
@@ -1139,10 +1198,15 @@ function createConductorServer(opts = {}) {
 
     if (name === "codex_wait") {
       const res = await taskManager.waitForTasks(args);
-      const sanitized = res.tasks.map((t) => sanitizeTaskSummary(t, { includeEvents: false }));
+      const compact = Boolean(store.getSettings().quotaSaverMode);
+      const budget = compact ? COMPACT_HANDOFF_CHARS : MAX_RESULT_TEXT_CHARS;
+      const sanitized = res.tasks.map((t) =>
+        sanitizeTaskSummary(t, { includeEvents: false, maxMessageChars: budget, compactReview: compact })
+      );
+      const textCap = Math.min(600, budget);
       const lines = sanitized.map(
         (t) =>
-          `- ${t.taskId} [${t.status}]${t.codexThreadId ? ` thread=${t.codexThreadId}` : ""}${t.lastMessage ? `\n  ${truncateText(t.lastMessage, 600)}` : t.error ? `\n  error: ${t.error}` : ""}`
+          `- ${t.taskId} [${t.status}]${t.reusedSession ? " (shared-session)" : ""}${t.codexThreadId ? ` thread=${t.codexThreadId}` : ""}${t.lastMessage ? `\n  ${truncateText(t.lastMessage, textCap)}` : t.error ? `\n  error: ${t.error}` : ""}`
       );
       const text = `Wait (${res.mode}) ${res.settled ? "settled" : "timed out"}:\n${lines.join("\n")}`;
       return okResult(text, { ...res, tasks: sanitized });
@@ -1254,7 +1318,17 @@ function createConductorServer(opts = {}) {
       return okResult(`Thread action "${action}" completed.`, result);
     }
 
+    const validateCliDefaultModel = (candidate) => {
+      const cleaned = typeof candidate === "string" ? candidate.trim() : "";
+      if (cleaned && externalProviders.isExternalModelId(cleaned)) {
+        return `External model "${cleaned}" is only supported for codex_ask / fastModel. Pass it in fastModel instead, or pick a Codex CLI model for default model.`;
+      }
+      return null;
+    };
+
     if (name === "codex_set_model") {
+      const errMsg = validateCliDefaultModel(args.model);
+      if (errMsg) return errResult(errMsg);
       const settings = store.setModelSettings(args);
       return okResult(
         `Model settings updated: default=${settings.preferredModel || "auto"}, fastAsk=${settings.fastModel || "auto"}, effort=${settings.preferredReasoningEffort || "auto"}, quotaSaver=${settings.quotaSaverMode}, autoShareSession=${settings.autoShareSession}`,
@@ -1363,6 +1437,8 @@ function createConductorServer(opts = {}) {
     }
 
     if (name === "codex_ui_update_settings") {
+      const errMsg = validateCliDefaultModel(args.preferredModel);
+      if (errMsg) return errResult(errMsg);
       store.updateSettings(args);
       const snap = await buildUiSnapshot("");
       return okResult("settings_updated", snap);
@@ -1423,6 +1499,8 @@ function createConductorServer(opts = {}) {
     }
 
     if (name === "codex_ui_set_model") {
+      const errMsg = validateCliDefaultModel(args.model);
+      if (errMsg) return errResult(errMsg);
       store.setModelSettings(args);
       const snap = await buildUiSnapshot("");
       return okResult("model_updated", snap);
@@ -1633,7 +1711,7 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
     version: "0.7.0",
     ok: Boolean(health.ok && uiHealthy),
     health,
-    safetyAudit: OFFICIAL_SAFETY_AUDIT,
+    safetyAudit: buildSafetyAudit(health),
     settings: store.getSettings(),
     externalProvidersCount: extStore.listSanitized().length,
     localProbes,

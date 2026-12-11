@@ -41,6 +41,8 @@ test("SharedSessionStore normalizes keys, persists briefs, caps block length, an
       threadId: "th_shared_01",
       sandbox: "read-only",
       provider: "magpie",
+      bindThread: true,
+      briefRevision: brief.briefRevision,
       summary: "Verified mutex check and zero new runtime dependencies.",
     });
 
@@ -51,11 +53,37 @@ test("SharedSessionStore normalizes keys, persists briefs, caps block length, an
     assert.equal(loaded.turnCount, 1);
     assert.equal(loaded.recentHandoffs.length, 1);
 
-    const block = buildSharedContextBlock(loaded, { compact: true });
+    // Omitting bindThread must NOT bind thread
+    store2.recordTurn(wsDir, {
+      taskId: "t_no_bind",
+      cwd: wsDir,
+      role: "second_opinion",
+      threadId: "th_should_not_bind",
+      summary: "Unbound opinion",
+    });
+    assert.equal(store2.getSession(wsDir).activeThreadId, "th_shared_01");
+
+    // Editing goal increments briefRevision
+    const edited = store2.upsertBrief(wsDir, { goal: "Updated webhook locking criteria" });
+    assert.equal(edited.briefRevision, 2);
+
+    // Reserved prototype keys normalize safely away from Object.prototype
+    assert.equal(normalizeSessionKey("__proto__"), "default");
+    assert.equal(normalizeSessionKey("constructor"), "default");
+    assert.equal(store2.getSession("toString"), null);
+
+    const block = buildSharedContextBlock(edited, { compact: true });
     assert.match(block, /\[Shared Antigravity × Codex Session Context\]/);
-    assert.match(block, /idempotency lock/);
+    assert.match(block, /Updated webhook locking/);
     assert.match(block, /Redis Lua/);
     assert.ok(block.length <= 1850, `Expected capped context block, got ${block.length}`);
+
+    // Authoritative replacement explicitly instructs Codex to discard cleared fields
+    const clearedBrief = store2.upsertBrief(wsDir, { goal: "", constraints: [] });
+    const authBlock = buildSharedContextBlock(clearedBrief, null, { authoritativeUpdate: true });
+    assert.match(authBlock, /Authoritative Replacement/);
+    assert.match(authBlock, /discard previous goal/);
+    assert.match(authBlock, /discard previous constraints/);
 
     assert.equal(store2.clearSession(wsDir), true);
     assert.equal(store2.getSession(wsDir), null);

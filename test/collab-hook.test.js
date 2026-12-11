@@ -42,7 +42,7 @@ test("PreInvocation hook injects Solo/Collab state on invocationNum=0, debounces
     );
     assert.deepEqual(debounced, {});
 
-    // 3. Flip toggle ON -> next turn immediately injects ON message with provider & v0.7 hints
+    // 3. Flip toggle ON -> next turn immediately injects ON message with provider & MANDATORY WORKFLOW
     store.setPreferredProvider("magpie");
     store.setModelSettings({ model: "gpt-5.3-codex", fastModel: "deepseek/deepseek-reasoner" });
     store.setCollaborationEnabled(true);
@@ -57,14 +57,17 @@ test("PreInvocation hook injects Solo/Collab state on invocationNum=0, debounces
     assert.equal(onRes.injectSteps.length, 1);
     const onMsg = onRes.injectSteps[0].systemMessage.systemMessage;
     assert.match(onMsg, /Collaboration Mode is ON/);
+    assert.match(onMsg, /MANDATORY WORKFLOW/);
+    assert.match(onMsg, /codex_dispatch/);
+    assert.match(onMsg, /codex_review/);
     assert.match(onMsg, /magpie/);
     assert.match(onMsg, /gpt-5\.3-codex/);
+    assert.match(onMsg, /fastAsk: deepseek\/deepseek-reasoner/);
     assert.match(onMsg, /sharedSession: ON/);
     assert.match(onMsg, /quotaSaver: ON/);
 
-    // 3b. Changing default model invalidates debounce and immediately re-injects
-    store.setModelSettings({ model: "o3" });
-    const modelChanged = evaluatePreInvocationHook(
+    // 3b. Unchanged ON user turn -> emits compact heartbeat retaining ALL mandatory gates
+    const onHeartbeat = evaluatePreInvocationHook(
       {
         conversationId: "conv-1",
         invocationNum: 0,
@@ -72,8 +75,33 @@ test("PreInvocation hook injects Solo/Collab state on invocationNum=0, debounces
       },
       { pluginDataDir: dataDir }
     );
-    assert.equal(modelChanged.injectSteps.length, 1);
-    assert.match(modelChanged.injectSteps[0].systemMessage.systemMessage, /model: o3/);
+    assert.equal(onHeartbeat.injectSteps.length, 1);
+    const hbMsg = onHeartbeat.injectSteps[0].systemMessage.systemMessage;
+    assert.match(hbMsg, /Collaboration ON/);
+    assert.match(hbMsg, /codex_sync_context/);
+    assert.match(hbMsg, /codex_dispatch/);
+    assert.match(hbMsg, /worktree: true/);
+    assert.match(hbMsg, /debugging/);
+    assert.match(hbMsg, /codex_review/);
+
+    // 3c. First set default model to Auto (consuming the model change), then change ONLY fastModel
+    store.setModelSettings({ model: "" });
+    evaluatePreInvocationHook(
+      { conversationId: "conv-1", invocationNum: 0, artifactDirectoryPath: artifactDir },
+      { pluginDataDir: dataDir }
+    );
+    store.setModelSettings({ fastModel: "o3-mini" });
+    const fastOnlyChanged = evaluatePreInvocationHook(
+      {
+        conversationId: "conv-1",
+        invocationNum: 0,
+        artifactDirectoryPath: artifactDir,
+      },
+      { pluginDataDir: dataDir }
+    );
+    assert.equal(fastOnlyChanged.injectSteps.length, 1);
+    assert.match(fastOnlyChanged.injectSteps[0].systemMessage.systemMessage, /MANDATORY WORKFLOW/);
+    assert.match(fastOnlyChanged.injectSteps[0].systemMessage.systemMessage, /model: auto, fastAsk: o3-mini/);
 
     // 4. Intermediate invocationNum > 0 -> always {}
     const midTurn = evaluatePreInvocationHook(
