@@ -33,10 +33,14 @@ html[data-theme="light"] {
 * { box-sizing: border-box; }
 
 html, body {
+  display: flex;
+  flex-direction: column;
   margin: 0;
   padding: 0;
   width: 100%;
   height: 100%;
+  height: 100vh;
+  max-height: 100vh;
   overflow: hidden;
   background: var(--cc-bg);
   color: var(--cc-text);
@@ -45,18 +49,34 @@ html, body {
   line-height: 1.5;
 }
 
+.app-root,
+#app,
 .cs-root {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   width: 100%;
   height: 100%;
+  min-height: 0;
+  max-height: 100%;
   overflow: hidden;
+}
+
+@supports (height: 100dvh) {
+  html, body {
+    height: 100dvh;
+    max-height: 100dvh;
+  }
 }
 
 .cs-shell {
   display: flex;
+  flex: 1;
   flex-direction: column;
   width: 100%;
   max-width: 100%;
   height: 100%;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -352,8 +372,10 @@ html, body {
 .cs-body {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   max-width: 100%;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 12px;
   display: flex;
   flex-direction: column;

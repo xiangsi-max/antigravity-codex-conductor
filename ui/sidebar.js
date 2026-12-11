@@ -101,6 +101,25 @@
       .replace(/"/g, "&quot;");
   }
 
+  function getScrollPositions(root) {
+    const positions = [];
+    for (const selector of [".cs-body", ".cs-workers-strip", ".cs-pre"]) {
+      root.querySelectorAll(selector).forEach((el, index) => {
+        positions.push({ selector, index, top: el.scrollTop, left: el.scrollLeft });
+      });
+    }
+    return positions;
+  }
+
+  function restoreScrollPositions(root, positions) {
+    for (const position of positions) {
+      const el = root.querySelectorAll(position.selector)[position.index];
+      if (!el) continue;
+      el.scrollTop = position.top;
+      el.scrollLeft = position.left;
+    }
+  }
+
   function fmtDur(task) {
     const start = Date.parse(task.startedAt || task.createdAt || "");
     if (!Number.isFinite(start)) return "—";
@@ -297,13 +316,14 @@
   function render() {
     const root = document.getElementById("app");
     if (!root) return;
+    const scrollPositions = getScrollPositions(root);
 
     const health = snapshot && snapshot.health;
     const settings = (snapshot && snapshot.settings) || {};
     const tasks = (snapshot && snapshot.tasks) || [];
     if (!selectedTaskId || !tasks.some((x) => x.taskId === selectedTaskId)) {
       selectedTaskId = (snapshot && snapshot.selectedTaskId) || (tasks[0] && tasks[0].taskId) || "";
-      bridge.setSelectedTaskId(selectedTaskId);
+      bridge.setSelectedTaskId(selectedTaskId, { fromSnapshot: true });
     }
     const task =
       (snapshot && snapshot.selectedTask && snapshot.selectedTask.taskId === selectedTaskId
@@ -372,6 +392,7 @@
         <div class="cs-body">${renderBody(task)}</div>
       </div>
     `;
+    restoreScrollPositions(root, scrollPositions);
 
     if (/** @type {any} */ (window).CodexConductorOrb) {
       const orbT = previewCfg && typeof previewCfg.orbTime === "number" ? previewCfg.orbTime : undefined;

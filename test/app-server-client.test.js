@@ -62,19 +62,24 @@ test("AppServerClient performs handshake, caches model/list, reads quota, manage
     assert.equal(m1.models[0].id, "o3");
     assert.equal(m1.models[0].source, "codex");
 
-    // Provider switch triggers clean respawn and updated model prefix
-    setProvider("magpie");
-    const m2 = await client.listModels();
-    assert.equal(m2.ok, true);
-    assert.equal(m2.models[0].id, "magpie/o3");
+    const openaiQuota = await client.readRateLimits();
+    assert.equal(openaiQuota.ok, true);
+    assert.equal(openaiQuota.available, true);
+    assert.equal(openaiQuota.planType, "pro");
 
+    // Read quota before another RPC can clear the OpenAI cache on provider switch.
+    setProvider("magpie");
     const quota = await client.readRateLimits();
     assert.equal(quota.ok, true);
     assert.equal(quota.available, true);
-    assert.equal(quota.planType, "pro");
+    assert.equal(quota.planType, null);
     assert.equal(quota.primary.remainingPercent, 75);
     assert.equal(quota.secondary.remainingPercent, 60);
     assert.equal(quota.resetCreditsAvailable, 2);
+
+    const m2 = await client.listModels();
+    assert.equal(m2.ok, true);
+    assert.equal(m2.models[0].id, "magpie/o3");
 
     const threads = await client.listThreads({ limit: 10 });
     assert.equal(threads.ok, true);

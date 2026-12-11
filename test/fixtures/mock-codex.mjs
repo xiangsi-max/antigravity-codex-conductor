@@ -45,6 +45,16 @@ async function main() {
     return;
   }
 
+  if (
+    args[0] === "exec" &&
+    args.includes("--approve-for-me") &&
+    (args.includes("-s") || args.includes("--sandbox"))
+  ) {
+    console.error("error: the argument '--sandbox <SANDBOX_MODE>' cannot be used with '--approve-for-me'");
+    process.exit(2);
+    return;
+  }
+
   if (args[0] === "app-server") {
     let buf = "";
     process.stdin.setEncoding("utf8");
@@ -114,7 +124,7 @@ async function main() {
                   ordinaryUsageAllowed: true,
                   rateLimitResetCredits: { availableCount: 2 },
                   rateLimits: {
-                    planType: "pro",
+                    planType: !activeProv || activeProv === "openai" ? "pro" : null,
                     primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1800000000 },
                     secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: 1800500000 },
                     credits: { hasCredits: false, unlimited: false, balance: null },

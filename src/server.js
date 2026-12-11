@@ -498,7 +498,7 @@ function createConductorServer(opts = {}) {
           },
           baseBranch: { type: "string", description: "Base branch name for mode='base' or structured diff against base." },
           commitSha: { type: "string", description: "Commit SHA for mode='commit' or structured commit review." },
-          prompt: { type: "string", description: "Optional focus areas or review criteria." },
+          prompt: { type: "string", description: "Optional focus areas or review criteria. Custom criteria require mode='structured'." },
           title: { type: "string" },
           model: { type: "string" },
           provider: {

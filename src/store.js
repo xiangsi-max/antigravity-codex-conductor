@@ -499,12 +499,17 @@ class TaskStore {
    * @returns {number} count removed
    */
   clearTasksByProject(projectPath) {
-    const target = path.resolve(String(projectPath || "")).toLowerCase();
-    if (!target) return 0;
+    const rawProjectPath = String(projectPath || "");
+    if (!rawProjectPath.trim()) return 0;
+    const normalizeProjectPath = (value) => {
+      const resolved = path.resolve(String(value || ""));
+      return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    };
+    const target = normalizeProjectPath(rawProjectPath);
     let removed = 0;
     for (const [id, task] of Object.entries(this.tasks)) {
       if (!task || !TERMINAL_STATES.has(task.status) || !task.cwd) continue;
-      const taskCwd = path.resolve(String(task.cwd)).toLowerCase();
+      const taskCwd = normalizeProjectPath(task.cwd);
       if (taskCwd === target) {
         delete this.tasks[id];
         try {

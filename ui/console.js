@@ -104,6 +104,7 @@
       extProvidersTitle: "External OpenAI-Compatible Providers (DeepSeek / OpenRouter / Ollama)",
       addProvider: "+ Add External Provider",
       saveProvider: "Save Provider",
+      saveProviderFailed: "Could not confirm the provider was saved. Check the settings and retry.",
       cancelEdit: "Cancel",
       testPing: "Test & Fetch Models",
       remove: "Remove",
@@ -258,6 +259,7 @@
       extProvidersTitle: "外部 OpenAI 兼容模型源 (DeepSeek / OpenRouter / Ollama)",
       addProvider: "+ 添加外部模型源",
       saveProvider: "保存模型源",
+      saveProviderFailed: "无法确认模型源已保存。请检查设置后重试。",
       cancelEdit: "取消",
       testPing: "测速并拉取模型",
       remove: "删除",
@@ -316,6 +318,8 @@
   const previewCfg = (/** @type {any} */ (window)).__CODEX_CONDUCTOR_PREVIEW__ || null;
   let lang = (previewCfg && previewCfg.lang) || (/^zh/i.test(navigator.language || "") ? "zh" : "en");
   let activeTab = (previewCfg && previewCfg.activeTab) || "overview";
+  let renderedTab = "";
+  const scrollPositionsByTab = new Map();
   let trendMetric = (previewCfg && previewCfg.trendMetric) || "runs";
   let hoveredDayIdx = -1;
   let searchQuery = "";
@@ -325,7 +329,17 @@
   let showAddForm = false;
   let editingSession = false;
   let sessionDraft = { key: "", cwd: "", goal: "", decisions: "", constraints: "" };
-  let formDraft = { id: "deepseek", name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", apiKey: "", defaultModel: "deepseek-reasoner" };
+  const defaultProviderDraft = { id: "deepseek", name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", apiKey: "", defaultModel: "deepseek-reasoner" };
+  let formDraft = { ...defaultProviderDraft };
+  let savingProviderDraft = null;
+  let providerSaveFailed = false;
+
+  function resetProviderForm() {
+    formDraft.apiKey = "";
+    formDraft = { ...defaultProviderDraft };
+    providerSaveFailed = false;
+    showAddForm = false;
+  }
 
   let snapshot = null;
   let quotaState = (previewCfg && previewCfg.quota) || null;
@@ -352,6 +366,45 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  function getScrollPositions(root) {
+    const positions = [];
+    const selectors = [".cc-main", ".cc-task-list", ".cc-inspector", ".cc-pre", ".cc-timeline"];
+    for (const selector of selectors) {
+      const elements = root.querySelectorAll(selector);
+      elements.forEach((el, index) => {
+        positions.push({ selector, index, top: el.scrollTop, left: el.scrollLeft });
+      });
+    }
+    return positions;
+  }
+
+  function restoreScrollPositions(root, positions) {
+    for (const position of positions) {
+      const el = root.querySelectorAll(position.selector)[position.index];
+      if (!el) continue;
+      el.scrollTop = position.top;
+      el.scrollLeft = position.left;
+    }
+  }
+
+  function hasFocusedFormInput(root) {
+    const active = document.activeElement;
+    return Boolean(
+      active &&
+      root.contains(active) &&
+      active.matches("input, textarea, select") &&
+      active.closest("form, .cc-form-grid")
+    );
+  }
+
+  function renderFromBridge() {
+    const root = document.getElementById("app");
+    if ((activeTab === "overview" && editingSession) ||
+        (activeTab === "providers" && showAddForm) ||
+        (root && hasFocusedFormInput(root))) return;
+    render();
   }
 
   function fmtTokens(num) {
@@ -960,7 +1013,7 @@
     }
 
     return `
-      <div class="cc-workspace">
+      <div class="cc-workspace cc-workers-page">
         <aside class="cc-sidebar">
           <div class="cc-pane-head">
             <span>${esc(t("workers"))} (${tasks.length})</span>
@@ -1111,10 +1164,11 @@
               <div class="cc-field"><label>Name</label><input class="cc-input" id="f-prov-name" value="${esc(formDraft.name)}" /></div>
               <div class="cc-field"><label>Base URL</label><input class="cc-input" id="f-prov-url" value="${esc(formDraft.baseUrl)}" /></div>
               <div class="cc-field"><label>Default Model</label><input class="cc-input" id="f-prov-model" value="${esc(formDraft.defaultModel)}" /></div>
-              <div class="cc-field"><label>API Key (stored masked, never sent to LLM)</label><input class="cc-input" type="password" id="f-prov-key" value="${esc(formDraft.apiKey)}" placeholder="sk-..." /></div>
+              <div class="cc-field"><label>API Key (stored masked, never sent to LLM)</label><input class="cc-input" type="password" id="f-prov-key" placeholder="sk-..." /></div>
               <div class="cc-field" style="justify-content:flex-end">
                 <button class="cc-btn cc-btn-primary" id="cc-save-prov">${esc(t("saveProvider"))}</button>
               </div>
+              ${providerSaveFailed ? `<div role="alert" style="grid-column:1 / -1;color:var(--cc-warning)">${esc(t("saveProviderFailed"))}</div>` : ""}
             </div>` : ""}
 
           ${extProviders.length === 0
@@ -1326,6 +1380,7 @@
   function render() {
     const root = document.getElementById("app");
     if (!root) return;
+    if (renderedTab) scrollPositionsByTab.set(renderedTab, getScrollPositions(root));
 
     const health = snapshot && snapshot.health;
     const settings = (snapshot && snapshot.settings) || {};
@@ -1334,14 +1389,14 @@
 
     if (!selectedTaskId || !tasks.some((x) => x.taskId === selectedTaskId)) {
       selectedTaskId = (snapshot && snapshot.selectedTaskId) || (tasks[0] && tasks[0].taskId) || "";
-      bridge.setSelectedTaskId(selectedTaskId);
+      bridge.setSelectedTaskId(selectedTaskId, { fromSnapshot: true });
     }
 
-    const selectedTask =
-      (snapshot && snapshot.selectedTask && snapshot.selectedTask.taskId === selectedTaskId
-        ? snapshot.selectedTask
-        : tasks.find((x) => x.taskId === selectedTaskId)) || null;
-    const selectedDiff = snapshot && snapshot.selectedDiff ? snapshot.selectedDiff : null;
+    const hasSelectedTaskDetail = snapshot?.selectedTask?.taskId === selectedTaskId;
+    const selectedTask = (hasSelectedTaskDetail
+      ? snapshot.selectedTask
+      : tasks.find((x) => x.taskId === selectedTaskId)) || null;
+    const selectedDiff = hasSelectedTaskDetail ? snapshot.selectedDiff : null;
 
     const orbState = selectedTask ? (selectedTask.phase || selectedTask.status || "idle") : "idle";
     const binOk = Boolean(health && health.binary && health.binary.ok);
@@ -1427,6 +1482,8 @@
         <main class="cc-main">${pageHtml}</main>
       </div>
     `;
+    renderedTab = activeTab;
+    restoreScrollPositions(root, scrollPositionsByTab.get(renderedTab) || []);
 
     if (/** @type {any} */ (window).CodexConductorOrb) {
       const orbT = previewCfg && typeof previewCfg.orbTime === "number" ? previewCfg.orbTime : undefined;
@@ -1625,6 +1682,7 @@
         const id = el.getAttribute("data-preset-id") || "";
         const pr = ((snapshot && snapshot.providerPresets) || {})[id];
         if (pr) {
+          resetProviderForm();
           formDraft = { id: pr.id, name: pr.name, baseUrl: pr.baseUrl, apiKey: "", defaultModel: pr.defaultModel };
           showAddForm = true;
           render();
@@ -1632,23 +1690,60 @@
       });
     });
 
-    bind("cc-toggle-add-prov", () => { showAddForm = !showAddForm; render(); });
+    bind("cc-toggle-add-prov", () => {
+      if (showAddForm) resetProviderForm();
+      else showAddForm = true;
+      render();
+    });
+    const idDraft = /** @type {HTMLInputElement | null} */ (document.getElementById("f-prov-id"));
+    if (idDraft) idDraft.oninput = () => { formDraft.id = idDraft.value; };
+    const nameDraft = /** @type {HTMLInputElement | null} */ (document.getElementById("f-prov-name"));
+    if (nameDraft) nameDraft.oninput = () => { formDraft.name = nameDraft.value; };
+    const urlDraft = /** @type {HTMLInputElement | null} */ (document.getElementById("f-prov-url"));
+    if (urlDraft) urlDraft.oninput = () => { formDraft.baseUrl = urlDraft.value; };
+    const modelDraft = /** @type {HTMLInputElement | null} */ (document.getElementById("f-prov-model"));
+    if (modelDraft) modelDraft.oninput = () => { formDraft.defaultModel = modelDraft.value; };
+    const keyDraft = /** @type {HTMLInputElement | null} */ (document.getElementById("f-prov-key"));
+    if (keyDraft) {
+      keyDraft.value = formDraft.apiKey;
+      keyDraft.oninput = () => { formDraft.apiKey = keyDraft.value; };
+    }
+    const saveProviderButton = /** @type {HTMLButtonElement | null} */ (document.getElementById("cc-save-prov"));
+    if (savingProviderDraft === formDraft) {
+      for (const field of [idDraft, nameDraft, urlDraft, modelDraft, keyDraft, saveProviderButton]) {
+        if (field) field.disabled = true;
+      }
+    }
     bind("cc-save-prov", async () => {
-      const idEl = /** @type {HTMLInputElement | null} */ (document.getElementById("f-prov-id"));
-      const nameEl = /** @type {HTMLInputElement | null} */ (document.getElementById("f-prov-name"));
-      const urlEl = /** @type {HTMLInputElement | null} */ (document.getElementById("f-prov-url"));
-      const modEl = /** @type {HTMLInputElement | null} */ (document.getElementById("f-prov-model"));
-      const keyEl = /** @type {HTMLInputElement | null} */ (document.getElementById("f-prov-key"));
-      await bridge.manageProviders({
-        action: "upsert",
-        id: idEl ? idEl.value : "",
-        name: nameEl ? nameEl.value : "",
-        baseUrl: urlEl ? urlEl.value : "",
-        defaultModel: modEl ? modEl.value : "",
-        apiKey: keyEl ? keyEl.value : "",
-      });
-      showAddForm = false;
-      void bridge.refresh();
+      const draft = formDraft;
+      if (savingProviderDraft === draft) return;
+      const provider = {
+        id: idDraft?.value ?? draft.id,
+        name: nameDraft?.value ?? draft.name,
+        baseUrl: urlDraft?.value ?? draft.baseUrl,
+        defaultModel: modelDraft?.value ?? draft.defaultModel,
+        apiKey: keyDraft?.value ?? draft.apiKey,
+      };
+      Object.assign(draft, provider);
+      savingProviderDraft = draft;
+      providerSaveFailed = false;
+      render();
+
+      let saved = false;
+      try {
+        const result = await bridge.manageProviders({ action: "upsert", ...provider });
+        saved = result?.action === "upsert" && !result.isError &&
+          Boolean(result.actionResult?.id && result.actionResult.id === provider.id.trim().toLowerCase());
+      } catch {
+        // Transport failures leave the draft available for retry.
+      }
+      if (savingProviderDraft === draft) savingProviderDraft = null;
+      if (formDraft === draft) {
+        if (saved) resetProviderForm();
+        else providerSaveFailed = true;
+        if (activeTab === "providers") render();
+      }
+      if (saved) void bridge.refresh();
     });
 
     root.querySelectorAll("[data-toggle-ext]").forEach((el) => {
@@ -1750,12 +1845,12 @@
     if (!evt) return;
     if (evt.type === "capabilities") {
       capabilities = evt.capabilities || {};
-      render();
+      renderFromBridge();
     } else if (evt.type === "locale" && evt.locale) {
       if (!(previewCfg && previewCfg.lang)) {
         lang = /^zh/i.test(evt.locale) ? "zh" : "en";
       }
-      render();
+      renderFromBridge();
     } else if (evt.type === "snapshot") {
       snapshot = evt.data;
       if (evt.data && evt.data.quota && !quotaState) quotaState = evt.data.quota;
@@ -1768,21 +1863,19 @@
         didInitialModels = true;
         void bridge.getModels(false);
       }
-      if (!editingSession) {
-        render();
-      }
+      renderFromBridge();
     } else if (evt.type === "quota") {
       quotaState = evt.data;
-      render();
+      renderFromBridge();
     } else if (evt.type === "models") {
       modelsState = evt.data;
-      render();
+      renderFromBridge();
     } else if (evt.type === "threads") {
       threadsState = evt.data;
-      render();
+      renderFromBridge();
     } else if (evt.type === "providers" && snapshot && evt.data && Array.isArray(evt.data.providers)) {
       snapshot.externalProviders = evt.data.providers;
-      render();
+      renderFromBridge();
     }
   });
 

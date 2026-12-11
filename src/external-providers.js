@@ -91,7 +91,18 @@ function probeTcpLatency(host, port, timeoutMs = 1200) {
 
 function normalizeBaseUrl(rawUrl) {
   const s = String(rawUrl || "").trim().replace(/\/+$/, "");
-  if (!/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(s)) {
+  let parsed;
+  try {
+    parsed = new URL(s);
+  } catch {
+    throw new Error(`Invalid provider baseUrl (must start with http:// or https://): ${rawUrl}`);
+  }
+  if (
+    !["http:", "https:"].includes(parsed.protocol) ||
+    !parsed.hostname ||
+    parsed.username ||
+    parsed.password
+  ) {
     throw new Error(`Invalid provider baseUrl (must start with http:// or https://): ${rawUrl}`);
   }
   return s;

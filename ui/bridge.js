@@ -16,8 +16,11 @@
   let inFlight = 0;
   let hostCapabilities = {};
   let selectedTaskId = "";
+  let hasLocalTaskSelection = false;
   let pollTimer = 0;
   let currentPollMs = 8000;
+  let snapshotRequestPending = false;
+  let snapshotRefreshQueued = false;
 
   function emit(evt) {
     for (const fn of listeners) {
@@ -92,18 +95,36 @@
     }, currentPollMs);
   }
 
+  function updateSelectedTaskId(taskId) {
+    if (taskId === selectedTaskId) return;
+    selectedTaskId = taskId;
+    if (snapshotRequestPending) snapshotRefreshQueued = true;
+  }
+
   async function refreshSnapshot() {
+    if (snapshotRequestPending) {
+      snapshotRefreshQueued = true;
+      return;
+    }
+    snapshotRequestPending = true;
+    const requestedTaskId = selectedTaskId;
     try {
       const sc = await callServerTool("codex_ui_snapshot", {
-        taskId: selectedTaskId || undefined,
+        taskId: requestedTaskId || undefined,
       });
-      if (sc) {
+      if (sc && requestedTaskId === selectedTaskId) {
         const hasRunning = Boolean(sc.stats && sc.stats.running > 0);
         schedulePolling(hasRunning);
         emit({ type: "snapshot", data: sc });
       }
     } catch {
       // Keep last snapshot on transient error
+    } finally {
+      snapshotRequestPending = false;
+      if (snapshotRefreshQueued) {
+        snapshotRefreshQueued = false;
+        void refreshSnapshot();
+      }
     }
   }
 
@@ -125,18 +146,16 @@
       applyHostContext(params);
     } else if (method === "ui/notifications/tool-input") {
       const args = params.arguments || {};
-      if (args.taskId) selectedTaskId = String(args.taskId);
+      if (!hasLocalTaskSelection && args.taskId) updateSelectedTaskId(String(args.taskId));
     } else if (method === "ui/notifications/tool-result") {
-      if (params.structuredContent) {
-        if (params.structuredContent.selectedTaskId) {
-          selectedTaskId = String(params.structuredContent.selectedTaskId);
-        }
-        const hasRunning = Boolean(
-          params.structuredContent.stats && params.structuredContent.stats.running > 0
-        );
-        schedulePolling(hasRunning);
-        emit({ type: "snapshot", data: params.structuredContent });
-      }
+      const snapshot = params.structuredContent;
+      if (!snapshot) return;
+      const taskId = String(snapshot.selectedTaskId || "");
+      // Host tool results can arrive after the user has selected another task in this view.
+      if (hasLocalTaskSelection && taskId !== selectedTaskId) return;
+      if (taskId) updateSelectedTaskId(taskId);
+      schedulePolling(Boolean(snapshot.stats && snapshot.stats.running > 0));
+      emit({ type: "snapshot", data: snapshot });
     } else if (method === "ping" && msg.id !== undefined) {
       sendRaw({ jsonrpc: "2.0", id: msg.id, result: {} });
     }
@@ -198,8 +217,9 @@
     },
     connect: connectHost,
     refresh: refreshSnapshot,
-    setSelectedTaskId(id) {
-      selectedTaskId = String(id || "");
+    setSelectedTaskId(id, { fromSnapshot = false } = {}) {
+      if (!fromSnapshot) hasLocalTaskSelection = true;
+      updateSelectedTaskId(String(id || ""));
     },
     getCapabilities() {
       return hostCapabilities;

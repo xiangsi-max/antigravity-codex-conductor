@@ -606,11 +606,11 @@ class TaskManager extends EventEmitter {
         lastMessagePath,
         "-C",
         cwd,
-        "-s",
-        roleCfg.sandbox,
       ];
       if (roleCfg.sandbox === "workspace-write" && roleCfg.autoApprove) {
         cliArgs.push("--approve-for-me");
+      } else {
+        cliArgs.push("-s", roleCfg.sandbox);
       }
       if (roleCfg.worktree) cliArgs.push("--worktree");
       if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
@@ -814,6 +814,10 @@ class TaskManager extends EventEmitter {
    */
   async review(args = {}) {
     const mode = args.mode || "structured";
+    const customPrompt = String(args.prompt || "").trim();
+    if (mode !== "structured" && customPrompt) {
+      throw new Error(`Native review mode '${mode}' cannot accept custom review criteria. Use mode='structured' with the same prompt and scope (baseBranch or commitSha when applicable).`);
+    }
     const cwd = this._validateCwd(args.cwd);
     const taskId = this._newTaskId();
     const taskDir = this.store.ensureTaskDir(taskId);
@@ -835,8 +839,8 @@ class TaskManager extends EventEmitter {
         "Review the repository changes below critically for bugs, security risks, edge cases, contract mismatches, and missing tests.",
         "Return structured JSON strictly conforming to the output schema. Only cite files/lines actually present in the diff or repository.",
       ];
-      if (args.prompt && String(args.prompt).trim()) {
-        promptParts.push(`[Focus Instructions]\n${String(args.prompt).trim()}`);
+      if (customPrompt) {
+        promptParts.push(`[Focus Instructions]\n${customPrompt}`);
       }
       promptParts.push(`[Git Status]\n${diffPayload.statusText || "(clean / unavailable)"}`);
       promptParts.push(`[Git Diff]\n${diffPayload.diffText || "(no diff captured)"}`);
@@ -911,16 +915,13 @@ class TaskManager extends EventEmitter {
     if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
     if (this._resolveEphemeral(args.ephemeral)) cliArgs.push("--ephemeral");
 
-    const customPrompt = args.prompt && String(args.prompt).trim() ? String(args.prompt).trim() : "";
-    if (customPrompt) cliArgs.push("-");
-
     return this._spawnTask({
       taskId,
       kind: "review",
       role: "reviewer",
       roleLabel: `Review (${mode})`,
       title: args.title || `Code Review (${mode})`,
-      promptSummary: truncateText(customPrompt || `codex exec review --${mode}`, 300),
+      promptSummary: `codex exec review --${mode}`,
       cwd,
       sandbox: "read-only",
       autoApprove: false,
@@ -936,7 +937,7 @@ class TaskManager extends EventEmitter {
       lastMessagePath,
       outputSchemaPath: "",
       cliArgs,
-      stdinText: customPrompt,
+      stdinText: "",
       structuredReview: false,
       idleTimeoutMs: args.idleTimeoutMs,
     });

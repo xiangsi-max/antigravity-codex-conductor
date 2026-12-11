@@ -104,7 +104,7 @@ class AppServerClient {
 
     /** @type {{ data: any, fetchedAt: number } | null} */
     this._modelsCache = null;
-    /** @type {{ data: any, fetchedAt: number } | null} */
+    /** @type {{ data: any, fetchedAt: number, provider: string | null } | null} */
     this._quotaCache = null;
   }
 
@@ -320,16 +320,17 @@ class AppServerClient {
    */
   async readRateLimits(opts = {}) {
     const nowMs = this.now();
+    const provider = opts.provider !== undefined ? opts.provider : this.getProvider();
     if (
       !opts.forceRefresh &&
       this._quotaCache &&
+      this._quotaCache.provider === (provider || null) &&
       nowMs - this._quotaCache.fetchedAt < this.cacheTtlMs
     ) {
       return this._quotaCache.data;
     }
 
     try {
-      const provider = opts.provider !== undefined ? opts.provider : this.getProvider();
       await this._ensureStarted(provider);
       const res = await this._rpc("account/rateLimits/read", {});
       const normalized = normalizeRateLimitsResponse(res);
@@ -339,7 +340,7 @@ class AppServerClient {
         ...normalized,
         cachedAt: new Date(nowMs).toISOString(),
       };
-      this._quotaCache = { data: out, fetchedAt: nowMs };
+      this._quotaCache = { data: out, fetchedAt: nowMs, provider: provider || null };
       return out;
     } catch (err) {
       const msg = err && err.message ? err.message : String(err);
@@ -351,7 +352,7 @@ class AppServerClient {
         cachedAt: new Date(nowMs).toISOString(),
       };
       if (isAuthMissing) {
-        this._quotaCache = { data: out, fetchedAt: nowMs };
+        this._quotaCache = { data: out, fetchedAt: nowMs, provider: provider || null };
       }
       return out;
     }

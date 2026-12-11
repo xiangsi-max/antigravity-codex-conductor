@@ -47,6 +47,28 @@ test("TaskStore clearFinished removes terminal tasks and preserves running ones"
   }
 });
 
+test("TaskStore clearTasksByProject validates blank input without trimming workspace names", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-project-"));
+  try {
+    const store = new TaskStore({ dataDir: tmpDir });
+    const workspace = path.join(tmpDir, "project");
+    const spacedWorkspace = `${workspace} `;
+    store.putTask({ taskId: "plain", status: "completed", cwd: workspace });
+    store.putTask({ taskId: "spaced", status: "completed", cwd: spacedWorkspace });
+    store.putTask({ taskId: "running", status: "running", cwd: spacedWorkspace });
+    store.putTask({ taskId: "current", status: "completed", cwd: process.cwd() });
+
+    assert.equal(store.clearTasksByProject(" \t "), 0);
+    assert.ok(store.getTask("current"));
+    assert.equal(store.clearTasksByProject(spacedWorkspace), 1);
+    assert.equal(store.getTask("spaced"), null);
+    assert.ok(store.getTask("plain"));
+    assert.ok(store.getTask("running"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("TaskStore persists preferredProvider and collaborationEnabled independently", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-prov-"));
   try {

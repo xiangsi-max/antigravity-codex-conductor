@@ -40,9 +40,13 @@ html[data-theme="light"] {
 
 html,
 body {
+  display: flex;
+  flex-direction: column;
   margin: 0;
   padding: 0;
   height: 100%;
+  height: 100vh;
+  max-height: 100vh;
   background: var(--cc-bg);
   color: var(--cc-text);
   font-family: var(--cc-font);
@@ -51,11 +55,32 @@ body {
   overflow: hidden;
 }
 
+#app,
+.app-root {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+@supports (height: 100dvh) {
+  html,
+  body {
+    height: 100dvh;
+    max-height: 100dvh;
+  }
+}
+
 .cc-shell {
   display: flex;
+  flex: 1;
   flex-direction: column;
   height: 100%;
-  min-height: 360px;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .cc-header {
@@ -410,6 +435,7 @@ body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .cc-page {
@@ -610,15 +636,28 @@ body {
 
 /* Workers & Diff Split Workspace */
 .cc-workspace {
+  flex: 1;
   height: 100%;
+  min-height: 0;
+  overflow: hidden;
   display: grid;
   grid-template-columns: minmax(260px, 330px) 1fr;
+}
+
+.cc-workers-page {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
 }
 
 @media (max-width: 760px) {
   .cc-workspace {
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(170px, 40%) 1fr;
+    grid-template-rows: minmax(120px, 35%) minmax(0, 1fr);
   }
 }
 
@@ -628,6 +667,7 @@ body {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
 }
 
 @media (max-width: 760px) {
@@ -652,7 +692,9 @@ body {
 
 .cc-task-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 9px;
   display: flex;
   flex-direction: column;
@@ -742,6 +784,7 @@ body {
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 14px 16px;
   gap: 13px;
 }

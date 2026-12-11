@@ -47,6 +47,27 @@ test("resolveRoleOptions enforces read-only never receives autoApprove=true", ()
   assert.equal(imp.autoApprove, true);
 });
 
+test("TaskManager native review rejects custom criteria and launches plain scope flags", async () => {
+  const manager = new TaskManager({
+    store: { reconcileStaleTasks() {}, ensureTaskDir: () => ".", getSettings: () => ({}) },
+  });
+  manager._spawnTask = async (cfg) => cfg;
+
+  for (const [mode, scope, flags] of [
+    ["uncommitted", {}, ["--uncommitted"]],
+    ["base", { baseBranch: "main" }, ["--base", "main"]],
+    ["commit", { commitSha: "abc123" }, ["--commit", "abc123"]],
+  ]) {
+    await assert.rejects(manager.review({ mode, ...scope, prompt: "Look for regressions" }),
+      /cannot accept custom review criteria.*mode='structured'/);
+
+    const cfg = await manager.review({ mode, ...scope, prompt: " \t " });
+    assert.deepEqual(cfg.cliArgs.slice(0, 4), ["exec", "review", "--json", "-o"]);
+    assert.deepEqual(cfg.cliArgs.slice(5), flags);
+    assert.equal(cfg.stdinText, "");
+  }
+});
+
 test("TaskManager dispatch, wait, resume, fork, and structured review end-to-end", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-tm-"));
   const repoDir = path.join(tmpDir, "repo");
@@ -88,7 +109,7 @@ test("TaskManager dispatch, wait, resume, fork, and structured review end-to-end
     assert.equal(w3.tasks[0].status, "completed");
     assert.equal(w3.tasks[0].codexThreadId, "thread-forked-002");
 
-    const rev = await manager.review({ cwd: repoDir, mode: "structured" });
+    const rev = await manager.review({ cwd: repoDir, mode: "structured", prompt: "Check error handling" });
     const wRev = await manager.waitForTasks({ taskIds: [rev.taskId], mode: "all", timeoutMs: 8000 });
     assert.equal(wRev.tasks[0].status, "completed");
     assert.equal(wRev.tasks[0].reviewResult.verdict, "approve");
@@ -107,6 +128,8 @@ test("TaskManager dispatch, wait, resume, fork, and structured review end-to-end
       .map((l) => JSON.parse(l));
     const resumeCall = invocations.find((c) => c.args[1] === "resume");
     const forkCall = invocations.find((c) => c.args[1] === "fork");
+    const reviewCall = invocations.find((c) => c.args.includes("--output-schema"));
+    assert.match(reviewCall.stdinPrompt, /\[Focus Instructions\]\nCheck error handling/);
     assert.ok(resumeCall && !resumeCall.args.includes("-C") && !resumeCall.args.includes("-s"));
     assert.ok(forkCall && !forkCall.args.includes("-C") && !forkCall.args.includes("-s"));
   } finally {
@@ -604,10 +627,45 @@ test("TaskManager honors autoShareSession opt-out, workspace CWD checks on expli
     assert.ok(profCall && profCall.args.includes("-p") && profCall.args.includes("custom-prof"));
     const autoCall = calls.find((c) => c.stdinPrompt.includes("Turn with autoApprove"));
     assert.ok(autoCall && autoCall.args.includes("--approve-for-me"));
+    assert.ok(!autoCall.args.includes("-s") && !autoCall.args.includes("--sandbox"));
+    const profileCall = calls.find((c) => c.stdinPrompt.includes("Turn with profile"));
+    assert.ok(profileCall && profileCall.args.includes("-s"));
+    assert.equal(profileCall.args[profileCall.args.indexOf("-s") + 1], "read-only");
     const offCall = calls.find((c) => c.stdinPrompt.includes("No share CLI"));
     assert.ok(offCall && !/Goal v2 updated/.test(offCall.stdinPrompt));
   } finally {
     await new Promise((r) => setTimeout(r, 80));
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); } catch {}
   }
+});
+
+test("TaskManager keeps workspace-write sandbox when auto approval is disabled", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-sandbox-flags-"));
+  try {
+    const { manager, logFile } = createTestManager(tmpDir);
+    const task = await manager.dispatch({
+      prompt: "Workspace write without auto approval",
+      cwd: tmpDir,
+      role: "implementer",
+      autoApprove: false,
+      reuseSession: false,
+    });
+    await manager.waitForTasks({ taskIds: [task.taskId], mode: "all", timeoutMs: 8000 });
+    const invocation = fs.readFileSync(logFile, "utf8").trim().split("\n").map((line) => JSON.parse(line))[0];
+    assert.ok(invocation.args.includes("-s"));
+    assert.equal(invocation.args[invocation.args.indexOf("-s") + 1], "workspace-write");
+    assert.ok(!invocation.args.includes("--approve-for-me"));
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); } catch {}
+  }
+});
+
+test("mock Codex rejects incompatible approval and sandbox flags like the real CLI", () => {
+  const { spawnSync } = require("node:child_process");
+  const result = spawnSync(process.execPath, [MOCK_CODEX, "exec", "-s", "workspace-write", "--approve-for-me", "-"], {
+    encoding: "utf8",
+    input: "test prompt",
+  });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--sandbox <SANDBOX_MODE>.*cannot be used with '--approve-for-me'/);
 });

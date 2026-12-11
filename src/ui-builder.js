@@ -99,7 +99,7 @@ ${safeInlineStyle(css)}
   </style>
 </head>
 <body>
-  <div id="app" class="cs-root">
+  <div id="app" class="app-root cs-root">
     <div class="boot-state">Connecting to Codex Status…</div>
   </div>
   <script>
