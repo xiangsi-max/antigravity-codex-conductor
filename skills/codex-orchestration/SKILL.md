@@ -3,9 +3,10 @@ name: codex-orchestration
 description: >-
   Orchestrate OpenAI Codex CLI workers from Antigravity using MCP tools
   (`codex_doctor`, `codex_ask`, `codex_dispatch`, `codex_wait`, `codex_resume`,
-  `codex_fork`, `codex_status`, `codex_open_status`, `codex_open_console`). Use
-  when delegating coding, refactoring, debugging, or parallel A/B exploration to
-  Codex, or running verify-then-fix loops.
+  `codex_fork`, `codex_status`, `codex_list_models`, `codex_manage_threads`,
+  `codex_open_status`, `codex_open_console`). Use when delegating coding,
+  refactoring, debugging, or parallel A/B exploration to Codex, or running
+  verify-then-fix loops.
 ---
 
 # Codex Orchestration Playbook
@@ -19,7 +20,8 @@ If this is the first Codex call in a session or an invocation fails:
 3. Optionally call `codex_open_status` (compact right-pane `Codex Status` card) for quick worker monitoring, or `codex_open_console` for the full 4-tab Analytics, Git Delta Diff, Providers, and Health dashboard.
 
 ## Choosing `codex_ask` vs `codex_dispatch`
-- **Quick single-turn / hybrid sync (`codex_ask`)**: Waits briefly inline via `syncWaitMs` (default `45000ms` / clamped `0..150000ms`). If Codex finishes within `syncWaitMs`, the result is returned directly without an extra `codex_wait` call; if still running, it returns cleanly with `taskId` so you continue via `codex_wait`.
+- **Quick single-turn / hybrid sync (`codex_ask`)**: Waits briefly inline via `syncWaitMs` (default `45000ms` / clamped `0..150000ms`). If Codex finishes within `syncWaitMs`, the result is returned directly without an extra `codex_wait` call; if still running, it returns cleanly with `taskId` so you continue via `codex_wait`. Pass `<providerId>/<modelId>` (discovered via `codex_list_models`, e.g. `deepseek/deepseek-reasoner`) to route a read-only second opinion to any enabled external provider.
+- **Model & Thread Control (`codex_list_models`, `codex_manage_threads`)**: Query merged `codex app-server` + external models via `codex_list_models`, or list/archive persistent `app-server` threads, clear per-project history, and reset the `app-server` child via `codex_manage_threads`.
 - **Long async / multi-file implementation (`codex_dispatch`)**: Immediately returns `taskId` in the background; supports `worktree: true` (isolated parallel branch) or automatic per-Git-root write locks when editing in place, plus `idleTimeoutMs` and `ephemeral`.
 
 ## Core Workflows

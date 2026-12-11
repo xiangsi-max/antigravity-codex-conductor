@@ -42,13 +42,14 @@ class TaskStore {
     this.now = opts.now || Date.now;
     /** @type {Record<string, any>} */
     this.tasks = {};
-    /** @type {{ preferredProvider: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean }} */
+    /** @type {{ preferredProvider: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean, showQuotaBanner: boolean }} */
     this.settings = {
       preferredProvider: null,
       collaborationEnabled: false,
       defaultEphemeral: false,
       telemetryEnabled: true,
       hideTelemetryContent: false,
+      showQuotaBanner: true,
     };
     this._ensureDirs();
     this.load();
@@ -67,6 +68,7 @@ class TaskStore {
       defaultEphemeral: false,
       telemetryEnabled: true,
       hideTelemetryContent: false,
+      showQuotaBanner: true,
     };
     if (!fs.existsSync(this.statePath)) {
       this.tasks = {};
@@ -93,6 +95,7 @@ class TaskStore {
         defaultEphemeral: Boolean(s.defaultEphemeral),
         telemetryEnabled: typeof s.telemetryEnabled === "boolean" ? s.telemetryEnabled : true,
         hideTelemetryContent: Boolean(s.hideTelemetryContent),
+        showQuotaBanner: typeof s.showQuotaBanner === "boolean" ? s.showQuotaBanner : true,
       };
     } catch {
       this.tasks = {};
@@ -306,6 +309,7 @@ class TaskStore {
    *   defaultEphemeral: boolean,
    *   telemetryEnabled: boolean,
    *   hideTelemetryContent: boolean,
+   *   showQuotaBanner: boolean,
    * }}
    */
   getSettings() {
@@ -318,12 +322,16 @@ class TaskStore {
           ? this.settings.telemetryEnabled
           : true,
       hideTelemetryContent: Boolean(this.settings?.hideTelemetryContent),
+      showQuotaBanner:
+        typeof this.settings?.showQuotaBanner === "boolean"
+          ? this.settings.showQuotaBanner
+          : true,
     };
   }
 
   /**
    * Persist partial settings patch atomically.
-   * @param {Partial<{ preferredProvider: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean }>} patch
+   * @param {Partial<{ preferredProvider: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean, showQuotaBanner: boolean }>} patch
    */
   updateSettings(patch = {}) {
     const next = this.getSettings();
@@ -351,6 +359,9 @@ class TaskStore {
     }
     if (typeof patch.hideTelemetryContent === "boolean") {
       next.hideTelemetryContent = patch.hideTelemetryContent;
+    }
+    if (typeof patch.showQuotaBanner === "boolean") {
+      next.showQuotaBanner = patch.showQuotaBanner;
     }
     this.settings = next;
     this.save();
@@ -381,6 +392,32 @@ class TaskStore {
     let removed = 0;
     for (const [id, task] of Object.entries(this.tasks)) {
       if (task && TERMINAL_STATES.has(task.status)) {
+        delete this.tasks[id];
+        try {
+          fs.rmSync(this.getTaskDir(id), { recursive: true, force: true });
+        } catch {
+          // Ignore cleanup failure
+        }
+        removed += 1;
+      }
+    }
+    if (removed > 0) this.save();
+    return removed;
+  }
+
+  /**
+   * Remove non-running tasks matching a project workspace directory.
+   * @param {string} projectPath
+   * @returns {number} count removed
+   */
+  clearTasksByProject(projectPath) {
+    const target = path.resolve(String(projectPath || "")).toLowerCase();
+    if (!target) return 0;
+    let removed = 0;
+    for (const [id, task] of Object.entries(this.tasks)) {
+      if (!task || !TERMINAL_STATES.has(task.status) || !task.cwd) continue;
+      const taskCwd = path.resolve(String(task.cwd)).toLowerCase();
+      if (taskCwd === target) {
         delete this.tasks[id];
         try {
           fs.rmSync(this.getTaskDir(id), { recursive: true, force: true });

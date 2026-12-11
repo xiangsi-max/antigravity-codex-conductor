@@ -4,6 +4,15 @@ All notable changes to **Antigravity × Codex Conductor** will be documented in 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-11
+
+### Added
+- **Dual-Engine `codex app-server --stdio` + `codex exec` Architecture** (`src/app-server-client.js`, `src/server.js`): Persistent lazy JSON-RPC client for 60s-cached model discovery (`model/list`), official 5-hour / 7-day subscription rate limits (`account/rateLimits/read`), and thread lifecycle management (`thread/list`, `thread/archive`) paired with isolated `codex exec` `--worktree` workers.
+- **External Multi-Provider Router & Live Latency Probing** (`src/external-providers.js`, `src/task-manager.js`): CRUD, enable/disable, `/models` discovery + HTTP latency benchmarking (`ms`), and `<providerId>/<modelId>` direct `codex_ask` routing for DeepSeek, OpenRouter, Ollama, and OpenAI-compatible relays — with `0o600` persistence, masked `apiKeyPreview` (`sk-***xxxx`), and zero LLM exposure of secrets.
+- **Official 5h/7d Quota Ring Gauges & Relay Latency Banner** (`ui/console.js`, `ui/console.css`): 28px SVG ring micro-gauges with reset countdowns on official Codex logins, gracefully falling back to live Magpie / loopback TCP latency (`ms`) and Dual-Engine status strips for custom relay users.
+- **Upgraded 7-State Physics Particle Orb** (`ui/orb.js`): Distinct geometric animations for `idle` (breathing orbital ring), `connecting`/`queued` (sonar ripples), `thinking` (3D constellation mesh), `coding` (dual helix stream), `executing` (kinetic turbine), `completed` (`✓`), and `failed`/`cancelled` (`×`).
+- **5-Tab Dashboard + Diff Syntax Highlighting + Live Animated Walkthrough** (`ui/console.js`, `ui/sidebar.js`, `docs/demo.gif`, `docs/images/dashboard-threads.png`): Search & status filters in `Workers & History`, `+`/`-`/`@@` syntax-colored scoped diffs in both Dashboard and Sidebar, new `Threads` lifecycle tab (`Archive`, `Clear Project History`, `Reset app-server`), and 6 model/app MCP tools (`codex_list_models`, `codex_manage_threads`, `codex_ui_quota`, `codex_ui_models`, `codex_ui_providers`, `codex_ui_threads`) bringing total MCP tools to **27**.
+
 ## [0.5.0] - 2026-12-11
 
 ### Added

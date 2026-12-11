@@ -67,16 +67,26 @@ test("TaskStore persists preferredProvider and collaborationEnabled independentl
       defaultEphemeral: true,
       telemetryEnabled: false,
       hideTelemetryContent: true,
+      showQuotaBanner: false,
     });
     assert.equal(updated.defaultEphemeral, true);
     assert.equal(updated.telemetryEnabled, false);
     assert.equal(updated.hideTelemetryContent, true);
+    assert.equal(updated.showQuotaBanner, false);
     assert.equal(updated.collaborationEnabled, false);
 
     const store3 = new TaskStore({ dataDir: tmpDir });
     assert.equal(store3.getSettings().defaultEphemeral, true);
     assert.equal(store3.getSettings().telemetryEnabled, false);
     assert.equal(store3.getSettings().hideTelemetryContent, true);
+    assert.equal(store3.getSettings().showQuotaBanner, false);
+
+    store3.putTask({ taskId: "projA_done", status: "completed", cwd: path.join(tmpDir, "alpha"), createdAt: "2026-01-01T00:00:00Z" });
+    store3.putTask({ taskId: "projB_done", status: "completed", cwd: path.join(tmpDir, "beta"), createdAt: "2026-01-01T00:00:01Z" });
+    const removedProj = store3.clearTasksByProject(path.join(tmpDir, "alpha"));
+    assert.equal(removedProj, 1);
+    assert.equal(store3.getTask("projA_done"), null);
+    assert.ok(store3.getTask("projB_done"));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

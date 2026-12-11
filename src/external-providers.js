@@ -1,0 +1,421 @@
+// @ts-check
+"use strict";
+
+const fs = require("fs");
+const net = require("net");
+const os = require("os");
+const path = require("path");
+const crypto = require("crypto");
+
+const PROVIDER_PRESETS = Object.freeze({
+  deepseek: {
+    id: "deepseek",
+    name: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    defaultModel: "deepseek-reasoner",
+    models: ["deepseek-reasoner", "deepseek-chat"],
+  },
+  openrouter: {
+    id: "openrouter",
+    name: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    defaultModel: "openai/o3-mini",
+    models: ["openai/o3-mini", "deepseek/deepseek-r1"],
+  },
+  ollama: {
+    id: "ollama",
+    name: "Ollama (Local)",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    defaultModel: "qwen2.5-coder:32b",
+    models: ["qwen2.5-coder:32b", "deepseek-r1:32b"],
+  },
+  "openai-compat": {
+    id: "openai-compat",
+    name: "OpenAI-Compatible Relay",
+    baseUrl: "https://api.openai.com/v1",
+    defaultModel: "gpt-4.1",
+    models: ["gpt-4.1", "o3-mini"],
+  },
+});
+
+const VALID_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+/**
+ * Mask an API key for UI/model-visible output without leaking secrets.
+ * @param {string} key
+ * @returns {string}
+ */
+function maskApiKey(key) {
+  const raw = String(key || "").trim();
+  if (!raw) return "";
+  if (raw.length <= 6) return `***${raw.slice(-2)}`;
+  return `${raw.slice(0, 3)}***${raw.slice(-4)}`;
+}
+
+/**
+ * Measure raw TCP loopback connect latency in ms (zero HTTP/credential overhead).
+ * @param {string} host
+ * @param {number} port
+ * @param {number} [timeoutMs]
+ * @returns {Promise<{ listening: boolean, latencyMs: number | null }>}
+ */
+function probeTcpLatency(host, port, timeoutMs = 1200) {
+  return new Promise((resolve) => {
+    if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) {
+      resolve({ listening: false, latencyMs: null });
+      return;
+    }
+    const start = Date.now();
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      resolve({ listening: ok, latencyMs: ok ? Math.max(1, Date.now() - start) : null });
+    };
+    const socket = net.createConnection({ host, port });
+    socket.setTimeout(timeoutMs);
+    socket.once("connect", () => {
+      socket.destroy();
+      finish(true);
+    });
+    socket.once("timeout", () => {
+      socket.destroy();
+      finish(false);
+    });
+    socket.once("error", () => {
+      socket.destroy();
+      finish(false);
+    });
+  });
+}
+
+function normalizeBaseUrl(rawUrl) {
+  const s = String(rawUrl || "").trim().replace(/\/+$/, "");
+  if (!/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(s)) {
+    throw new Error(`Invalid provider baseUrl (must start with http:// or https://): ${rawUrl}`);
+  }
+  return s;
+}
+
+/**
+ * Atomic, secret-hygienic store + HTTP client for external OpenAI-compatible providers
+ * (DeepSeek, OpenRouter, Ollama, or third-party relays).
+ */
+class ExternalProviderStore {
+  /**
+   * @param {{ dataDir?: string, fetchFn?: typeof fetch, now?: () => number }} [opts]
+   */
+  constructor(opts = {}) {
+    this.dataDir = path.resolve(
+      opts.dataDir || path.join(os.homedir(), ".gemini", "codex-conductor-data")
+    );
+    this.providersPath = path.join(this.dataDir, "providers.json");
+    this.fetchFn = opts.fetchFn || globalThis.fetch;
+    this.now = opts.now || Date.now;
+    /** @type {any[]} */
+    this.providers = [];
+    this.load();
+  }
+
+  load() {
+    if (!fs.existsSync(this.providersPath)) {
+      this.providers = [];
+      return;
+    }
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.providersPath, "utf8"));
+      this.providers = Array.isArray(raw) ? raw : Array.isArray(raw?.providers) ? raw.providers : [];
+    } catch {
+      this.providers = [];
+    }
+  }
+
+  _persist() {
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    const tmp = `${this.providersPath}.tmp-${process.pid}-${crypto.randomUUID()}`;
+    fs.writeFileSync(tmp, JSON.stringify({ providers: this.providers }, null, 2), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    fs.renameSync(tmp, this.providersPath);
+  }
+
+  _sanitize(entry) {
+    const rawKey = String(entry.apiKey || "").trim();
+    return {
+      id: entry.id,
+      name: entry.name,
+      baseUrl: entry.baseUrl,
+      enabled: Boolean(entry.enabled),
+      defaultModel: entry.defaultModel || "",
+      models: Array.isArray(entry.models) ? entry.models.slice() : [],
+      hasApiKey: Boolean(rawKey),
+      apiKeyPreview: maskApiKey(rawKey),
+      lastLatencyMs: typeof entry.lastLatencyMs === "number" ? entry.lastLatencyMs : null,
+      lastCheckedAt: entry.lastCheckedAt || null,
+      lastError: entry.lastError || null,
+    };
+  }
+
+  /** Return all configured external providers with raw secrets stripped. */
+  listSanitized() {
+    return this.providers.map((p) => this._sanitize(p));
+  }
+
+  getRaw(id) {
+    return this.providers.find((p) => p.id === String(id || "").trim()) || null;
+  }
+
+  /**
+   * Add or update an external provider. Omitting `apiKey` preserves any previously saved key.
+   * @param {Record<string, any>} input
+   */
+  upsert(input) {
+    if (!input || typeof input !== "object") {
+      throw new Error("Provider configuration object is required.");
+    }
+    const id = String(input.id || "").trim().toLowerCase();
+    if (!VALID_ID_RE.test(id)) {
+      throw new Error("Provider id must match ^[a-z0-9][a-z0-9_-]{0,31}$");
+    }
+    const name = String(input.name || id).trim();
+    const baseUrl = normalizeBaseUrl(input.baseUrl);
+    const existingIdx = this.providers.findIndex((p) => p.id === id);
+    const existing = existingIdx >= 0 ? this.providers[existingIdx] : null;
+
+    const apiKeyInput = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+    const apiKey = apiKeyInput ? apiKeyInput : (existing?.apiKey || "");
+    const defaultModel = String(
+      input.defaultModel !== undefined ? input.defaultModel : (existing?.defaultModel || "")
+    ).trim();
+    const models = Array.isArray(input.models)
+      ? input.models.map((m) => String(m).trim()).filter(Boolean)
+      : (existing?.models || (defaultModel ? [defaultModel] : []));
+    const enabled =
+      typeof input.enabled === "boolean" ? input.enabled : (existing ? Boolean(existing.enabled) : true);
+
+    const record = {
+      id,
+      name,
+      baseUrl,
+      apiKey,
+      enabled,
+      defaultModel,
+      models: Array.from(new Set(models)).slice(0, 100),
+      lastLatencyMs: existing?.lastLatencyMs ?? null,
+      lastCheckedAt: existing?.lastCheckedAt ?? null,
+      lastError: existing?.lastError ?? null,
+    };
+
+    if (existingIdx >= 0) this.providers[existingIdx] = record;
+    else this.providers.push(record);
+    this._persist();
+    return this._sanitize(record);
+  }
+
+  setEnabled(id, enabled) {
+    const entry = this.getRaw(id);
+    if (!entry) throw new Error(`Unknown external provider: ${id}`);
+    entry.enabled = Boolean(enabled);
+    this._persist();
+    return this._sanitize(entry);
+  }
+
+  remove(id) {
+    const before = this.providers.length;
+    this.providers = this.providers.filter((p) => p.id !== String(id || "").trim());
+    if (this.providers.length !== before) {
+      this._persist();
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Probe `GET <baseUrl>/models`, measure latency in ms, and cache discovered model IDs.
+   * @param {string} id
+   * @param {{ timeoutMs?: number }} [opts]
+   */
+  async pingProvider(id, opts = {}) {
+    const entry = this.getRaw(id);
+    if (!entry) throw new Error(`Unknown external provider: ${id}`);
+    if (typeof this.fetchFn !== "function") {
+      throw new Error("Global fetch() is unavailable in this Node runtime.");
+    }
+
+    const timeoutMs = Math.max(500, Number(opts.timeoutMs || 6000));
+    const started = this.now();
+    const url = `${entry.baseUrl.replace(/\/+$/, "")}/models`;
+    /** @type {Record<string, string>} */
+    const headers = { Accept: "application/json" };
+    if (entry.apiKey) headers.Authorization = `Bearer ${entry.apiKey}`;
+
+    try {
+      const res = await this.fetchFn(url, {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const latencyMs = Math.max(1, this.now() - started);
+      if (!res.ok) {
+        const bodyText = await res.text().catch(() => "");
+        const errMsg = `HTTP ${res.status} ${res.statusText}${bodyText ? `: ${bodyText.slice(0, 180)}` : ""}`;
+        entry.lastLatencyMs = latencyMs;
+        entry.lastCheckedAt = new Date(this.now()).toISOString();
+        entry.lastError = errMsg;
+        this._persist();
+        return {
+          ok: false,
+          latencyMs,
+          modelsCount: entry.models.length,
+          models: entry.models.slice(),
+          provider: this._sanitize(entry),
+          error: errMsg,
+        };
+      }
+
+      const json = await res.json();
+      const rows = Array.isArray(json?.data) ? json.data : Array.isArray(json) ? json : [];
+      const discovered = rows
+        .map((m) => String(m?.id || m?.name || "").trim())
+        .filter(Boolean)
+        .slice(0, 100);
+
+      if (discovered.length > 0) {
+        entry.models = Array.from(new Set(discovered));
+        if (!entry.defaultModel) entry.defaultModel = entry.models[0];
+      }
+      entry.lastLatencyMs = latencyMs;
+      entry.lastCheckedAt = new Date(this.now()).toISOString();
+      entry.lastError = null;
+      this._persist();
+
+      return {
+        ok: true,
+        latencyMs,
+        modelsCount: entry.models.length,
+        models: entry.models.slice(),
+        provider: this._sanitize(entry),
+      };
+    } catch (err) {
+      const latencyMs = Math.max(1, this.now() - started);
+      const errMsg = err && err.message ? err.message : String(err);
+      entry.lastLatencyMs = null;
+      entry.lastCheckedAt = new Date(this.now()).toISOString();
+      entry.lastError = errMsg;
+      this._persist();
+      return {
+        ok: false,
+        latencyMs,
+        modelsCount: entry.models.length,
+        models: entry.models.slice(),
+        provider: this._sanitize(entry),
+        error: errMsg,
+      };
+    }
+  }
+
+  /** List `<providerId>/<modelId>` choices across enabled external providers. */
+  listAllExternalModels() {
+    const out = [];
+    for (const p of this.providers) {
+      if (!p.enabled) continue;
+      const modelIds = Array.from(new Set([p.defaultModel, ...(p.models || [])].filter(Boolean)));
+      for (const modelId of modelIds) {
+        out.push({
+          id: `${p.id}/${modelId}`,
+          modelId,
+          providerId: p.id,
+          providerName: p.name,
+          displayName: `${p.name}: ${modelId}`,
+          source: "external",
+        });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Resolve `<providerId>/<modelId>` to an enabled external provider, or `null` if handled by Codex.
+   * @param {string | undefined | null} modelString
+   */
+  resolveModelRoute(modelString) {
+    const raw = String(modelString || "").trim();
+    const slash = raw.indexOf("/");
+    if (slash <= 0 || slash >= raw.length - 1) return null;
+    const providerId = raw.slice(0, slash).toLowerCase();
+    const modelId = raw.slice(slash + 1).trim();
+    const provider = this.providers.find((p) => p.id === providerId && p.enabled);
+    if (!provider) return null;
+    return { provider, modelId };
+  }
+
+  /**
+   * Execute a read-only chat completion against an OpenAI-compatible external endpoint.
+   * @param {{
+   *   provider: any,
+   *   modelId: string,
+   *   systemPrompt?: string,
+   *   userPrompt: string,
+   *   timeoutMs?: number,
+   * }} opts
+   */
+  async chatCompletion(opts) {
+    if (typeof this.fetchFn !== "function") {
+      throw new Error("Global fetch() is unavailable in this Node runtime.");
+    }
+    const { provider, modelId, systemPrompt, userPrompt } = opts;
+    const timeoutMs = Math.max(1000, Number(opts.timeoutMs || 120000));
+    const url = `${provider.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+    /** @type {Record<string, string>} */
+    const headers = {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    };
+    if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
+
+    const messages = [];
+    if (systemPrompt && systemPrompt.trim()) {
+      messages.push({ role: "system", content: systemPrompt.trim() });
+    }
+    messages.push({ role: "user", content: userPrompt });
+
+    const started = this.now();
+    const res = await this.fetchFn(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ model: modelId, messages }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const latencyMs = Math.max(1, this.now() - started);
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      throw new Error(
+        `External provider ${provider.id} returned HTTP ${res.status}${errBody ? `: ${errBody.slice(0, 300)}` : ""}`
+      );
+    }
+
+    const data = await res.json();
+    const choiceMsg = data?.choices?.[0]?.message || {};
+    const content = String(choiceMsg.content || choiceMsg.reasoning_content || "");
+    const rawUsage = data?.usage || {};
+    const inputTokens = Number(rawUsage.prompt_tokens || 0);
+    const cachedInputTokens = Number(rawUsage.prompt_tokens_details?.cached_tokens || 0);
+    const outputTokens = Number(rawUsage.completion_tokens || 0);
+
+    return {
+      content,
+      model: String(data?.model || modelId),
+      usage: { inputTokens, cachedInputTokens, outputTokens },
+      latencyMs,
+    };
+  }
+}
+
+module.exports = {
+  ExternalProviderStore,
+  PROVIDER_PRESETS,
+  maskApiKey,
+  probeTcpLatency,
+};

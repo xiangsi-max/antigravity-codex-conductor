@@ -17,33 +17,59 @@ const {
 } = require("../src/server");
 const { TaskStore } = require("../src/store");
 const { TaskManager } = require("../src/task-manager");
+const { AppServerClient } = require("../src/app-server-client");
+const { ExternalProviderStore } = require("../src/external-providers");
 
 const MOCK_CODEX = path.resolve(__dirname, "fixtures", "mock-codex.mjs");
 const SERVER_PATH = path.resolve(__dirname, "..", "src", "server.js");
 
 test("MCP server handles initialize, tools/list, resources/read, and error codes", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-mcp-"));
+  let server = null;
   try {
     const store = new TaskStore({ dataDir: tmpDir });
-    const manager = new TaskManager({
-      store,
-      resolver: () => ({
-        ok: true,
-        executable: process.execPath,
-        spawnCommand: process.execPath,
-        spawnPrefixArgs: [MOCK_CODEX],
-        needsShellFallback: false,
-        source: "test",
-      }),
+    const mockResolver = () => ({
+      ok: true,
+      executable: process.execPath,
+      spawnCommand: process.execPath,
+      spawnPrefixArgs: [MOCK_CODEX],
+      needsShellFallback: false,
+      source: "test",
     });
-    const server = createConductorServer({
+    const externalProviders = new ExternalProviderStore({
+      dataDir: tmpDir,
+      fetchFn: async (url) => {
+        if (url.endsWith("/models")) {
+          return { ok: true, status: 200, statusText: "OK", json: async () => ({ data: [{ id: "deepseek-reasoner" }] }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          json: async () => ({
+            model: "deepseek-reasoner",
+            choices: [{ message: { content: "Mock external ping reply" } }],
+            usage: { prompt_tokens: 10, completion_tokens: 5 },
+          }),
+        };
+      },
+    });
+    const appServerClient = new AppServerClient({
+      resolver: mockResolver,
+      getProvider: () => store.getSettings().preferredProvider,
+    });
+    const manager = new TaskManager({ store, externalProviders, resolver: mockResolver });
+    server = createConductorServer({
       store,
+      externalProviders,
+      appServerClient,
       taskManager: manager,
       healthInspector: async () => ({
         ok: true,
         version: "codex-cli 0.174.0-mock",
         auth: { cliLoggedIn: true, hasOpenAiApiKey: false },
         git: { available: true, version: "git 2.x" },
+        capabilities: { exec: true, appServer: true },
         warnings: [],
       }),
     });
@@ -66,7 +92,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
     assert.equal(server.getClientState().supportsUi, true);
 
     const list = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(list.result.tools.length, 21);
+    assert.equal(list.result.tools.length, 27);
     for (const tool of list.result.tools) {
       assert.ok(tool.annotations && typeof tool.annotations === "object", `${tool.name} missing annotations`);
       assert.equal(tool.annotations.openWorldHint, false, `${tool.name} should default openWorldHint to false`);
@@ -101,8 +127,69 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       method: "tools/call",
       params: { name: "codex_open_status", arguments: {} },
     });
-    assert.equal(openedStatus.result.structuredContent.version, "0.5.0");
+    assert.equal(openedStatus.result.structuredContent.version, "0.6.0");
     assert.ok(openedStatus.result.structuredContent.telemetry);
+
+    const uiProvRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 303,
+      method: "tools/call",
+      params: {
+        name: "codex_ui_providers",
+        arguments: { action: "upsert", id: "deepseek", name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", apiKey: "sk-secret-1234", defaultModel: "deepseek-reasoner" },
+      },
+    });
+    assert.equal(uiProvRes.result.structuredContent.providers.length, 1);
+
+    const uiPingRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 304,
+      method: "tools/call",
+      params: { name: "codex_ui_providers", arguments: { action: "ping", id: "deepseek" } },
+    });
+    assert.equal(uiPingRes.result.structuredContent.actionResult.ok, true);
+
+    const listModelsRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 305,
+      method: "tools/call",
+      params: { name: "codex_list_models", arguments: { refresh: true } },
+    });
+    assert.ok(listModelsRes.result.structuredContent.models.some((m) => m.id === "o3"));
+    assert.ok(listModelsRes.result.structuredContent.models.some((m) => m.id === "deepseek/deepseek-reasoner"));
+
+    const uiQuotaRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 306,
+      method: "tools/call",
+      params: { name: "codex_ui_quota", arguments: { refresh: true } },
+    });
+    assert.equal(uiQuotaRes.result.structuredContent.quota.available, true);
+    assert.equal(uiQuotaRes.result.structuredContent.quota.primary.remainingPercent, 75);
+
+    const threadsRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 307,
+      method: "tools/call",
+      params: { name: "codex_manage_threads", arguments: { action: "list" } },
+    });
+    assert.equal(threadsRes.result.structuredContent.appServer.threads[0].threadId, "th_app_01");
+
+    const uiThreadsArch = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 308,
+      method: "tools/call",
+      params: { name: "codex_ui_threads", arguments: { action: "archive", threadId: "th_app_01" } },
+    });
+    assert.equal(uiThreadsArch.result.structuredContent.actionResult.ok, true);
+
+    const uiModelsRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 309,
+      method: "tools/call",
+      params: { name: "codex_ui_models", arguments: {} },
+    });
+    assert.ok(uiModelsRes.result.structuredContent.models.length >= 2);
 
     const opened = await server.handleMessage({
       jsonrpc: "2.0",
@@ -261,7 +348,8 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
     });
     assert.equal(unknownMethod.error.code, -32601);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (server) await server.close();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
   }
 });
 
@@ -307,7 +395,7 @@ test("Stdio server supports Content-Length LSP framing", async () => {
   }
 });
 
-test("CLI --doctor --json exits cleanly and reports v0.5.0 diagnostics", () => {
+test("CLI --doctor --json exits cleanly and reports v0.6.0 diagnostics", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-cli-doc-"));
   const shimPath =
     process.platform === "win32"
@@ -331,9 +419,10 @@ test("CLI --doctor --json exits cleanly and reports v0.5.0 diagnostics", () => {
       }
     );
     const parsed = JSON.parse(out);
-    assert.equal(parsed.version, "0.5.0");
+    assert.equal(parsed.version, "0.6.0");
     assert.equal(parsed.ok, true);
     assert.equal(parsed.pluginChecks.uiBuildOk, true);
+    assert.equal(parsed.pluginChecks.dualEngineReady, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -149,13 +149,16 @@
       hostCapabilities = preview.capabilities || { message: true };
       emit({ type: "capabilities", capabilities: hostCapabilities });
       if (preview.snapshot) emit({ type: "snapshot", data: preview.snapshot });
+      if (preview.quota) emit({ type: "quota", data: preview.quota });
+      if (preview.models) emit({ type: "models", data: preview.models });
+      if (preview.threads) emit({ type: "threads", data: preview.threads });
       return;
     }
 
     try {
       const init = await rpcRequest("ui/initialize", {
         protocolVersion: PROTOCOL_VERSION,
-        appInfo: { name: "codex-conductor", version: "0.5.0" },
+        appInfo: { name: "codex-conductor", version: "0.6.0" },
         appCapabilities: {},
       });
       if (init && typeof init === "object") {
@@ -227,6 +230,26 @@
     async clearTelemetry() {
       const sc = await callServerTool("codex_ui_clear_telemetry", {});
       if (sc) emit({ type: "snapshot", data: sc });
+    },
+    async getQuota(forceRefresh = false) {
+      const sc = await callServerTool("codex_ui_quota", { refresh: Boolean(forceRefresh) });
+      if (sc && sc.quota) emit({ type: "quota", data: sc.quota });
+      return sc && sc.quota ? sc.quota : null;
+    },
+    async getModels(forceRefresh = false) {
+      const sc = await callServerTool("codex_ui_models", { refresh: Boolean(forceRefresh) });
+      if (sc) emit({ type: "models", data: sc });
+      return sc;
+    },
+    async manageProviders(args) {
+      const sc = await callServerTool("codex_ui_providers", args || { action: "list" });
+      if (sc) emit({ type: "providers", data: sc });
+      return sc;
+    },
+    async manageThreads(args) {
+      const sc = await callServerTool("codex_ui_threads", args || { action: "list" });
+      if (sc) emit({ type: "threads", data: sc });
+      return sc;
     },
     async sendToChat(text) {
       if (!hostCapabilities.message) return false;

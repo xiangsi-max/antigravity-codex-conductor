@@ -103,7 +103,7 @@ async function main() {
     client.notify("notifications/initialized", {});
 
     const toolList = await client.request("tools/list");
-    assert.equal(toolList.tools.length, 21);
+    assert.equal(toolList.tools.length, 27);
 
     const resList = await client.request("resources/list");
     const uris = resList.resources.map((r) => r.uri);
@@ -218,6 +218,42 @@ async function main() {
     });
     assert.equal(clearedTel.structuredContent.telemetry.totalRuns, 0);
 
+    const listModels = await client.request("tools/call", {
+      name: "codex_list_models",
+      arguments: {},
+    });
+    assert.ok(listModels.structuredContent.models.some((m) => m.id === "o3"));
+
+    const uiQuota = await client.request("tools/call", {
+      name: "codex_ui_quota",
+      arguments: {},
+    });
+    assert.equal(uiQuota.structuredContent.quota.available, true);
+
+    const uiModels = await client.request("tools/call", {
+      name: "codex_ui_models",
+      arguments: {},
+    });
+    assert.ok(uiModels.structuredContent.models.length >= 2);
+
+    const uiProvs = await client.request("tools/call", {
+      name: "codex_ui_providers",
+      arguments: { action: "list" },
+    });
+    assert.ok(Array.isArray(uiProvs.structuredContent.providers));
+
+    const mgrThreads = await client.request("tools/call", {
+      name: "codex_manage_threads",
+      arguments: { action: "list" },
+    });
+    assert.equal(mgrThreads.structuredContent.appServer.threads[0].threadId, "th_app_01");
+
+    const uiThreads = await client.request("tools/call", {
+      name: "codex_ui_threads",
+      arguments: { action: "reset_app_server" },
+    });
+    assert.equal(uiThreads.structuredContent.actionResult.reset, true);
+
     const setProv = await client.request("tools/call", {
       name: "codex_set_provider",
       arguments: { provider: "custom" },
@@ -242,10 +278,12 @@ async function main() {
     });
     assert.equal(collabOff.structuredContent.settings.collaborationEnabled, false);
 
-    console.log("Smoke test passed: all 21 tools, dual UI resources, codex_ask, collaboration toggle, and Codex lifecycle verified.");
+    console.log("Smoke test passed: all 27 tools, dual-engine app-server + exec, dual UI resources, codex_ask, collaboration toggle, and Codex lifecycle verified.");
   } finally {
+    try { proc.stdin.end(); } catch {}
+    await new Promise((r) => setTimeout(r, 150));
     proc.kill();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
   }
 }
 

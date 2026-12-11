@@ -61,7 +61,8 @@
     },
   };
 
-  let lang = /^zh/i.test(navigator.language || "") ? "zh" : "en";
+  const previewCfg = (/** @type {any} */ (window)).__CODEX_CONDUCTOR_PREVIEW__ || null;
+  let lang = (previewCfg && previewCfg.lang) || (/^zh/i.test(navigator.language || "") ? "zh" : "en");
   let snapshot = null;
   let selectedTaskId = "";
   let capabilities = {};
@@ -159,6 +160,28 @@
          </div>`
       : "";
 
+    const diffData = snapshot && snapshot.selectedTask && snapshot.selectedTask.taskId === task.taskId
+      ? snapshot.selectedDiff
+      : null;
+    const patchSnippet = diffData && diffData.available && diffData.patch && diffData.patch !== "No workspace changes produced by this task."
+      ? diffData.patch.split(/\r?\n/).slice(0, 14).map((line) => {
+          const cls = line.startsWith("+") && !line.startsWith("+++")
+            ? "cs-diff-add"
+            : line.startsWith("-") && !line.startsWith("---")
+              ? "cs-diff-del"
+              : line.startsWith("@@")
+                ? "cs-diff-hunk"
+                : "";
+          return `<span class="cs-diff-line ${cls}">${esc(line)}</span>`;
+        }).join("")
+      : "";
+    const diffHtml = patchSnippet
+      ? `<div class="cs-card">
+           <div class="cs-sec-label">Diff Preview</div>
+           <pre class="cs-pre">${patchSnippet}</pre>
+         </div>`
+      : "";
+
     return `
       <div class="cs-card">
         <div class="cs-card-title">${esc(task.title || task.taskId)}</div>
@@ -167,6 +190,7 @@
           <span class="cs-badge ${statusCls}">${esc(task.phase || task.status)}</span>
           ${task.worktree ? `<span class="cs-badge wt">worktree</span>` : ""}
           ${task.provider ? `<span class="cs-badge">${esc(task.provider)}</span>` : ""}
+          ${task.model ? `<span class="cs-badge">${esc(task.model)}</span>` : ""}
           <span class="cs-badge">${esc(fmtDur(task))}</span>
         </div>
         ${task.codexThreadId ? `
@@ -181,6 +205,7 @@
       </div>
       ${reviewHtml}
       ${filesHtml}
+      ${diffHtml}
       ${msgHtml}
       <div class="cs-card">
         <div class="cs-sec-label">${esc(t("steps"))} (${events.length})</div>
@@ -262,7 +287,8 @@
     `;
 
     if (/** @type {any} */ (window).CodexConductorOrb) {
-      /** @type {any} */ (window).CodexConductorOrb.mount("cs-orb-canvas", orbState);
+      const orbT = previewCfg && typeof previewCfg.orbTime === "number" ? previewCfg.orbTime : undefined;
+      /** @type {any} */ (window).CodexConductorOrb.mount("cs-orb-canvas", orbState, orbT);
     }
 
     const collabBtn = document.getElementById("cs-collab");

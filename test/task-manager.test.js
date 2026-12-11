@@ -8,6 +8,8 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 
 const { TaskStore } = require("../src/store");
+const { TelemetryStore } = require("../src/telemetry");
+const { ExternalProviderStore } = require("../src/external-providers");
 const { TaskManager, mergeLocalNoProxy } = require("../src/task-manager");
 const { resolveRoleOptions } = require("../src/roles");
 
@@ -322,5 +324,66 @@ test("TaskManager resets idle timeout on activity, kills silent stalls, and resp
   } finally {
     await new Promise((r) => setTimeout(r, 80));
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); } catch {}
+  }
+});
+
+test("TaskManager ask() routes <provider>/<model> to enabled external provider with file snippets & telemetry", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-ext-ask-"));
+  const dataDir = path.join(tmpDir, "data");
+  const sampleFile = path.join(tmpDir, "auth.js");
+  fs.writeFileSync(sampleFile, "export function verifyToken(t) { return Boolean(t); }\n", "utf8");
+
+  let capturedPrompt = "";
+  const mockFetch = async () => ({
+    ok: true,
+    status: 200,
+    statusText: "OK",
+    json: async () => ({
+      model: "deepseek-reasoner",
+      choices: [{ message: { content: "Add HMAC signature verification in auth.js." } }],
+      usage: { prompt_tokens: 90, prompt_tokens_details: { cached_tokens: 10 }, completion_tokens: 25 },
+    }),
+  });
+
+  try {
+    const store = new TaskStore({ dataDir });
+    const telemetry = new TelemetryStore({ dataDir });
+    const externalProviders = new ExternalProviderStore({
+      dataDir,
+      fetchFn: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        capturedPrompt = body.messages[body.messages.length - 1].content;
+        return mockFetch();
+      },
+    });
+    externalProviders.upsert({
+      id: "deepseek",
+      name: "DeepSeek",
+      baseUrl: "https://api.deepseek.com/v1",
+      apiKey: "sk-test-123456",
+      defaultModel: "deepseek-reasoner",
+    });
+
+    const manager = new TaskManager({ store, telemetry, externalProviders });
+    const res = await manager.ask({
+      prompt: "Audit auth.js for token spoofing",
+      cwd: tmpDir,
+      model: "deepseek/deepseek-reasoner",
+      files: ["auth.js"],
+      syncWaitMs: 5000,
+    });
+
+    assert.equal(res.settled, true);
+    assert.equal(res.task.kind, "external_ask");
+    assert.equal(res.task.provider, "deepseek");
+    assert.equal(res.task.status, "completed");
+    assert.match(res.task.lastMessage, /HMAC signature/);
+    assert.match(capturedPrompt, /verifyToken/);
+
+    const tel = telemetry.summarize({ days: 7 });
+    assert.equal(tel.totalRuns, 1);
+    assert.equal(tel.totalTokens, 115);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
   }
 });

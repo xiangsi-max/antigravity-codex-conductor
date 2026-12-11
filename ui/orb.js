@@ -111,35 +111,88 @@
       return;
     }
 
-    if (inst.state === "connecting") {
-      const ripple = (t * 0.7) % 1;
-      ctx.strokeStyle = pal.primary;
-      ctx.globalAlpha = Math.max(0.1, 1 - ripple);
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius * (0.35 + ripple * 0.75), 0, Math.PI * 2);
-      ctx.stroke();
+    if (inst.state === "connecting" || inst.state === "queued") {
+      for (let k = 0; k < 2; k += 1) {
+        const ripple = ((t * 0.65) + k * 0.5) % 1;
+        ctx.strokeStyle = k === 0 ? pal.primary : pal.secondary;
+        ctx.globalAlpha = Math.max(0.12, 1 - ripple);
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius * (0.28 + ripple * 0.82), 0, Math.PI * 2);
+        ctx.stroke();
+      }
       ctx.globalAlpha = 1;
     }
 
-    // Project 3D orbital nodes
+    if (inst.state === "idle") {
+      const breathe = 0.86 + Math.sin(t * 1.4) * 0.08;
+      ctx.strokeStyle = pal.primary + "88";
+      ctx.lineWidth = Math.max(1.2, cssSize * 0.04);
+      ctx.setLineDash([2.5, 2.5]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius * breathe, t * 0.35, t * 0.35 + Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    if (inst.state === "executing") {
+      const ticks = 8;
+      for (let i = 0; i < ticks; i += 1) {
+        const a = t * 2.2 + (i / ticks) * Math.PI * 2;
+        const r0 = radius * 0.68;
+        const r1 = radius * (i % 2 === 0 ? 1.05 : 0.88);
+        ctx.strokeStyle = i % 2 === 0 ? pal.primary : pal.secondary;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+        ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+        ctx.stroke();
+      }
+    }
+
+    // Project 3D orbital nodes (or dual-helix streams when coding)
     const proj = [];
     for (let i = 0; i < inst.pts.length; i += 1) {
       const p = inst.pts[i];
-      const ang = p.theta + t * p.v;
-      const tilt = p.phi + Math.sin(t * 0.5 + i) * 0.15;
-      const x3 = Math.sin(tilt) * Math.cos(ang) * radius * p.r;
-      const y3 = Math.cos(tilt) * radius * p.r;
-      const z3 = Math.sin(tilt) * Math.sin(ang);
-      proj.push({ x: cx + x3, y: cy + y3, z: z3, idx: i });
+      if (inst.state === "coding") {
+        const stream = i % 2 === 0 ? 1 : -1;
+        const ang = (i / inst.pts.length) * Math.PI * 2 + t * 1.8 * stream;
+        const x3 = Math.cos(ang) * radius * 0.92;
+        const y3 = Math.sin(ang * 2) * radius * 0.44 * stream;
+        const z3 = Math.sin(ang);
+        proj.push({ x: cx + x3, y: cy + y3, z: z3, idx: i });
+      } else {
+        const ang = p.theta + t * p.v;
+        const tilt = p.phi + Math.sin(t * 0.5 + i) * 0.18;
+        const x3 = Math.sin(tilt) * Math.cos(ang) * radius * p.r;
+        const y3 = Math.cos(tilt) * radius * p.r;
+        const z3 = Math.sin(tilt) * Math.sin(ang);
+        proj.push({ x: cx + x3, y: cy + y3, z: z3, idx: i });
+      }
     }
 
-    // Neural mesh / dual rail links
-    if (inst.state === "thinking" || inst.state === "coding" || inst.state === "executing") {
-      ctx.lineWidth = 0.9;
+    // Constellation web for thinking; dual helix rails for coding/executing
+    if (inst.state === "thinking") {
+      ctx.lineWidth = 0.85;
+      const maxDist = radius * 1.05;
       for (let i = 0; i < proj.length; i += 1) {
-        const next = proj[(i + 1) % proj.length];
-        ctx.strokeStyle = i % 2 === 0 ? pal.primary + "66" : pal.secondary + "55";
+        for (let j = i + 1; j < proj.length; j += 1) {
+          const dx = proj[i].x - proj[j].x;
+          const dy = proj[i].y - proj[j].y;
+          if (dx * dx + dy * dy <= maxDist * maxDist) {
+            ctx.strokeStyle = (i + j) % 2 === 0 ? pal.primary + "66" : pal.secondary + "55";
+            ctx.beginPath();
+            ctx.moveTo(proj[i].x, proj[i].y);
+            ctx.lineTo(proj[j].x, proj[j].y);
+            ctx.stroke();
+          }
+        }
+      }
+    } else if (inst.state === "coding" || inst.state === "executing") {
+      ctx.lineWidth = 1.0;
+      for (let i = 0; i < proj.length; i += 1) {
+        const next = proj[(i + 2) % proj.length];
+        ctx.strokeStyle = i % 2 === 0 ? pal.primary + "77" : pal.secondary + "66";
         ctx.beginPath();
         ctx.moveTo(proj[i].x, proj[i].y);
         ctx.lineTo(next.x, next.y);
@@ -180,7 +233,7 @@
     inst.raf = window.requestAnimationFrame(() => tick(inst));
   }
 
-  function mount(canvasId, state) {
+  function mount(canvasId, state, tOverride) {
     const el = document.getElementById(canvasId);
     if (!el || !(el instanceof HTMLCanvasElement)) return;
     let inst = instances.get(canvasId);
@@ -190,15 +243,16 @@
         canvas: el,
         state: String(state || "idle"),
         raf: 0,
-        t: inst ? inst.t : 0,
+        t: typeof tOverride === "number" ? tOverride : (inst ? inst.t : 0),
         pts: buildPoints(14),
       };
       instances.set(canvasId, inst);
     } else {
       inst.state = String(state || "idle");
+      if (typeof tOverride === "number") inst.t = tOverride;
     }
     drawOrb(inst);
-    if (!inst.raf && document.visibilityState !== "hidden") {
+    if (!inst.raf && document.visibilityState !== "hidden" && typeof tOverride !== "number") {
       inst.raf = window.requestAnimationFrame(() => tick(inst));
     }
   }

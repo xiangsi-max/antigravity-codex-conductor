@@ -116,6 +116,7 @@ class TaskManager extends EventEmitter {
    * @param {{
    *   store: import("./store").TaskStore,
    *   telemetry?: import("./telemetry").TelemetryStore | null,
+   *   externalProviders?: import("./external-providers").ExternalProviderStore | null,
    *   resolver?: (opts?: any) => any,
    *   spawnFn?: typeof spawn,
    *   execFileFn?: typeof execFile,
@@ -128,6 +129,7 @@ class TaskManager extends EventEmitter {
     super();
     this.store = opts.store;
     this.telemetry = opts.telemetry || null;
+    this.externalProviders = opts.externalProviders || null;
     this.resolver = opts.resolver || resolveCodexBinary;
     this.spawnFn = opts.spawnFn || spawn;
     this.execFileFn = opts.execFileFn || execFile;
@@ -196,11 +198,16 @@ class TaskManager extends EventEmitter {
 
   /**
    * Fast read-only consultation / Q&A / second opinion (`syncWaitMs` defaults to 45s).
+   * Supports routing `<providerId>/<modelId>` to enabled OpenAI-compatible external providers.
    * @param {Record<string, any>} args
    */
   async ask(args = {}) {
     const syncWaitMs =
       typeof args.syncWaitMs === "number" ? args.syncWaitMs : 45000;
+    const route = this.externalProviders?.resolveModelRoute(args.model);
+    if (route) {
+      return this._runExternalAsk(route, args, syncWaitMs);
+    }
     const task = await this.dispatch({
       ...args,
       role: args.role || "second_opinion",
@@ -208,6 +215,170 @@ class TaskManager extends EventEmitter {
       autoApprove: false,
       worktree: false,
     });
+    return this.maybeSyncWait(task, syncWaitMs);
+  }
+
+  _collectReadOnlyFileContext(cwd, files) {
+    if (!Array.isArray(files) || files.length === 0) return "";
+    const MAX_TOTAL_BYTES = 64 * 1024;
+    let remaining = MAX_TOTAL_BYTES;
+    const chunks = [];
+    const resolvedCwd = path.resolve(cwd);
+    for (const rel of files.slice(0, 12)) {
+      if (!rel || remaining <= 0) break;
+      const abs = path.resolve(resolvedCwd, String(rel));
+      // Restrict read-only snippets cleanly within the task's working directory
+      const relCheck = path.relative(resolvedCwd, abs);
+      if (relCheck.startsWith("..") || path.isAbsolute(relCheck)) continue;
+      try {
+        const st = fs.statSync(abs);
+        if (!st.isFile()) continue;
+        const raw = fs.readFileSync(abs, "utf8");
+        const snippet = raw.length > remaining ? `${raw.slice(0, remaining)}\n...[truncated]` : raw;
+        remaining -= Buffer.byteLength(snippet, "utf8");
+        chunks.push(`### File: ${String(rel)}\n\`\`\`\n${snippet}\n\`\`\``);
+      } catch {
+        // Ignore unreadable file reference
+      }
+    }
+    return chunks.join("\n\n");
+  }
+
+  async _runExternalAsk(route, args, syncWaitMs) {
+    if (!args.prompt || !String(args.prompt).trim()) {
+      throw new Error("prompt is required.");
+    }
+    const cwd = this._validateCwd(args.cwd);
+    const roleCfg = resolveRoleOptions(args.role || "second_opinion", {
+      sandbox: "read-only",
+      autoApprove: false,
+      worktree: false,
+    });
+    const fullPrompt = buildRolePrompt(roleCfg.role, args.prompt, {
+      files: args.files,
+      acceptanceCriteria: args.acceptanceCriteria,
+      extraContext: args.extraContext,
+    });
+    const fileContext = this._collectReadOnlyFileContext(cwd, args.files);
+    const userPrompt = fileContext ? `${fullPrompt}\n\n## Referenced Files (Read-Only)\n${fileContext}` : fullPrompt;
+
+    const taskId = this._newTaskId();
+    this.store.ensureTaskDir(taskId);
+    const nowIso = new Date(this.now()).toISOString();
+
+    const task = {
+      taskId,
+      kind: "external_ask",
+      role: roleCfg.role,
+      roleLabel: `${roleCfg.label} (${route.provider.name})`,
+      title: args.title || `Ask ${route.provider.name}: ${truncateText(args.prompt, 56)}`,
+      promptSummary: truncateText(args.prompt, 300),
+      cwd,
+      sandbox: "read-only",
+      autoApprove: false,
+      worktree: false,
+      worktreePath: null,
+      model: `${route.provider.id}/${route.modelId}`,
+      provider: route.provider.id,
+      status: "running",
+      phase: "connecting",
+      pid: null,
+      serverPid: process.pid,
+      codexThreadId: null,
+      parentTaskId: null,
+      parentThreadId: null,
+      exitCode: null,
+      createdAt: nowIso,
+      startedAt: nowIso,
+      updatedAt: nowIso,
+      finishedAt: null,
+      lastMessage: "",
+      reviewResult: null,
+      usage: null,
+      filesChanged: [],
+      gitDelta: null,
+      commandsRunCount: 0,
+      eventsCount: 0,
+      recentEvents: [],
+      error: null,
+    };
+
+    const startEvt = {
+      ts: nowIso,
+      kind: "turn_started",
+      text: `Routing read-only consultation to ${route.provider.name} (${route.modelId})`,
+    };
+    task.eventsCount = 1;
+    task.recentEvents = [startEvt];
+    this.store.putTask(task);
+    this.store.appendEvent(taskId, startEvt);
+    this.emit("task_updated", task);
+
+    const runAsync = async () => {
+      try {
+        const curThink = this.store.getTask(taskId);
+        if (!curThink || curThink.status === "cancelled") return;
+        curThink.phase = "thinking";
+        curThink.updatedAt = new Date(this.now()).toISOString();
+        this.store.putTask(curThink);
+        this.emit("task_updated", curThink);
+
+        const res = await this.externalProviders.chatCompletion({
+          provider: route.provider,
+          modelId: route.modelId,
+          systemPrompt: roleCfg.preamble || "You are an expert technical advisor. Answer concisely and accurately.",
+          userPrompt,
+          timeoutMs: typeof args.idleTimeoutMs === "number" && args.idleTimeoutMs > 0 ? args.idleTimeoutMs : 120000,
+        });
+
+        const cur = this.store.getTask(taskId);
+        if (!cur || cur.status === "cancelled") return;
+        const doneIso = new Date(this.now()).toISOString();
+        cur.status = "completed";
+        cur.phase = "completed";
+        cur.exitCode = 0;
+        cur.finishedAt = doneIso;
+        cur.updatedAt = doneIso;
+        cur.lastMessage = res.content;
+        cur.usage = res.usage;
+        const msgEvt = {
+          ts: doneIso,
+          kind: "agent_message",
+          text: `${route.provider.name} responded in ${res.latencyMs}ms`,
+        };
+        cur.eventsCount += 1;
+        cur.recentEvents.push(msgEvt);
+        this.store.appendEvent(taskId, msgEvt);
+        this.store.putTask(cur);
+        if (this.telemetry) {
+          this.telemetry.record(cur, this.store.getSettings());
+        }
+        this.emit("task_updated", cur);
+        this.emit("task_finished", cur);
+      } catch (err) {
+        const cur = this.store.getTask(taskId);
+        if (!cur || cur.status === "cancelled") return;
+        const errIso = new Date(this.now()).toISOString();
+        cur.status = "failed";
+        cur.phase = "failed";
+        cur.exitCode = 1;
+        cur.finishedAt = errIso;
+        cur.updatedAt = errIso;
+        cur.error = err && err.message ? err.message : String(err);
+        const errEvt = { ts: errIso, kind: "error", text: cur.error };
+        cur.eventsCount += 1;
+        cur.recentEvents.push(errEvt);
+        this.store.appendEvent(taskId, errEvt);
+        this.store.putTask(cur);
+        if (this.telemetry) {
+          this.telemetry.record(cur, this.store.getSettings());
+        }
+        this.emit("task_updated", cur);
+        this.emit("task_finished", cur);
+      }
+    };
+
+    void runAsync();
     return this.maybeSyncWait(task, syncWaitMs);
   }
 

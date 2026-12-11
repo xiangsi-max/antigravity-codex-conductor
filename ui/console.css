@@ -861,3 +861,157 @@ body {
   text-align: center;
   color: var(--cc-text-muted);
 }
+
+/* Quota & Relay Hero Strip */
+.cc-quota-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid var(--cc-border);
+  border-radius: 10px;
+  background: var(--cc-bg-2);
+  padding: 10px 14px;
+  box-shadow: var(--cc-shadow);
+}
+
+.cc-quota-items {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 18px;
+}
+
+.cc-gauge-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cc-gauge-svg {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+}
+
+.cc-gauge-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.cc-gauge-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--cc-text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.cc-gauge-val {
+  font-family: var(--cc-mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cc-gauge-sub {
+  font-size: 10.5px;
+  color: var(--cc-text-muted);
+}
+
+/* Filter bar in Workers & History */
+.cc-filter-box {
+  padding: 8px 9px;
+  border-bottom: 1px solid var(--cc-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cc-input {
+  width: 100%;
+  border: 1px solid var(--cc-border);
+  background: var(--cc-bg-2);
+  color: var(--cc-text);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 11.5px;
+  font-family: inherit;
+}
+
+.cc-input:focus {
+  outline: none;
+  border-color: var(--cc-accent);
+}
+
+.cc-filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cc-filter-pill {
+  appearance: none;
+  border: 1px solid var(--cc-border);
+  background: var(--cc-bg-2);
+  color: var(--cc-text-muted);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.cc-filter-pill.active {
+  border-color: var(--cc-accent);
+  color: var(--cc-accent);
+  background: rgba(56, 189, 248, 0.14);
+}
+
+/* Syntax-colored diff */
+.cc-diff-line {
+  display: block;
+  padding: 0 4px;
+  border-radius: 3px;
+}
+.cc-diff-add {
+  background: rgba(52, 211, 153, 0.14);
+  color: var(--cc-success);
+}
+.cc-diff-del {
+  background: rgba(248, 113, 113, 0.14);
+  color: var(--cc-danger);
+}
+.cc-diff-hunk {
+  color: var(--cc-accent);
+  font-weight: 600;
+}
+
+/* Provider modal / inline form */
+.cc-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--cc-border);
+  border-radius: 8px;
+  background: var(--cc-bg);
+}
+
+.cc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cc-field label {
+  font-size: 10.5px;
+  color: var(--cc-text-dim);
+  font-weight: 600;
+}
+
+.cc-latency {
+  font-family: var(--cc-mono);
+  font-size: 10.5px;
+  color: var(--cc-success);
+}

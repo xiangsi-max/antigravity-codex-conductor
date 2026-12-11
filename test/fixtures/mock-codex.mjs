@@ -45,6 +45,118 @@ async function main() {
     return;
   }
 
+  if (args[0] === "app-server") {
+    let buf = "";
+    process.stdin.setEncoding("utf8");
+    const provIdx = args.indexOf("-c");
+    const provExpr = provIdx >= 0 && provIdx + 1 < args.length ? args[provIdx + 1] : "";
+    const provMatch = provExpr.match(/model_provider="([^"]+)"/);
+    const activeProv = provMatch ? provMatch[1] : null;
+
+    process.stdin.on("data", (chunk) => {
+      buf += chunk;
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let msg;
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (msg.id === undefined) continue;
+        const { id, method } = msg;
+        if (method === "initialize") {
+          console.log(JSON.stringify({ id, result: { userAgent: "mock-codex/0.174.0", codexHome: "/mock/.codex" } }));
+          console.log(JSON.stringify({ method: "configWarning", params: { summary: "mock notice" } }));
+        } else if (method === "model/list") {
+          console.log(
+            JSON.stringify({
+              id,
+              result: {
+                data: [
+                  {
+                    id: activeProv ? `${activeProv}/o3` : "o3",
+                    displayName: activeProv ? `OpenAI o3 (${activeProv})` : "OpenAI o3",
+                    description: "Reasoning model",
+                    hidden: false,
+                    supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }],
+                    defaultReasoningEffort: "medium",
+                  },
+                  {
+                    id: "gpt-5.3-codex",
+                    displayName: "GPT-5.3 Codex",
+                    description: "Coding model",
+                    hidden: false,
+                    supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }],
+                    defaultReasoningEffort: "high",
+                  },
+                ],
+              },
+            })
+          );
+        } else if (method === "account/rateLimits/read") {
+          if (process.env.MOCK_APP_SERVER_QUOTA_MODE === "unauth") {
+            console.log(
+              JSON.stringify({
+                id,
+                error: { code: -32600, message: "codex account authentication required to read rate limits" },
+              })
+            );
+          } else {
+            console.log(
+              JSON.stringify({
+                id,
+                result: {
+                  accountId: "acc_mock_1",
+                  ordinaryUsageAllowed: true,
+                  rateLimitResetCredits: { availableCount: 2 },
+                  rateLimits: {
+                    planType: "pro",
+                    primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1800000000 },
+                    secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: 1800500000 },
+                    credits: { hasCredits: false, unlimited: false, balance: null },
+                  },
+                },
+              })
+            );
+          }
+        } else if (method === "thread/list") {
+          console.log(
+            JSON.stringify({
+              id,
+              result: {
+                data: [
+                  {
+                    id: "th_app_01",
+                    preview: "Mock app thread 1",
+                    modelProvider: activeProv || "openai",
+                    model: "o3",
+                    reasoningEffort: "high",
+                    createdAt: 1796924019,
+                    updatedAt: 1796924020,
+                    status: { type: "notLoaded" },
+                    ephemeral: false,
+                    path: process.cwd(),
+                  },
+                ],
+              },
+            })
+          );
+        } else if (method === "thread/archive") {
+          console.log(JSON.stringify({ id, result: {} }));
+        } else {
+          console.log(JSON.stringify({ id, error: { code: -32601, message: `Unknown method ${method}` } }));
+        }
+      }
+    });
+    process.stdin.resume();
+    await new Promise((resolve) => process.stdin.on("end", resolve));
+    return;
+  }
+
   const startedAtMs = Date.now();
   const stdinPrompt = await readStdin();
   const outputFile = getArgValue("-o") || getArgValue("--output-last-message");

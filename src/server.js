@@ -8,6 +8,12 @@ const path = require("path");
 const { TaskStore } = require("./store");
 const { TelemetryStore } = require("./telemetry");
 const { TaskManager } = require("./task-manager");
+const { AppServerClient } = require("./app-server-client");
+const {
+  ExternalProviderStore,
+  PROVIDER_PRESETS,
+  probeTcpLatency,
+} = require("./external-providers");
 const { inspectCodexHealth } = require("./codex-resolver");
 const { buildConsoleHtml, buildSidebarHtml } = require("./ui-builder");
 const { truncateText } = require("./event-parser");
@@ -84,6 +90,8 @@ function sanitizeTaskSummary(task, opts = {}) {
  *   dataDir?: string,
  *   store?: TaskStore,
  *   telemetry?: TelemetryStore,
+ *   externalProviders?: ExternalProviderStore,
+ *   appServerClient?: AppServerClient,
  *   taskManager?: TaskManager,
  *   healthInspector?: (opts?: any) => Promise<any>,
  *   version?: string,
@@ -92,10 +100,19 @@ function sanitizeTaskSummary(task, opts = {}) {
  * }} [opts]
  */
 function createConductorServer(opts = {}) {
-  const version = String(opts.version || "0.5.0");
+  const version = String(opts.version || "0.6.0");
   const store = opts.store || new TaskStore({ dataDir: opts.dataDir });
   const telemetry = opts.telemetry || new TelemetryStore({ dataDir: store.dataDir });
-  const taskManager = opts.taskManager || new TaskManager({ store, telemetry });
+  const externalProviders =
+    opts.externalProviders || new ExternalProviderStore({ dataDir: store.dataDir });
+  const appServerClient =
+    opts.appServerClient ||
+    new AppServerClient({ getProvider: () => store.getSettings().preferredProvider });
+  const taskManager =
+    opts.taskManager || new TaskManager({ store, telemetry, externalProviders });
+  if (!taskManager.externalProviders) {
+    taskManager.externalProviders = externalProviders;
+  }
   const healthInspector = opts.healthInspector || inspectCodexHealth;
   const openWorld = typeof opts.openWorldHint === "boolean" ? opts.openWorldHint : isOpenWorldHintEnabled();
   let cachedHealth = null;
@@ -520,6 +537,53 @@ function createConductorServer(opts = {}) {
       },
     },
     {
+      name: "codex_list_models",
+      title: "List Available Codex & External Models",
+      description:
+        "Discover Codex CLI models (via persistent `codex app-server` `model/list`) merged with enabled external OpenAI-compatible models (`<providerId>/<modelId>`, e.g. DeepSeek / OpenRouter / Ollama) for `codex_ask` routing.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          refresh: { type: "boolean", description: "Bypass 60s model list cache." },
+        },
+        additionalProperties: false,
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    {
+      name: "codex_manage_threads",
+      title: "Manage Codex Threads & History",
+      description:
+        "List persistent Codex `app-server` threads alongside local Conductor sessions, archive a finished thread, clear finished tasks for a specific project directory, or reset the persistent `app-server` connection.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: {
+            type: "string",
+            enum: ["list", "archive", "clear_project", "reset_app_server"],
+            description: "Lifecycle action to run.",
+          },
+          threadId: { type: "string", description: "Codex threadId to archive (for action='archive')." },
+          projectPath: { type: "string", description: "Workspace path to clear finished history for (for action='clear_project')." },
+          archived: { type: "boolean", description: "List archived threads instead of active ones." },
+          limit: { type: "integer", minimum: 1, maximum: 100 },
+        },
+        required: ["action"],
+        additionalProperties: false,
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    {
       name: "codex_open_status",
       title: "Codex Status",
       description:
@@ -653,6 +717,7 @@ function createConductorServer(opts = {}) {
           defaultEphemeral: { type: "boolean" },
           telemetryEnabled: { type: "boolean" },
           hideTelemetryContent: { type: "boolean" },
+          showQuotaBanner: { type: "boolean" },
         },
         additionalProperties: false,
       },
@@ -669,6 +734,81 @@ function createConductorServer(opts = {}) {
         additionalProperties: false,
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "codex_ui_quota",
+      title: "UI Official Codex Quota",
+      description: "App-only tool to query official 5-hour and 7-day Codex rate limits via app-server (60s cached, zero LLM tokens).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          refresh: { type: "boolean" },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "codex_ui_models",
+      title: "UI Model Discovery Matrix",
+      description: "App-only tool to list merged Codex app-server models and enabled external OpenAI-compatible models.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          refresh: { type: "boolean" },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "codex_ui_providers",
+      title: "UI External Provider Manager",
+      description: "App-only tool to CRUD, enable/disable, and benchmark external providers (DeepSeek / OpenRouter / Ollama) or ping local loopback relays.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: {
+            type: "string",
+            enum: ["list", "upsert", "enable", "disable", "remove", "ping", "ping_local"],
+          },
+          id: { type: "string" },
+          name: { type: "string" },
+          baseUrl: { type: "string" },
+          apiKey: { type: "string" },
+          defaultModel: { type: "string" },
+          models: { type: "array", items: { type: "string" } },
+          enabled: { type: "boolean" },
+        },
+        required: ["action"],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: openWorld },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "codex_ui_threads",
+      title: "UI Thread & History Manager",
+      description: "App-only tool to list, archive, clear per-project tasks, or reset app-server.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: {
+            type: "string",
+            enum: ["list", "archive", "clear_project", "reset_app_server"],
+          },
+          threadId: { type: "string" },
+          projectPath: { type: "string" },
+          archived: { type: "boolean" },
+          limit: { type: "integer", minimum: 1, maximum: 100 },
+        },
+        required: ["action"],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       _meta: { ui: { visibility: ["app"] } },
     },
   ];
@@ -713,12 +853,55 @@ function createConductorServer(opts = {}) {
       health,
       settings: store.getSettings(),
       telemetry: telemetry.summarize({ days: 7 }),
+      externalProviders: externalProviders.listSanitized(),
+      providerPresets: PROVIDER_PRESETS,
+      quota: appServerClient.getCachedQuota(),
+      models: appServerClient.getCachedModels(),
       stats: { total: allTasks.length, running },
       tasks: allTasks.map((t) => sanitizeTaskSummary(t, { includeEvents: false })),
       selectedTaskId: chosenId,
       selectedTask,
       selectedDiff,
     };
+  }
+
+  async function buildMergedModels(forceRefresh = false) {
+    const codexRes = await appServerClient.listModels({ forceRefresh });
+    const extModels = externalProviders.listAllExternalModels();
+    const codexModels = Array.isArray(codexRes.models) ? codexRes.models : [];
+    return {
+      ok: codexRes.ok || extModels.length > 0,
+      codex: codexRes,
+      external: extModels,
+      models: [...codexModels, ...extModels],
+    };
+  }
+
+  async function buildThreadsState(args = {}) {
+    const appRes = await appServerClient.listThreads({
+      limit: args.limit || 30,
+      archived: Boolean(args.archived),
+    });
+    const localTasks = store
+      .listTasks({ limit: 50 })
+      .map((t) => sanitizeTaskSummary(t, { includeEvents: false }));
+    return { appServer: appRes, localTasks };
+  }
+
+  async function runThreadAction(args = {}) {
+    const action = String(args.action || "list");
+    if (action === "archive") {
+      return appServerClient.archiveThread(args.threadId);
+    }
+    if (action === "clear_project") {
+      const removed = store.clearTasksByProject(args.projectPath);
+      return { ok: true, removed };
+    }
+    if (action === "reset_app_server") {
+      await appServerClient.reset();
+      return { ok: true, reset: true };
+    }
+    return buildThreadsState(args);
   }
 
   function okResult(text, structuredContent) {
@@ -909,8 +1092,34 @@ function createConductorServer(opts = {}) {
       );
     }
 
+    if (name === "codex_list_models") {
+      const merged = await buildMergedModels(Boolean(args.refresh));
+      const lines = merged.models.slice(0, 30).map((m) => `- ${m.id} [${m.source}] (${m.displayName})`);
+      return okResult(
+        merged.models.length > 0
+          ? `Discovered ${merged.models.length} models:\n${lines.join("\n")}`
+          : `No models returned (${merged.codex.error || "no external providers configured"}).`,
+        merged
+      );
+    }
+
+    if (name === "codex_manage_threads") {
+      const action = String(args.action || "list");
+      const result = await runThreadAction(args);
+      if (action === "list") {
+        const countApp = result.appServer?.threads?.length || 0;
+        const countLocal = result.localTasks?.length || 0;
+        return okResult(
+          `Threads: ${countApp} app-server threads, ${countLocal} Conductor sessions.`,
+          result
+        );
+      }
+      return okResult(`Thread action "${action}" completed.`, result);
+    }
+
     if (name === "codex_set_provider") {
       const settings = store.setPreferredProvider(args.provider);
+      await appServerClient.reset();
       const health = await getHealth(true);
       const label = settings.preferredProvider || "auto (follow ~/.codex/config.toml)";
       return okResult(`Preferred Codex provider set to: ${label}`, {
@@ -964,6 +1173,7 @@ function createConductorServer(opts = {}) {
 
     if (name === "codex_ui_set_provider") {
       store.setPreferredProvider(args.provider);
+      await appServerClient.reset();
       await getHealth(true);
       const snap = await buildUiSnapshot("");
       return okResult("provider_updated", snap);
@@ -985,6 +1195,54 @@ function createConductorServer(opts = {}) {
       telemetry.clear();
       const snap = await buildUiSnapshot("");
       return okResult("telemetry_cleared", snap);
+    }
+
+    if (name === "codex_ui_quota") {
+      const quota = await appServerClient.readRateLimits({ forceRefresh: Boolean(args.refresh) });
+      return okResult("quota", { quota });
+    }
+
+    if (name === "codex_ui_models") {
+      const merged = await buildMergedModels(Boolean(args.refresh));
+      return okResult("models", merged);
+    }
+
+    if (name === "codex_ui_providers") {
+      const action = String(args.action || "list");
+      let actionResult = null;
+      if (action === "upsert") {
+        actionResult = externalProviders.upsert(args);
+      } else if (action === "enable" || action === "disable") {
+        actionResult = externalProviders.setEnabled(args.id, action === "enable");
+      } else if (action === "remove") {
+        actionResult = { removed: externalProviders.remove(args.id) };
+      } else if (action === "ping") {
+        actionResult = await externalProviders.pingProvider(args.id);
+      } else if (action === "ping_local") {
+        const health = await getHealth(true);
+        const profiles = health.auth?.customProvider?.providers || [];
+        const probed = [];
+        for (const p of profiles) {
+          if (p.endpointType === "local-loopback" && p.localPort) {
+            const res = await probeTcpLatency("127.0.0.1", p.localPort);
+            probed.push({ name: p.name, port: p.localPort, ...res });
+          }
+        }
+        actionResult = { localProbes: probed };
+      }
+      return okResult("providers", {
+        action,
+        actionResult,
+        providers: externalProviders.listSanitized(),
+        presets: PROVIDER_PRESETS,
+      });
+    }
+
+    if (name === "codex_ui_threads") {
+      const action = String(args.action || "list");
+      const actionResult = await runThreadAction(args);
+      const state = action === "list" ? actionResult : await buildThreadsState(args);
+      return okResult("threads", { action, actionResult, ...state });
     }
 
     return null;
@@ -1136,7 +1394,10 @@ function createConductorServer(opts = {}) {
     resources,
     store,
     telemetry,
+    externalProviders,
+    appServerClient,
     taskManager,
+    close: () => appServerClient.close(),
     getClientState: () => ({ ...clientState }),
   };
 }
@@ -1153,6 +1414,7 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
     }
   }
   const store = new TaskStore({ dataDir });
+  const extStore = new ExternalProviderStore({ dataDir: store.dataDir });
   const health = await inspectCodexHealth();
   const rootDir = path.resolve(__dirname, "..");
   const hooksPresent = fs.existsSync(path.join(rootDir, "hooks.json"));
@@ -1163,14 +1425,25 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
     uiHealthy = false;
   }
 
+  const localProbes = [];
+  for (const p of health.auth?.customProvider?.providers || []) {
+    if (p.endpointType === "local-loopback" && p.localPort) {
+      const probe = await probeTcpLatency("127.0.0.1", p.localPort);
+      localProbes.push({ name: p.name, port: p.localPort, ...probe });
+    }
+  }
+
   const report = {
-    version: "0.5.0",
+    version: "0.6.0",
     ok: Boolean(health.ok && uiHealthy),
     health,
     settings: store.getSettings(),
+    externalProvidersCount: extStore.listSanitized().length,
+    localProbes,
     pluginChecks: {
       hooksJsonPresent: hooksPresent,
       uiBuildOk: uiHealthy,
+      dualEngineReady: Boolean(health.capabilities?.exec && health.capabilities?.appServer),
     },
   };
 
@@ -1178,19 +1451,25 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   } else {
     const s = report.settings;
+    const probeMap = new Map(localProbes.map((x) => [x.name, x]));
     const providers = (health.auth?.customProvider?.providers || [])
-      .map((p) =>
-        p.endpointType === "local-loopback"
-          ? `${p.name} (local :${p.localPort} ${p.localListening ? "online" : "offline"})`
-          : `${p.name} (${p.endpointType || "remote"})`
-      )
+      .map((p) => {
+        if (p.endpointType === "local-loopback") {
+          const pr = probeMap.get(p.name);
+          const lat = pr && pr.listening && pr.latencyMs !== null ? ` ${pr.latencyMs}ms` : "";
+          return `${p.name} (local :${p.localPort} ${p.localListening ? `online${lat}` : "offline"})`;
+        }
+        return `${p.name} (${p.endpointType || "remote"})`;
+      })
       .join(", ");
     console.log(`Antigravity × Codex Conductor v${report.version} — Doctor`);
     console.log(`Codex Binary : ${health.ok ? `${health.version} (${health.binary?.executable})` : "NOT FOUND"}`);
+    console.log(`Dual Engine  : exec=${Boolean(health.capabilities?.exec)}, app-server=${Boolean(health.capabilities?.appServer)}`);
     console.log(`Auth         : ${health.auth?.configured ? `Configured (${health.auth.method})` : "Not configured"}`);
     console.log(`Collab Mode  : ${s.collaborationEnabled ? "ON (Dual-Agent)" : "OFF (Solo)"}`);
     console.log(`Provider     : ${s.preferredProvider || "auto (follow config.toml)"}`);
     if (providers) console.log(`Providers    : ${providers}`);
+    console.log(`External APIs: ${report.externalProvidersCount} configured`);
     console.log(`Git          : ${health.git?.available ? health.git.version : "Missing"}`);
     console.log(`Hooks / UI   : hooks.json=${hooksPresent ? "ok" : "missing"}, dual-ui=${uiHealthy ? "ok" : "error"}`);
     if (health.warnings?.length) {
@@ -1297,8 +1576,12 @@ function startStdioServer(argv = process.argv.slice(2)) {
     rawBuffer = rawBuffer.length === 0 ? buf : Buffer.concat([rawBuffer, buf]);
     drain();
   });
-  process.stdin.on("end", () => process.exit(0));
-  process.stdin.on("close", () => process.exit(0));
+  process.stdin.on("end", () => {
+    void server.close().finally(() => process.exit(0));
+  });
+  process.stdin.on("close", () => {
+    void server.close().finally(() => process.exit(0));
+  });
   process.stdin.resume();
 }
 

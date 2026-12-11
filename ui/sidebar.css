@@ -399,6 +399,11 @@ html, body {
   overflow-y: auto;
 }
 
+.cs-diff-line { display: block; padding: 0 4px; border-radius: 3px; }
+.cs-diff-add { background: rgba(52, 211, 153, 0.14); color: var(--cc-success); }
+.cs-diff-del { background: rgba(248, 113, 113, 0.14); color: var(--cc-danger); }
+.cs-diff-hunk { color: var(--cc-accent); font-weight: 600; }
+
 .cs-empty {
   padding: 26px 14px;
   text-align: center;

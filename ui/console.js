@@ -9,21 +9,29 @@
       refresh: "Refresh",
       clearFinished: "Clear Finished",
       tabOverview: "Overview",
-      tabWorkers: "Workers & Diff",
-      tabProviders: "Providers & Settings",
-      tabHealth: "Health",
+      tabWorkers: "Workers & History",
+      tabProviders: "Providers & Models",
+      tabThreads: "Threads",
+      tabHealth: "Settings & Health",
       collabOnTitle: "Collaboration ON",
       collabOffTitle: "Solo Mode (Antigravity Only)",
       collabOnHint: "Antigravity × Codex dual-agent collaboration active",
       collabOffHint: "Antigravity works solo; Codex dispatch paused",
-      provider: "Provider",
+      provider: "Channel",
       providerAuto: "Auto (CC Switch)",
       localOnline: "local :{port} online",
       localOffline: "local :{port} offline",
-      authWarn: "No Codex auth detected — configure a custom model_provider (e.g. Magpie / CC Switch), set OPENAI_API_KEY, or run `codex login`.",
+      authWarn: "No Codex auth detected — configure a custom model_provider (e.g. Magpie / CC Switch), set OPENAI_API_KEY, or add an external provider.",
       localOfflineBanner: "Local provider \"{provider}\" (127.0.0.1:{port}) is offline. Start that local relay (e.g. Magpie) or pick another provider above.",
       missingBin: "Codex CLI missing",
       okBin: "Codex Ready",
+      quota5h: "5-Hour Window",
+      quota7d: "Weekly Quota",
+      quotaPlan: "Plan",
+      quotaReset: "resets",
+      refreshQuota: "Refresh Quota",
+      relayModeTitle: "Relay & Dual-Engine Active",
+      relayModeSub: "Persistent app-server + Isolated --worktree + Multi-Provider Router",
       kpiRuns: "Total Runs",
       kpiSuccess: "Success Rate",
       kpiTokens: "Total Tokens",
@@ -39,8 +47,13 @@
       project: "Workspace",
       workers: "Workers",
       running: "running",
-      emptyWorkers: "No Codex workers dispatched yet. Turn Collaboration ON and ask Antigravity to delegate implementation, debugging, or cross-model review.",
-      inspectorEmpty: "Select a worker on the left to inspect its thread, Git Delta, diff patch, and structured review findings.",
+      searchPlaceholder: "Search title, thread, or file…",
+      filterAll: "All",
+      filterRunning: "Running",
+      filterDone: "Completed",
+      filterFailed: "Failed",
+      emptyWorkers: "No matching Codex sessions yet.",
+      inspectorEmpty: "Select a worker on the left to inspect its thread, Git Delta, syntax-colored diff, and structured review findings.",
       metadata: "Worker & Thread",
       status: "Status",
       sandbox: "Sandbox",
@@ -55,17 +68,35 @@
       filesChanged: "Files Touched",
       gitDeltaBadge: "Git Delta Verified",
       reviewFindings: "Structured Review Findings",
-      lastMessage: "Codex Handoff Summary",
+      lastMessage: "Handoff Summary",
       diffStat: "Scoped Git Status & Diff",
       timeline: "Live Event Timeline",
       sev: "Severity",
       file: "File",
       finding: "Finding",
       suggestion: "Suggestion",
-      providersTitle: "Detected Providers (Magpie / CC Switch / Custom)",
-      activeChannel: "Active Channel",
-      switchTo: "Use Provider",
+      codexChannelsTitle: "Codex CLI Channels (~/.codex/config.toml)",
+      pingLocal: "Ping Local Relays",
+      extProvidersTitle: "External OpenAI-Compatible Providers (DeepSeek / OpenRouter / Ollama)",
+      addProvider: "+ Add External Provider",
+      saveProvider: "Save Provider",
+      cancelEdit: "Cancel",
+      testPing: "Test & Fetch Models",
+      remove: "Remove",
+      activeChannel: "Active",
+      switchTo: "Use Channel",
+      modelsTitle: "Discovered Model Matrix (Codex + External)",
+      refreshModels: "Refresh Models",
+      modelId: "Model / Route ID",
+      source: "Engine",
+      efforts: "Reasoning Efforts",
+      threadsTitle: "Codex Threads (app-server + Local History)",
+      archiveThread: "Archive",
+      resetAppServer: "Reset app-server",
+      clearProject: "Clear Project History",
       settingsTitle: "Conductor Settings & Privacy",
+      quotaBannerLabel: "Show Quota / Dual-Engine Banner",
+      quotaBannerDesc: "Display official 5h/7d rate-limit gauges or relay latency strip on Overview.",
       ephemeralLabel: "Default Ephemeral Mode (--ephemeral)",
       ephemeralDesc: "Skip persisting Codex CLI session rollouts unless disabled per task.",
       telemetryLabel: "Local Usage Telemetry",
@@ -73,10 +104,10 @@
       privacyLabel: "Hide Prompt & Diff Titles (Metadata Only)",
       privacyDesc: "Scrub task titles/labels from local telemetry records.",
       clearTelemetry: "Clear Local Telemetry",
-      healthSummary: "Runtime Environment & Binary",
+      healthSummary: "Runtime Environment & Dual-Engine Status",
       capabilitiesTitle: "CLI Capabilities Matrix",
       warningsTitle: "Environment Warnings",
-      noWarnings: "No environment warnings.",
+      noWarnings: "All checks nominal — zero warnings.",
       phaseIdle: "Idle",
       phaseQueued: "Queued (Write Lock)",
       phaseConnecting: "Connecting",
@@ -93,9 +124,10 @@
       refresh: "刷新",
       clearFinished: "清理已结束",
       tabOverview: "总览分析",
-      tabWorkers: "任务与变更",
-      tabProviders: "通道与设置",
-      tabHealth: "环境体检",
+      tabWorkers: "任务与历史",
+      tabProviders: "模型源与通道",
+      tabThreads: "线程管控",
+      tabHealth: "设置与体检",
       collabOnTitle: "双 Agent 协作：已开启",
       collabOffTitle: "单兵模式：仅 Antigravity",
       collabOnHint: "默认由 Antigravity 与 Codex 协同工作",
@@ -104,10 +136,17 @@
       providerAuto: "跟随 CC Switch",
       localOnline: "本地 :{port} 在线",
       localOffline: "本地 :{port} 未启动",
-      authWarn: "未检测到 Codex 鉴权 — 请通过 Magpie / CC Switch 配置自定义 model_provider，或设置 OPENAI_API_KEY。",
-      localOfflineBanner: "本地通道 \"{provider}\" (127.0.0.1:{port}) 当前未启动。请开启本地服务（如 Magpie），或在上方切换其他通道。",
+      authWarn: "未检测到 Codex 鉴权 — 请配置 Magpie / CC Switch、设置 OPENAI_API_KEY 或添加外部模型源。",
+      localOfflineBanner: "本地通道 \"{provider}\" (127.0.0.1:{port}) 未启动。请开启本地中转（如 Magpie），或在上方切换其他通道。",
       missingBin: "未检测到 Codex CLI",
       okBin: "Codex 就绪",
+      quota5h: "5 小时额度",
+      quota7d: "周额度 (7天)",
+      quotaPlan: "订阅方案",
+      quotaReset: "重置于",
+      refreshQuota: "刷新额度",
+      relayModeTitle: "中转双引擎运行中",
+      relayModeSub: "常驻 app-server + 隔离 --worktree + 多模型源路由",
       kpiRuns: "累计调用",
       kpiSuccess: "成功率",
       kpiTokens: "累计 Token",
@@ -121,10 +160,15 @@
       runs: "次数",
       tokens: "Token",
       project: "工作区",
-      workers: "任务队列",
+      workers: "任务历史",
       running: "运行中",
-      emptyWorkers: "暂无 Codex 协同任务。开启协同模式后，在对话中让 Antigravity 派单给 Codex 即可实时监控。",
-      inspectorEmpty: "从左侧选择一个任务，查看线程 ID、Git Delta 精准文件改动与结构化评审结果。",
+      searchPlaceholder: "搜索标题、线程 ID 或文件路径…",
+      filterAll: "全部",
+      filterRunning: "运行中",
+      filterDone: "已完成",
+      filterFailed: "失败",
+      emptyWorkers: "暂无匹配的任务记录。",
+      inspectorEmpty: "从左侧选择一个任务，查看线程 ID、Git Delta 精准改动、着色 Diff 与结构化评审结果。",
       metadata: "任务与线程信息",
       status: "状态",
       sandbox: "沙箱策略",
@@ -139,17 +183,35 @@
       filesChanged: "涉及文件",
       gitDeltaBadge: "Git Delta 精准审计",
       reviewFindings: "结构化交叉评审结果",
-      lastMessage: "Codex 交接摘要",
-      diffStat: "作用域 Git 状态与补丁",
+      lastMessage: "交接摘要",
+      diffStat: "作用域 Git 状态与着色 Diff",
       timeline: "实时事件流",
       sev: "级别",
       file: "文件",
       finding: "问题",
       suggestion: "建议",
-      providersTitle: "已检测通道 (Magpie / CC Switch / 自定义中转)",
+      codexChannelsTitle: "Codex CLI 通道 (~/.codex/config.toml)",
+      pingLocal: "探测本地回环延迟",
+      extProvidersTitle: "外部 OpenAI 兼容模型源 (DeepSeek / OpenRouter / Ollama)",
+      addProvider: "+ 添加外部模型源",
+      saveProvider: "保存模型源",
+      cancelEdit: "取消",
+      testPing: "测速并拉取模型",
+      remove: "删除",
       activeChannel: "当前使用",
       switchTo: "切换此通道",
+      modelsTitle: "可用模型矩阵 (Codex + 外部模型源)",
+      refreshModels: "刷新模型列表",
+      modelId: "模型 / 路由 ID",
+      source: "引擎来源",
+      efforts: "推理档位",
+      threadsTitle: "Codex 线程全生命周期管控 (app-server + 本地队列)",
+      archiveThread: "归档线程",
+      resetAppServer: "重启 app-server",
+      clearProject: "清理当前项目历史",
       settingsTitle: "调度设置与隐私控制",
+      quotaBannerLabel: "在总览顶部显示额度/双引擎状态条",
+      quotaBannerDesc: "官方账号显示 5h/7 天环形额度表，中转用户显示本地通道延迟与双引擎状态。",
       ephemeralLabel: "默认临时会话 (--ephemeral)",
       ephemeralDesc: "除非单任务显式覆盖，否则不持久化 Codex CLI 会话历史文件。",
       telemetryLabel: "本地使用统计 (JSONL)",
@@ -157,7 +219,7 @@
       privacyLabel: "隐藏标题与摘要内容 (仅记录元数据)",
       privacyDesc: "在本地统计日志中彻底脱敏任务标题与摘要文本。",
       clearTelemetry: "清空本地统计记录",
-      healthSummary: "运行环境与二进制",
+      healthSummary: "运行环境与双引擎体检",
       capabilitiesTitle: "CLI 能力矩阵",
       warningsTitle: "环境告警",
       noWarnings: "一切正常，无环境告警。",
@@ -178,7 +240,21 @@
   let activeTab = (previewCfg && previewCfg.activeTab) || "overview";
   let trendMetric = (previewCfg && previewCfg.trendMetric) || "runs";
   let hoveredDayIdx = -1;
+  let searchQuery = "";
+  let statusFilter = "all";
+  let showAddForm = false;
+  let formDraft = { id: "deepseek", name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", apiKey: "", defaultModel: "deepseek-reasoner" };
+
   let snapshot = null;
+  let quotaState = (previewCfg && previewCfg.quota) || null;
+  let modelsState = (previewCfg && previewCfg.models) || null;
+  let threadsState = (previewCfg && previewCfg.threads) || null;
+  let localProbes = (previewCfg && previewCfg.localProbes) || {};
+
+  let didInitialQuota = Boolean(quotaState);
+  let didInitialModels = Boolean(modelsState);
+  let didInitialThreads = Boolean(threadsState);
+
   let selectedTaskId = "";
   let capabilities = {};
   let copiedId = "";
@@ -211,6 +287,19 @@
     return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`;
   }
 
+  function fmtResetCountdown(resetsAtSec) {
+    if (!resetsAtSec) return "—";
+    const diffSec = Math.max(0, Math.round(Number(resetsAtSec) - Date.now() / 1000));
+    if (diffSec < 3600) return `${Math.max(1, Math.round(diffSec / 60))}m`;
+    if (diffSec < 86400) {
+      const h = Math.floor(diffSec / 3600);
+      const m = Math.round((diffSec % 3600) / 60);
+      return `${h}h ${m}m`;
+    }
+    const d = new Date(Number(resetsAtSec) * 1000);
+    return d.toISOString().slice(5, 16).replace("T", " ");
+  }
+
   function phaseText(phase) {
     const map = {
       idle: t("phaseIdle"),
@@ -226,6 +315,93 @@
     return map[phase] || phase || t("phaseIdle");
   }
 
+  function colorizeDiffHtml(patch) {
+    const lines = String(patch || "").split(/\r?\n/);
+    return lines.map((line) => {
+      const cls = line.startsWith("+") && !line.startsWith("+++")
+        ? "cc-diff-add"
+        : line.startsWith("-") && !line.startsWith("---")
+          ? "cc-diff-del"
+          : line.startsWith("@@") || line.startsWith("diff --git")
+            ? "cc-diff-hunk"
+            : "";
+      return `<span class="cc-diff-line ${cls}">${esc(line)}</span>`;
+    }).join("");
+  }
+
+  function renderRingGauge(label, win) {
+    if (!win) return "";
+    const used = Math.max(0, Math.min(100, Number(win.usedPercent || 0)));
+    const rem = Math.max(0, 100 - used);
+    const strokeColor = used >= 90 ? "#f87171" : (used >= 70 ? "#fbbf24" : "#38bdf8");
+    const r = 13;
+    const circ = 2 * Math.PI * r;
+    const dash = (rem / 100) * circ;
+    return `
+      <div class="cc-gauge-box">
+        <svg class="cc-gauge-svg" viewBox="0 0 34 34">
+          <circle cx="17" cy="17" r="${r}" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="3.2" />
+          <circle cx="17" cy="17" r="${r}" fill="none" stroke="${strokeColor}" stroke-width="3.2"
+            stroke-linecap="round"
+            stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}"
+            transform="rotate(-90 17 17)" />
+          <text x="17" y="19.5" text-anchor="middle" fill="currentColor" font-size="8.5" font-weight="700" font-family="ui-monospace,monospace">${rem}%</text>
+        </svg>
+        <div class="cc-gauge-meta">
+          <span class="cc-gauge-title">${esc(label)}</span>
+          <span class="cc-gauge-val">${rem}% left <span style="color:var(--cc-text-dim);font-weight:400">(${used}% used)</span></span>
+          <span class="cc-gauge-sub">${esc(t("quotaReset"))} ${esc(fmtResetCountdown(win.resetsAt))}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderQuotaOrRelayBanner(health, settings) {
+    if (settings && settings.showQuotaBanner === false) return "";
+    if (quotaState && quotaState.available) {
+      const plan = quotaState.planType ? String(quotaState.planType).toUpperCase() : "CODEX";
+      const resetBadge = quotaState.resetCreditsAvailable > 0
+        ? `<span class="cc-pill">${quotaState.resetCreditsAvailable} reset credits</span>`
+        : "";
+      return `
+        <div class="cc-quota-strip">
+          <div class="cc-quota-items">
+            <span class="cc-pill"><span class="cc-dot ok"></span><strong>${esc(plan)}</strong></span>
+            ${renderRingGauge(t("quota5h"), quotaState.primary)}
+            ${renderRingGauge(t("quota7d"), quotaState.secondary)}
+            ${resetBadge}
+          </div>
+          <button class="cc-btn" id="cc-refresh-quota">${esc(t("refreshQuota"))}</button>
+        </div>
+      `;
+    }
+
+    const custom = (health && health.auth && health.auth.customProvider) || {};
+    const profiles = Array.isArray(custom.providers) ? custom.providers : [];
+    const extList = (snapshot && snapshot.externalProviders) || [];
+    const activeProv = (settings && settings.preferredProvider) || custom.activeProvider || "auto";
+    const enabledExt = extList.filter((p) => p.enabled).length;
+    const channelPills = profiles.map((p) => {
+      const probe = localProbes[p.name];
+      const lat = probe && typeof probe.latencyMs === "number" ? ` ${probe.latencyMs}ms` : "";
+      const online = p.endpointType === "local-loopback" ? p.localListening !== false : p.configured;
+      return `<span class="cc-pill"><span class="cc-dot ${online ? "ok" : "warn"}"></span>${esc(p.name)}${p.localPort ? ` :${p.localPort}` : ""}${esc(lat)}</span>`;
+    }).join("");
+
+    return `
+      <div class="cc-quota-strip">
+        <div class="cc-quota-items">
+          <span class="cc-pill"><span class="cc-dot ok"></span><strong>${esc(t("relayModeTitle"))}</strong></span>
+          <span style="font-size:11.5px;color:var(--cc-text-muted)">${esc(t("relayModeSub"))} · active: <strong>${esc(activeProv)}</strong> · ${enabledExt} external routes</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          ${channelPills}
+          <button class="cc-btn" id="cc-ping-local-top">${esc(t("pingLocal"))}</button>
+        </div>
+      </div>
+    `;
+  }
+
   function renderProviderSelect(health, settings) {
     const preferred = (settings && settings.preferredProvider) || "";
     const custom = (health && health.auth && health.auth.customProvider) || {};
@@ -236,10 +412,7 @@
     for (const p of profiles) {
       let tag = p.endpointType === "remote" ? "remote" : (p.endpointType || "custom");
       if (p.endpointType === "local-loopback" && p.localPort) {
-        tag = (p.localListening ? t("localOnline") : t("localOffline")).replace(
-          "{port}",
-          String(p.localPort)
-        );
+        tag = (p.localListening ? t("localOnline") : t("localOffline")).replace("{port}", String(p.localPort));
       }
       options.push(
         `<option value="${esc(p.name)}" ${preferred === p.name ? "selected" : ""}>${esc(p.name)} (${esc(tag)})</option>`
@@ -316,7 +489,7 @@
     `;
   }
 
-  function renderOverviewTab() {
+  function renderOverviewTab(health, settings) {
     const tel = (snapshot && snapshot.telemetry) || {};
     const days = Array.isArray(tel.dailyTrend) ? tel.dailyTrend : [];
     const byRole = tel.byRole && typeof tel.byRole === "object" ? Object.entries(tel.byRole) : [];
@@ -324,6 +497,7 @@
 
     return `
       <div class="cc-page">
+        ${renderQuotaOrRelayBanner(health, settings)}
         <div class="cc-kpi-grid">
           <div class="cc-kpi-card">
             <div class="cc-kpi-label">${esc(t("kpiRuns"))}</div>
@@ -430,7 +604,16 @@
   }
 
   function renderWorkersTab(selectedTask, selectedDiff) {
-    const tasks = (snapshot && snapshot.tasks) || [];
+    const allTasks = (snapshot && snapshot.tasks) || [];
+    const q = searchQuery.trim().toLowerCase();
+    const tasks = allTasks.filter((tk) => {
+      if (statusFilter === "running" && tk.status !== "running" && tk.status !== "queued") return false;
+      if (statusFilter === "completed" && tk.status !== "completed") return false;
+      if (statusFilter === "failed" && tk.status !== "failed") return false;
+      if (!q) return true;
+      const hay = `${tk.title || ""} ${tk.taskId || ""} ${tk.codexThreadId || ""} ${tk.provider || ""} ${tk.model || ""}`.toLowerCase();
+      return hay.includes(q);
+    });
     const runningCount = (snapshot && snapshot.stats && snapshot.stats.running) || 0;
 
     let inspectorHtml = `<div class="cc-empty">${esc(t("inspectorEmpty"))}</div>`;
@@ -471,10 +654,7 @@
            </div>`
         : "";
 
-      const diffBody = selectedDiff && selectedDiff.available
-        ? `${selectedDiff.stat || selectedDiff.status || ""}${selectedDiff.patch ? "\n\n" + selectedDiff.patch : ""}`
-        : "";
-
+      const hasPatch = selectedDiff && selectedDiff.available && (selectedDiff.stat || selectedDiff.patch || selectedDiff.status);
       const events = Array.isArray(selectedTask.recentEvents) ? selectedTask.recentEvents : [];
 
       inspectorHtml = `
@@ -514,13 +694,14 @@
             <h3 class="cc-section-title">${esc(t("lastMessage"))}</h3>
             <pre class="cc-pre">${esc(selectedTask.lastMessage || selectedTask.error)}</pre>
           </div>` : ""}
-        ${diffBody ? `
+        ${hasPatch ? `
           <div class="cc-card">
             <div class="cc-card-head">
               <h3 class="cc-section-title">${esc(t("diffStat"))}</h3>
-              ${selectedDiff && selectedDiff.scoped ? `<span class="cc-badge worktree">scoped</span>` : ""}
+              ${selectedDiff.scoped ? `<span class="cc-badge worktree">scoped</span>` : ""}
             </div>
-            <pre class="cc-pre">${esc(diffBody)}</pre>
+            ${selectedDiff.stat ? `<pre class="cc-pre" style="max-height:110px">${esc(selectedDiff.stat)}</pre>` : ""}
+            ${selectedDiff.patch ? `<pre class="cc-pre">${colorizeDiffHtml(selectedDiff.patch)}</pre>` : ""}
           </div>` : ""}
         <div class="cc-card">
           <h3 class="cc-section-title">${esc(t("timeline"))} (${events.length})</h3>
@@ -544,6 +725,15 @@
             <span>${esc(t("workers"))} (${tasks.length})</span>
             <span>${esc(runningCount)} ${esc(t("running"))}</span>
           </div>
+          <div class="cc-filter-box">
+            <input class="cc-input" id="cc-worker-search" type="search" value="${esc(searchQuery)}" placeholder="${esc(t("searchPlaceholder"))}" />
+            <div class="cc-filter-pills">
+              <button class="cc-filter-pill ${statusFilter === "all" ? "active" : ""}" data-status-filter="all">${esc(t("filterAll"))}</button>
+              <button class="cc-filter-pill ${statusFilter === "running" ? "active" : ""}" data-status-filter="running">${esc(t("filterRunning"))}</button>
+              <button class="cc-filter-pill ${statusFilter === "completed" ? "active" : ""}" data-status-filter="completed">${esc(t("filterDone"))}</button>
+              <button class="cc-filter-pill ${statusFilter === "failed" ? "active" : ""}" data-status-filter="failed">${esc(t("filterFailed"))}</button>
+            </div>
+          </div>
           <div class="cc-task-list">
             ${tasks.length === 0 ? `<div class="cc-empty">${esc(t("emptyWorkers"))}</div>` : tasks.map(renderTaskCard).join("")}
           </div>
@@ -557,19 +747,29 @@
     const custom = (health && health.auth && health.auth.customProvider) || {};
     const profiles = Array.isArray(custom.providers) ? custom.providers : [];
     const preferred = (settings && settings.preferredProvider) || "";
+    const extProviders = (snapshot && snapshot.externalProviders) || [];
+    const presets = (snapshot && snapshot.providerPresets) || {};
+    const mergedModels = (modelsState && Array.isArray(modelsState.models)) ? modelsState.models : [];
 
     return `
       <div class="cc-page">
         <div class="cc-card">
           <div class="cc-card-head">
-            <h3 class="cc-section-title">${esc(t("providersTitle"))}</h3>
-            <span class="cc-pill">${esc(t("activeChannel"))}: <strong>${esc(preferred || custom.activeProvider || "auto")}</strong></span>
+            <h3 class="cc-section-title">${esc(t("codexChannelsTitle"))}</h3>
+            <div style="display:flex;align-items:center;gap:6px">
+              <button class="cc-btn" id="cc-ping-local-btn">${esc(t("pingLocal"))}</button>
+              <span class="cc-pill">${esc(t("activeChannel"))}: <strong>${esc(preferred || custom.activeProvider || "auto")}</strong></span>
+            </div>
           </div>
           ${profiles.length === 0
-            ? `<div class="cc-empty" style="padding:16px">No custom model_provider profiles found in ~/.codex/config.toml.</div>`
+            ? `<div class="cc-empty" style="padding:14px">No custom model_provider profiles found in ~/.codex/config.toml.</div>`
             : `<div class="cc-prov-grid">
                  ${profiles.map((p) => {
                    const isSel = preferred ? preferred === p.name : p.isActiveInConfig;
+                   const probe = localProbes[p.name];
+                   const latBadge = probe && typeof probe.latencyMs === "number"
+                     ? `<span class="cc-latency">${probe.latencyMs}ms</span>`
+                     : "";
                    const dotCls = p.endpointType === "local-loopback"
                      ? (p.localListening ? "ok" : "err")
                      : (p.configured ? "ok" : "warn");
@@ -580,10 +780,10 @@
                      <div class="cc-prov-card ${isSel ? "is-active" : ""}">
                        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
                          <strong class="cc-mono">${esc(p.name)}</strong>
-                         <span class="cc-pill"><span class="cc-dot ${dotCls}"></span>${esc(loc)}</span>
+                         <span class="cc-pill"><span class="cc-dot ${dotCls}"></span>${esc(loc)} ${latBadge}</span>
                        </div>
                        <div style="font-size:11px;color:var(--cc-text-muted)">
-                         ${p.envKeyName ? `env: <code>${esc(p.envKeyName)}</code> (${p.envKeyPresent ? "set" : "missing"})` : (p.hasBearerToken ? "experimental_bearer_token configured" : "config.toml profile")}
+                         ${p.envKeyName ? `env: <code>${esc(p.envKeyName)}</code> (${p.envKeyPresent ? "set" : "missing"})` : (p.hasBearerToken ? "bearer token configured" : "config.toml profile")}
                        </div>
                        <div style="display:flex;justify-content:flex-end;margin-top:4px">
                          <button class="cc-btn ${isSel ? "cc-btn-primary" : ""}" data-use-provider="${esc(p.name)}">${esc(isSel ? t("activeChannel") : t("switchTo"))}</button>
@@ -594,7 +794,161 @@
         </div>
 
         <div class="cc-card">
+          <div class="cc-card-head">
+            <h3 class="cc-section-title">${esc(t("extProvidersTitle"))}</h3>
+            <div style="display:flex;gap:5px;flex-wrap:wrap">
+              ${Object.values(presets).map((pr) => `<button class="cc-btn" data-preset-id="${esc(pr.id)}">+ ${esc(pr.name)}</button>`).join("")}
+              <button class="cc-btn cc-btn-primary" id="cc-toggle-add-prov">${esc(showAddForm ? t("cancelEdit") : t("addProvider"))}</button>
+            </div>
+          </div>
+
+          ${showAddForm ? `
+            <div class="cc-form-grid">
+              <div class="cc-field"><label>ID (slug)</label><input class="cc-input" id="f-prov-id" value="${esc(formDraft.id)}" /></div>
+              <div class="cc-field"><label>Name</label><input class="cc-input" id="f-prov-name" value="${esc(formDraft.name)}" /></div>
+              <div class="cc-field"><label>Base URL</label><input class="cc-input" id="f-prov-url" value="${esc(formDraft.baseUrl)}" /></div>
+              <div class="cc-field"><label>Default Model</label><input class="cc-input" id="f-prov-model" value="${esc(formDraft.defaultModel)}" /></div>
+              <div class="cc-field"><label>API Key (stored masked, never sent to LLM)</label><input class="cc-input" type="password" id="f-prov-key" value="${esc(formDraft.apiKey)}" placeholder="sk-..." /></div>
+              <div class="cc-field" style="justify-content:flex-end">
+                <button class="cc-btn cc-btn-primary" id="cc-save-prov">${esc(t("saveProvider"))}</button>
+              </div>
+            </div>` : ""}
+
+          ${extProviders.length === 0
+            ? `<div class="cc-empty" style="padding:14px">No external OpenAI-compatible endpoints configured yet. Click "+ DeepSeek" or "${esc(t("addProvider"))}" to enable direct \`codex_ask\` routing.</div>`
+            : `<div class="cc-prov-grid">
+                 ${extProviders.map((ep) => `
+                   <div class="cc-prov-card ${ep.enabled ? "is-active" : ""}">
+                     <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                       <strong>${esc(ep.name)} <span class="cc-mono" style="color:var(--cc-text-dim);font-size:11px">(${esc(ep.id)})</span></strong>
+                       <span class="cc-pill">
+                         <span class="cc-dot ${ep.lastError ? "err" : (ep.enabled ? "ok" : "")}"></span>
+                         ${ep.lastLatencyMs !== null ? `<span class="cc-latency">${ep.lastLatencyMs}ms</span>` : (ep.enabled ? "ON" : "OFF")}
+                       </span>
+                     </div>
+                     <div class="cc-mono" style="font-size:10.5px;color:var(--cc-text-muted);word-break:break-all">${esc(ep.baseUrl)}</div>
+                     <div style="font-size:11px;color:var(--cc-text-muted)">
+                       model: <code>${esc(ep.defaultModel || "—")}</code> · key: <code>${esc(ep.apiKeyPreview || "none")}</code> · ${(ep.models || []).length} models
+                     </div>
+                     ${ep.lastError ? `<div style="font-size:10.5px;color:var(--cc-danger)">${esc(ep.lastError)}</div>` : ""}
+                     <div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;margin-top:4px">
+                       <button class="cc-btn" data-toggle-ext="${esc(ep.id)}" data-next="${ep.enabled ? "disable" : "enable"}">${ep.enabled ? "Disable" : "Enable"}</button>
+                       <button class="cc-btn cc-btn-primary" data-ping-ext="${esc(ep.id)}">${esc(t("testPing"))}</button>
+                       <button class="cc-btn cc-btn-danger" data-del-ext="${esc(ep.id)}">${esc(t("remove"))}</button>
+                     </div>
+                   </div>
+                 `).join("")}
+               </div>`}
+        </div>
+
+        <div class="cc-card">
+          <div class="cc-card-head">
+            <h3 class="cc-section-title">${esc(t("modelsTitle"))} (${mergedModels.length})</h3>
+            <button class="cc-btn" id="cc-refresh-models">${esc(t("refreshModels"))}</button>
+          </div>
+          ${mergedModels.length === 0
+            ? `<div class="cc-empty" style="padding:14px">Click "${esc(t("refreshModels"))}" to query live Codex CLI & external models.</div>`
+            : `<table class="cc-table">
+                 <thead><tr><th>${esc(t("modelId"))}</th><th>${esc(t("source"))}</th><th>${esc(t("efforts"))}</th><th></th></tr></thead>
+                 <tbody>
+                   ${mergedModels.slice(0, 24).map((m) => `
+                     <tr>
+                       <td class="cc-mono"><strong>${esc(m.id)}</strong></td>
+                       <td><span class="cc-badge ${m.source === "external" ? "worktree" : "role"}">${esc(m.source)}</span></td>
+                       <td class="cc-mono">${esc((m.reasoningEfforts || []).join(", ") || "—")}</td>
+                       <td style="text-align:right"><button class="cc-btn" data-copy-model="${esc(m.id)}">${copiedId === m.id ? esc(t("copied")) : esc(t("copy"))}</button></td>
+                     </tr>
+                   `).join("")}
+                 </tbody>
+               </table>`}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderThreadsTab() {
+    const appThreads = (threadsState && threadsState.appServer && Array.isArray(threadsState.appServer.threads))
+      ? threadsState.appServer.threads
+      : [];
+    const localTasks = (threadsState && Array.isArray(threadsState.localTasks))
+      ? threadsState.localTasks
+      : ((snapshot && snapshot.tasks) || []);
+
+    return `
+      <div class="cc-page">
+        <div class="cc-card">
+          <div class="cc-card-head">
+            <h3 class="cc-section-title">${esc(t("threadsTitle"))} (${appThreads.length})</h3>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button class="cc-btn" id="cc-refresh-threads">${esc(t("refresh"))}</button>
+              <button class="cc-btn cc-btn-danger" id="cc-reset-app-server">${esc(t("resetAppServer"))}</button>
+            </div>
+          </div>
+          ${appThreads.length === 0
+            ? `<div class="cc-empty" style="padding:16px">No persistent app-server threads returned yet (${esc((threadsState && threadsState.appServer && threadsState.appServer.error) || "click Refresh")}).</div>`
+            : `<table class="cc-table">
+                 <thead><tr><th>Thread ID</th><th>Provider / Model</th><th>Preview</th><th>Status</th><th></th></tr></thead>
+                 <tbody>
+                   ${appThreads.slice(0, 25).map((th) => `
+                     <tr>
+                       <td class="cc-mono" style="font-size:11px">${esc(th.threadId)}</td>
+                       <td class="cc-mono">${esc(th.modelProvider || "auto")} / ${esc(th.model || "—")}</td>
+                       <td>${esc(String(th.preview || "").slice(0, 80))}</td>
+                       <td><span class="cc-badge">${esc(th.status || "—")}</span></td>
+                       <td style="text-align:right;white-space:nowrap">
+                         <button class="cc-btn" data-copy-model="${esc(th.threadId)}">${copiedId === th.threadId ? esc(t("copied")) : esc(t("copy"))}</button>
+                         <button class="cc-btn cc-btn-danger" data-archive-thread="${esc(th.threadId)}">${esc(t("archiveThread"))}</button>
+                       </td>
+                     </tr>
+                   `).join("")}
+                 </tbody>
+               </table>`}
+        </div>
+
+        <div class="cc-card">
+          <h3 class="cc-section-title">Local Conductor Sessions (${localTasks.length})</h3>
+          ${localTasks.length === 0
+            ? `<div class="cc-empty" style="padding:14px">—</div>`
+            : `<table class="cc-table">
+                 <thead><tr><th>Task ID</th><th>Role</th><th>Codex Thread</th><th>Workspace</th><th></th></tr></thead>
+                 <tbody>
+                   ${localTasks.slice(0, 15).map((tk) => `
+                     <tr>
+                       <td class="cc-mono">${esc(tk.taskId)}</td>
+                       <td><span class="cc-badge role">${esc(tk.role)}</span></td>
+                       <td class="cc-mono">${esc(tk.codexThreadId || "—")}</td>
+                       <td class="cc-mono">${esc(tk.cwd || "")}</td>
+                       <td style="text-align:right">
+                         ${tk.cwd ? `<button class="cc-btn" data-clear-proj="${esc(tk.cwd)}">${esc(t("clearProject"))}</button>` : ""}
+                       </td>
+                     </tr>
+                   `).join("")}
+                 </tbody>
+               </table>`}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderHealthTab(health, settings) {
+    const caps = (health && health.capabilities) || {};
+    const warnings = (health && Array.isArray(health.warnings) ? health.warnings : []);
+    const capEntries = Object.entries(caps);
+    return `
+      <div class="cc-page">
+        <div class="cc-card">
           <h3 class="cc-section-title">${esc(t("settingsTitle"))}</h3>
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-setting-label">${esc(t("quotaBannerLabel"))}</div>
+              <div class="cc-setting-desc">${esc(t("quotaBannerDesc"))}</div>
+            </div>
+            <button class="cc-switch-btn ${settings.showQuotaBanner !== false ? "is-on" : ""}" id="cc-set-quota-banner" role="switch" aria-checked="${settings.showQuotaBanner !== false ? "true" : "false"}">
+              <span class="cc-switch-track"><span class="cc-switch-thumb"></span></span>
+              <span>${settings.showQuotaBanner !== false ? "ON" : "OFF"}</span>
+            </button>
+          </div>
+
           <div class="cc-setting-row">
             <div>
               <div class="cc-setting-label">${esc(t("ephemeralLabel"))}</div>
@@ -632,22 +986,13 @@
             <button class="cc-btn cc-btn-danger" id="cc-clear-telemetry">${esc(t("clearTelemetry"))}</button>
           </div>
         </div>
-      </div>
-    `;
-  }
 
-  function renderHealthTab(health) {
-    const caps = (health && health.capabilities) || {};
-    const warnings = (health && Array.isArray(health.warnings) ? health.warnings : []);
-    const capEntries = Object.entries(caps);
-    return `
-      <div class="cc-page">
         <div class="cc-card">
           <h3 class="cc-section-title">${esc(t("healthSummary"))}</h3>
           <div class="cc-meta-grid">
-            <div class="cc-meta-item"><span class="cc-meta-k">Platform</span><span class="cc-meta-v">${esc(health && health.platform || "—")}</span></div>
+            <div class="cc-meta-item"><span class="cc-meta-k">Platform</span><span class="cc-meta-v">${esc((health && health.platform) || "—")}</span></div>
             <div class="cc-meta-item"><span class="cc-meta-k">Codex CLI</span><span class="cc-meta-v">${esc((health && health.version) || "—")}</span></div>
-            <div class="cc-meta-item"><span class="cc-meta-k">Binary Source</span><span class="cc-meta-v">${esc((health && health.binary && health.binary.source) || "—")}</span></div>
+            <div class="cc-meta-item"><span class="cc-meta-k">Dual Engine</span><span class="cc-meta-v">exec=${caps.exec ? "on" : "off"}, app-server=${caps.appServer ? "on" : "off"}</span></div>
             <div class="cc-meta-item"><span class="cc-meta-k">Auth Method</span><span class="cc-meta-v">${esc((health && health.auth && health.auth.method) || "none")}</span></div>
             <div class="cc-meta-item"><span class="cc-meta-k">Git</span><span class="cc-meta-v">${esc((health && health.git && health.git.version) || "unavailable")}</span></div>
           </div>
@@ -710,10 +1055,11 @@
         : "";
 
     let pageHtml = "";
-    if (activeTab === "overview") pageHtml = renderOverviewTab();
+    if (activeTab === "overview") pageHtml = renderOverviewTab(health, settings);
     else if (activeTab === "workers") pageHtml = renderWorkersTab(selectedTask, selectedDiff);
     else if (activeTab === "providers") pageHtml = renderProvidersTab(health, settings);
-    else pageHtml = renderHealthTab(health);
+    else if (activeTab === "threads") pageHtml = renderThreadsTab();
+    else pageHtml = renderHealthTab(health, settings);
 
     root.innerHTML = `
       <div class="cc-shell">
@@ -723,7 +1069,7 @@
             <div class="cc-title-wrap">
               <div class="cc-title-row">
                 <span class="cc-title">${esc(t("title"))}</span>
-                <span class="cc-ver">v${esc((snapshot && snapshot.version) || "0.5.0")}</span>
+                <span class="cc-ver">v${esc((snapshot && snapshot.version) || "0.6.0")}</span>
               </div>
               <span class="cc-subtitle">${esc(t("subtitle"))} · ${esc(phaseText(orbState))}</span>
             </div>
@@ -756,6 +1102,7 @@
           <button class="cc-tab ${activeTab === "overview" ? "active" : ""}" data-tab="overview">${esc(t("tabOverview"))}</button>
           <button class="cc-tab ${activeTab === "workers" ? "active" : ""}" data-tab="workers">${esc(t("tabWorkers"))} <span class="cc-tab-badge">${tasks.length}</span></button>
           <button class="cc-tab ${activeTab === "providers" ? "active" : ""}" data-tab="providers">${esc(t("tabProviders"))}</button>
+          <button class="cc-tab ${activeTab === "threads" ? "active" : ""}" data-tab="threads">${esc(t("tabThreads"))}</button>
           <button class="cc-tab ${activeTab === "health" ? "active" : ""}" data-tab="health">${esc(t("tabHealth"))}</button>
         </nav>
 
@@ -764,36 +1111,50 @@
     `;
 
     if (/** @type {any} */ (window).CodexConductorOrb) {
-      /** @type {any} */ (window).CodexConductorOrb.mount("cc-orb-canvas", orbState);
+      const orbT = previewCfg && typeof previewCfg.orbTime === "number" ? previewCfg.orbTime : undefined;
+      /** @type {any} */ (window).CodexConductorOrb.mount("cc-orb-canvas", orbState, orbT);
     }
 
-    const refreshBtn = document.getElementById("cc-refresh");
-    if (refreshBtn) refreshBtn.onclick = () => void bridge.refresh();
+    const bind = (id, fn) => {
+      const el = document.getElementById(id);
+      if (el) el.onclick = fn;
+    };
 
-    const clearBtn = document.getElementById("cc-clear");
-    if (clearBtn) clearBtn.onclick = () => void bridge.clearFinished();
+    bind("cc-refresh", () => void bridge.refresh());
+    bind("cc-clear", () => void bridge.clearFinished());
+    bind("cc-lang", () => { lang = lang === "zh" ? "en" : "zh"; render(); });
+    bind("cc-collab-toggle", () => void bridge.setCollabMode(!collabEnabled));
+    bind("cc-refresh-quota", () => void bridge.getQuota(true));
+    bind("cc-refresh-models", () => void bridge.getModels(true));
+    bind("cc-refresh-threads", () => void bridge.manageThreads({ action: "list" }));
+    bind("cc-reset-app-server", () => void bridge.manageThreads({ action: "reset_app_server" }));
 
-    const langBtn = document.getElementById("cc-lang");
-    if (langBtn) {
-      langBtn.onclick = () => {
-        lang = lang === "zh" ? "en" : "zh";
+    const runLocalPing = async () => {
+      const res = await bridge.manageProviders({ action: "ping_local" });
+      const probes = res && res.actionResult && res.actionResult.localProbes;
+      if (Array.isArray(probes)) {
+        for (const pr of probes) localProbes[pr.name] = pr;
         render();
-      };
-    }
-
-    const collabBtn = document.getElementById("cc-collab-toggle");
-    if (collabBtn) collabBtn.onclick = () => void bridge.setCollabMode(!collabEnabled);
+      }
+    };
+    bind("cc-ping-local-top", () => void runLocalPing());
+    bind("cc-ping-local-btn", () => void runLocalPing());
 
     const providerSelect = document.getElementById("cc-provider-select");
     if (providerSelect) {
-      providerSelect.onchange = () => {
-        void bridge.setProvider(/** @type {HTMLSelectElement} */ (providerSelect).value);
-      };
+      providerSelect.onchange = () => void bridge.setProvider(/** @type {HTMLSelectElement} */ (providerSelect).value);
     }
 
     root.querySelectorAll("[data-tab]").forEach((el) => {
       el.addEventListener("click", () => {
         activeTab = el.getAttribute("data-tab") || "overview";
+        if (activeTab === "providers" && !didInitialModels) {
+          didInitialModels = true;
+          void bridge.getModels(false);
+        } else if (activeTab === "threads" && !didInitialThreads) {
+          didInitialThreads = true;
+          void bridge.manageThreads({ action: "list" });
+        }
         render();
       });
     });
@@ -808,6 +1169,26 @@
     root.querySelectorAll("[data-chart-idx]").forEach((el) => {
       el.addEventListener("mouseenter", () => {
         hoveredDayIdx = Number(el.getAttribute("data-chart-idx") || -1);
+        render();
+      });
+    });
+
+    const searchInput = /** @type {HTMLInputElement | null} */ (document.getElementById("cc-worker-search"));
+    if (searchInput) {
+      searchInput.oninput = () => {
+        searchQuery = searchInput.value;
+        render();
+        const nextEl = /** @type {HTMLInputElement | null} */ (document.getElementById("cc-worker-search"));
+        if (nextEl) {
+          nextEl.focus();
+          nextEl.setSelectionRange(searchQuery.length, searchQuery.length);
+        }
+      };
+    }
+
+    root.querySelectorAll("[data-status-filter]").forEach((el) => {
+      el.addEventListener("click", () => {
+        statusFilter = el.getAttribute("data-status-filter") || "all";
         render();
       });
     });
@@ -827,6 +1208,98 @@
       });
     });
 
+    root.querySelectorAll("[data-preset-id]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const id = el.getAttribute("data-preset-id") || "";
+        const pr = ((snapshot && snapshot.providerPresets) || {})[id];
+        if (pr) {
+          formDraft = { id: pr.id, name: pr.name, baseUrl: pr.baseUrl, apiKey: "", defaultModel: pr.defaultModel };
+          showAddForm = true;
+          render();
+        }
+      });
+    });
+
+    bind("cc-toggle-add-prov", () => { showAddForm = !showAddForm; render(); });
+    bind("cc-save-prov", async () => {
+      const idEl = /** @type {HTMLInputElement | null} */ (document.getElementById("f-prov-id"));
+      const nameEl = /** @type {HTMLInputElement | null} */ (document.getElementById("f-prov-name"));
+      const urlEl = /** @type {HTMLInputElement | null} */ (document.getElementById("f-prov-url"));
+      const modEl = /** @type {HTMLInputElement | null} */ (document.getElementById("f-prov-model"));
+      const keyEl = /** @type {HTMLInputElement | null} */ (document.getElementById("f-prov-key"));
+      await bridge.manageProviders({
+        action: "upsert",
+        id: idEl ? idEl.value : "",
+        name: nameEl ? nameEl.value : "",
+        baseUrl: urlEl ? urlEl.value : "",
+        defaultModel: modEl ? modEl.value : "",
+        apiKey: keyEl ? keyEl.value : "",
+      });
+      showAddForm = false;
+      void bridge.refresh();
+    });
+
+    root.querySelectorAll("[data-toggle-ext]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        await bridge.manageProviders({
+          action: el.getAttribute("data-next") || "enable",
+          id: el.getAttribute("data-toggle-ext") || "",
+        });
+        void bridge.refresh();
+      });
+    });
+
+    root.querySelectorAll("[data-ping-ext]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        await bridge.manageProviders({
+          action: "ping",
+          id: el.getAttribute("data-ping-ext") || "",
+        });
+        void bridge.refresh();
+        void bridge.getModels(true);
+      });
+    });
+
+    root.querySelectorAll("[data-del-ext]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        await bridge.manageProviders({
+          action: "remove",
+          id: el.getAttribute("data-del-ext") || "",
+        });
+        void bridge.refresh();
+      });
+    });
+
+    root.querySelectorAll("[data-copy-model]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const val = el.getAttribute("data-copy-model") || "";
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(val).catch(() => {});
+        }
+        copiedId = val;
+        render();
+      });
+    });
+
+    root.querySelectorAll("[data-archive-thread]").forEach((el) => {
+      el.addEventListener("click", () => {
+        void bridge.manageThreads({
+          action: "archive",
+          threadId: el.getAttribute("data-archive-thread") || "",
+        });
+      });
+    });
+
+    root.querySelectorAll("[data-clear-proj]").forEach((el) => {
+      el.addEventListener("click", () => {
+        void bridge.manageThreads({
+          action: "clear_project",
+          projectPath: el.getAttribute("data-clear-proj") || "",
+        });
+        void bridge.refresh();
+      });
+    });
+
     root.querySelectorAll("[data-open-file]").forEach((el) => {
       el.addEventListener("click", () => {
         void bridge.openFileInAntigravity(
@@ -836,42 +1309,27 @@
       });
     });
 
-    const copyBtn = document.getElementById("cc-copy-thread");
-    if (copyBtn && selectedTask && selectedTask.codexThreadId) {
-      copyBtn.onclick = () => {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(selectedTask.codexThreadId).catch(() => {});
-        }
-        copiedId = selectedTask.codexThreadId;
-        render();
-      };
-    }
+    bind("cc-copy-thread", () => {
+      if (!selectedTask || !selectedTask.codexThreadId) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(selectedTask.codexThreadId).catch(() => {});
+      }
+      copiedId = selectedTask.codexThreadId;
+      render();
+    });
+    bind("cc-cancel", () => selectedTask && void bridge.cancelTask(selectedTask.taskId));
+    bind("cc-send-chat", () => {
+      if (!selectedTask) return;
+      void bridge.sendToChat(
+        `Codex task ${selectedTask.taskId} [${selectedTask.status}]${selectedTask.codexThreadId ? ` (thread: ${selectedTask.codexThreadId})` : ""}\n\n${selectedTask.lastMessage || selectedTask.error || ""}`
+      );
+    });
 
-    const cancelBtn = document.getElementById("cc-cancel");
-    if (cancelBtn && selectedTask) {
-      cancelBtn.onclick = () => void bridge.cancelTask(selectedTask.taskId);
-    }
-
-    const sendBtn = document.getElementById("cc-send-chat");
-    if (sendBtn && selectedTask) {
-      sendBtn.onclick = () => {
-        void bridge.sendToChat(
-          `Codex task ${selectedTask.taskId} [${selectedTask.status}]${selectedTask.codexThreadId ? ` (thread: ${selectedTask.codexThreadId})` : ""}\n\n${selectedTask.lastMessage || selectedTask.error || ""}`
-        );
-      };
-    }
-
-    const ephBtn = document.getElementById("cc-set-ephemeral");
-    if (ephBtn) ephBtn.onclick = () => void bridge.updateSettings({ defaultEphemeral: !settings.defaultEphemeral });
-
-    const telBtn = document.getElementById("cc-set-telemetry");
-    if (telBtn) telBtn.onclick = () => void bridge.updateSettings({ telemetryEnabled: settings.telemetryEnabled === false });
-
-    const privBtn = document.getElementById("cc-set-privacy");
-    if (privBtn) privBtn.onclick = () => void bridge.updateSettings({ hideTelemetryContent: !settings.hideTelemetryContent });
-
-    const clearTelBtn = document.getElementById("cc-clear-telemetry");
-    if (clearTelBtn) clearTelBtn.onclick = () => void bridge.clearTelemetry();
+    bind("cc-set-quota-banner", () => void bridge.updateSettings({ showQuotaBanner: settings.showQuotaBanner === false }));
+    bind("cc-set-ephemeral", () => void bridge.updateSettings({ defaultEphemeral: !settings.defaultEphemeral }));
+    bind("cc-set-telemetry", () => void bridge.updateSettings({ telemetryEnabled: settings.telemetryEnabled === false }));
+    bind("cc-set-privacy", () => void bridge.updateSettings({ hideTelemetryContent: !settings.hideTelemetryContent }));
+    bind("cc-clear-telemetry", () => void bridge.clearTelemetry());
   }
 
   bridge.onEvent((evt) => {
@@ -886,6 +1344,24 @@
       render();
     } else if (evt.type === "snapshot") {
       snapshot = evt.data;
+      if (evt.data && evt.data.quota && !quotaState) quotaState = evt.data.quota;
+      if (evt.data && evt.data.models && !modelsState) modelsState = evt.data.models;
+      if (!didInitialQuota) {
+        didInitialQuota = true;
+        void bridge.getQuota(false);
+      }
+      render();
+    } else if (evt.type === "quota") {
+      quotaState = evt.data;
+      render();
+    } else if (evt.type === "models") {
+      modelsState = evt.data;
+      render();
+    } else if (evt.type === "threads") {
+      threadsState = evt.data;
+      render();
+    } else if (evt.type === "providers" && snapshot && evt.data && Array.isArray(evt.data.providers)) {
+      snapshot.externalProviders = evt.data.providers;
       render();
     }
   });
