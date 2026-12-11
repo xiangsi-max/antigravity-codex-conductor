@@ -11,7 +11,8 @@ const { resolveCodexBinary } = require("./codex-resolver");
 const { STRUCTURED_REVIEW_SCHEMA, buildRolePrompt, resolveRoleOptions } = require("./roles");
 const { createStreamParser, truncateText } = require("./event-parser");
 const { TERMINAL_STATES } = require("./store");
-const { getGitRoot, snapshotGitWorkspace, computeGitDelta, buildScopedDiff } = require("./git-audit");
+const { buildSharedContextBlock } = require("./shared-session");
+const { getGitRoot, snapshotGitWorkspace, computeGitDelta, buildScopedDiff, canonicalPath } = require("./git-audit");
 
 const MAX_TIMELINE_EVENTS = 60;
 const MAX_STRUCTURED_DIFF_BYTES = 120 * 1024;
@@ -117,6 +118,7 @@ class TaskManager extends EventEmitter {
    *   store: import("./store").TaskStore,
    *   telemetry?: import("./telemetry").TelemetryStore | null,
    *   externalProviders?: import("./external-providers").ExternalProviderStore | null,
+   *   sharedSessions?: import("./shared-session").SharedSessionStore | null,
    *   resolver?: (opts?: any) => any,
    *   spawnFn?: typeof spawn,
    *   execFileFn?: typeof execFile,
@@ -130,6 +132,7 @@ class TaskManager extends EventEmitter {
     this.store = opts.store;
     this.telemetry = opts.telemetry || null;
     this.externalProviders = opts.externalProviders || null;
+    this.sharedSessions = opts.sharedSessions || null;
     this.resolver = opts.resolver || resolveCodexBinary;
     this.spawnFn = opts.spawnFn || spawn;
     this.execFileFn = opts.execFileFn || execFile;
@@ -196,20 +199,75 @@ class TaskManager extends EventEmitter {
     return Boolean(this.store.getSettings().defaultEphemeral);
   }
 
+  _resolveEffectiveModel(explicitModel, kind = "exec") {
+    const raw = explicitModel === null || explicitModel === undefined ? "" : String(explicitModel).trim();
+    if (raw && raw.toLowerCase() !== "auto") return raw;
+    if (raw.toLowerCase() === "auto") return null;
+    const settings = this.store.getSettings();
+    if (kind === "ask" && settings.quotaSaverMode && settings.fastModel) {
+      return settings.fastModel;
+    }
+    return settings.preferredModel || null;
+  }
+
+  _resolveEffectiveEffort(explicitEffort) {
+    const raw = explicitEffort === null || explicitEffort === undefined ? "" : String(explicitEffort).trim();
+    if (raw && raw.toLowerCase() !== "auto") return raw;
+    if (raw.toLowerCase() === "auto") return null;
+    return this.store.getSettings().preferredReasoningEffort || null;
+  }
+
+  _prepareSharedContext(args, { cwd, sandbox, worktree, ephemeral, provider }) {
+    const settings = this.store.getSettings();
+    const sessionKey = args.sessionKey || cwd;
+    if (this.sharedSessions && args.sessionContext) {
+      const briefPatch =
+        typeof args.sessionContext === "string"
+          ? { cwd, appendDecision: args.sessionContext }
+          : { cwd, ...args.sessionContext };
+      this.sharedSessions.upsertBrief(sessionKey, briefPatch);
+    }
+    const session = this.sharedSessions ? this.sharedSessions.getSession(sessionKey) : null;
+    const canReuseThread = Boolean(
+      this.sharedSessions &&
+        settings.autoShareSession &&
+        args.reuseSession !== false &&
+        !ephemeral &&
+        !worktree &&
+        !args.outputSchema &&
+        !Array.isArray(args.images) &&
+        session?.activeThreadId &&
+        session.activeThreadSandbox === sandbox &&
+        (session.activeThreadProvider || null) === (provider || null)
+    );
+    const contextHeader = canReuseThread
+      ? (args.sessionContext ? buildSharedContextBlock(null, args.sessionContext) : "")
+      : buildSharedContextBlock(session, args.sessionContext);
+    return {
+      sessionKey,
+      autoResumeThreadId: canReuseThread ? session.activeThreadId : null,
+      contextHeader,
+    };
+  }
+
   /**
    * Fast read-only consultation / Q&A / second opinion (`syncWaitMs` defaults to 45s).
-   * Supports routing `<providerId>/<modelId>` to enabled OpenAI-compatible external providers.
+   * Supports routing `<providerId>/<modelId>` to enabled OpenAI-compatible external providers
+   * and fast-tier routing when Quota-Saver Mode is enabled.
    * @param {Record<string, any>} args
    */
   async ask(args = {}) {
     const syncWaitMs =
       typeof args.syncWaitMs === "number" ? args.syncWaitMs : 45000;
-    const route = this.externalProviders?.resolveModelRoute(args.model);
+    const effectiveModel = this._resolveEffectiveModel(args.model, "ask");
+    const route = this.externalProviders?.resolveModelRoute(effectiveModel);
     if (route) {
-      return this._runExternalAsk(route, args, syncWaitMs);
+      return this._runExternalAsk(route, { ...args, model: effectiveModel }, syncWaitMs);
     }
     const task = await this.dispatch({
       ...args,
+      _askTier: true,
+      model: effectiveModel || args.model,
       role: args.role || "second_opinion",
       sandbox: "read-only",
       autoApprove: false,
@@ -254,13 +312,26 @@ class TaskManager extends EventEmitter {
       autoApprove: false,
       worktree: false,
     });
-    const fullPrompt = buildRolePrompt(roleCfg.role, args.prompt, {
+    const fullPromptBase = buildRolePrompt(roleCfg.role, args.prompt, {
       files: args.files,
       acceptanceCriteria: args.acceptanceCriteria,
       extraContext: args.extraContext,
     });
+    const ctxPrep = this._prepareSharedContext(args, {
+      cwd,
+      sandbox: "read-only",
+      worktree: false,
+      ephemeral: true,
+      provider: route.provider.id,
+    });
     const fileContext = this._collectReadOnlyFileContext(cwd, args.files);
-    const userPrompt = fileContext ? `${fullPrompt}\n\n## Referenced Files (Read-Only)\n${fileContext}` : fullPrompt;
+    const settings = this.store.getSettings();
+    const parts = [ctxPrep.contextHeader, fullPromptBase];
+    if (fileContext) parts.push(`## Referenced Files (Read-Only)\n${fileContext}`);
+    if (settings.quotaSaverMode) {
+      parts.push("[Quota-Saver Mode] Keep your final response concise (<= 25 lines, bulleted summary & verified facts); omit raw file echoes.");
+    }
+    const userPrompt = parts.filter(Boolean).join("\n\n");
 
     const taskId = this._newTaskId();
     this.store.ensureTaskDir(taskId);
@@ -279,7 +350,12 @@ class TaskManager extends EventEmitter {
       worktree: false,
       worktreePath: null,
       model: `${route.provider.id}/${route.modelId}`,
+      reasoningEffort: this._resolveEffectiveEffort(args.reasoningEffort) || null,
       provider: route.provider.id,
+      sessionKey: ctxPrep.sessionKey,
+      reusedSession: false,
+      compactMode: Boolean(settings.quotaSaverMode),
+      savedHandoffChars: 0,
       status: "running",
       phase: "connecting",
       pid: null,
@@ -341,6 +417,18 @@ class TaskManager extends EventEmitter {
         cur.updatedAt = doneIso;
         cur.lastMessage = res.content;
         cur.usage = res.usage;
+        if (cur.compactMode && res.content.length > 4000) {
+          cur.savedHandoffChars = res.content.length - 4000;
+        }
+        if (this.sharedSessions) {
+          this.sharedSessions.recordTurn(ctxPrep.sessionKey, {
+            taskId,
+            cwd,
+            role: cur.role,
+            bindThread: false,
+            summary: res.content,
+          });
+        }
         const msgEvt = {
           ts: doneIso,
           kind: "agent_message",
@@ -423,56 +511,87 @@ class TaskManager extends EventEmitter {
       autoApprove: args.autoApprove,
       worktree: args.worktree,
     });
-    const fullPrompt = buildRolePrompt(roleCfg.role, args.prompt, {
+    const settings = this.store.getSettings();
+    const effectiveProvider = this._resolveEffectiveProvider(args.provider);
+    const effectiveModel = this._resolveEffectiveModel(args.model, args._askTier ? "ask" : "exec");
+    const effectiveEffort = this._resolveEffectiveEffort(args.reasoningEffort);
+    const ephemeral = this._resolveEphemeral(args.ephemeral);
+    const ctxPrep = this._prepareSharedContext(args, {
+      cwd,
+      sandbox: roleCfg.sandbox,
+      worktree: roleCfg.worktree,
+      ephemeral,
+      provider: effectiveProvider,
+    });
+
+    const rolePrompt = buildRolePrompt(roleCfg.role, args.prompt, {
       files: args.files,
       acceptanceCriteria: args.acceptanceCriteria,
       extraContext: args.extraContext,
     });
+    const promptParts = [ctxPrep.contextHeader, rolePrompt];
+    if (settings.quotaSaverMode) {
+      promptParts.push("[Quota-Saver Mode] Keep your final handoff concise (bulleted summary, touched files, verification output); avoid pasting raw file contents.");
+    }
+    const fullPrompt = promptParts.filter(Boolean).join("\n\n");
 
     const taskId = this._newTaskId();
     const taskDir = this.store.ensureTaskDir(taskId);
     const lastMessagePath = path.join(taskDir, "last-message.txt");
 
-    const cliArgs = [
-      "exec",
-      "--json",
-      "-o",
-      lastMessagePath,
-      "-C",
-      cwd,
-      "-s",
-      roleCfg.sandbox,
-    ];
-    if (roleCfg.sandbox === "workspace-write" && roleCfg.autoApprove) {
-      cliArgs.push("--approve-for-me");
-    }
-    if (roleCfg.worktree) cliArgs.push("--worktree");
-    if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
-    if (this._resolveEphemeral(args.ephemeral)) cliArgs.push("--ephemeral");
-    const effectiveProvider = this._resolveEffectiveProvider(args.provider);
-    if (args.model) cliArgs.push("-m", String(args.model));
-    if (args.profile) cliArgs.push("-p", String(args.profile));
-    appendProviderOverride(cliArgs, effectiveProvider);
-    if (args.reasoningEffort) {
-      cliArgs.push("-c", `model_reasoning_effort="${String(args.reasoningEffort)}"`);
-    }
-    if (Array.isArray(args.images)) {
-      for (const img of args.images) {
-        if (img) cliArgs.push("-i", String(img));
+    let cliArgs;
+    if (ctxPrep.autoResumeThreadId) {
+      cliArgs = ["exec", "resume", "--json", "-o", lastMessagePath];
+      if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
+      appendProviderOverride(cliArgs, effectiveProvider);
+      if (effectiveEffort) {
+        cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
+      }
+      if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
+      cliArgs.push(ctxPrep.autoResumeThreadId, "-");
+    } else {
+      cliArgs = [
+        "exec",
+        "--json",
+        "-o",
+        lastMessagePath,
+        "-C",
+        cwd,
+        "-s",
+        roleCfg.sandbox,
+      ];
+      if (roleCfg.sandbox === "workspace-write" && roleCfg.autoApprove) {
+        cliArgs.push("--approve-for-me");
+      }
+      if (roleCfg.worktree) cliArgs.push("--worktree");
+      if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
+      if (ephemeral) cliArgs.push("--ephemeral");
+      if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
+      if (args.profile) cliArgs.push("-p", String(args.profile));
+      appendProviderOverride(cliArgs, effectiveProvider);
+      if (effectiveEffort) {
+        cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
+      }
+      if (Array.isArray(args.images)) {
+        for (const img of args.images) {
+          if (img) cliArgs.push("-i", String(img));
+        }
       }
     }
 
     let outputSchemaPath = "";
-    if (args.outputSchema && typeof args.outputSchema === "object") {
+    if (!ctxPrep.autoResumeThreadId && args.outputSchema && typeof args.outputSchema === "object") {
       outputSchemaPath = path.join(taskDir, "output-schema.json");
       fs.writeFileSync(outputSchemaPath, JSON.stringify(args.outputSchema, null, 2), "utf8");
       cliArgs.push("--output-schema", outputSchemaPath);
     }
-    cliArgs.push("-");
+    if (!ctxPrep.autoResumeThreadId) {
+      cliArgs.push("-");
+    }
 
     return this._spawnTask({
       taskId,
-      kind: "exec",
+      kind: ctxPrep.autoResumeThreadId ? "resume" : "exec",
       role: roleCfg.role,
       roleLabel: roleCfg.roleLabel,
       title: args.title || truncateText(args.prompt, 72),
@@ -481,10 +600,15 @@ class TaskManager extends EventEmitter {
       sandbox: roleCfg.sandbox,
       autoApprove: roleCfg.autoApprove,
       worktree: roleCfg.worktree,
-      model: args.model || null,
+      model: effectiveModel || null,
+      reasoningEffort: effectiveEffort || null,
       provider: effectiveProvider || null,
       parentTaskId: null,
-      parentThreadId: null,
+      parentThreadId: ctxPrep.autoResumeThreadId || null,
+      sessionKey: ctxPrep.sessionKey,
+      reusedSession: Boolean(ctxPrep.autoResumeThreadId),
+      bindThread: Boolean(!ephemeral && !roleCfg.worktree),
+      compactMode: Boolean(settings.quotaSaverMode),
       lastMessagePath,
       outputSchemaPath,
       cliArgs,
@@ -512,11 +636,13 @@ class TaskManager extends EventEmitter {
     const lastMessagePath = path.join(taskDir, "last-message.txt");
 
     const effectiveProvider = this._resolveEffectiveProvider(args.provider);
+    const effectiveModel = this._resolveEffectiveModel(args.model || parentTask?.model, "exec");
+    const effectiveEffort = this._resolveEffectiveEffort(args.reasoningEffort);
     const cliArgs = ["exec", "resume", "--json", "-o", lastMessagePath];
-    if (args.model) cliArgs.push("-m", String(args.model));
+    if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
     appendProviderOverride(cliArgs, effectiveProvider);
-    if (args.reasoningEffort) {
-      cliArgs.push("-c", `model_reasoning_effort="${String(args.reasoningEffort)}"`);
+    if (effectiveEffort) {
+      cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
     }
     if (args.worktree) cliArgs.push("--worktree");
     if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
@@ -544,7 +670,8 @@ class TaskManager extends EventEmitter {
       sandbox: parentTask?.sandbox || "workspace-write",
       autoApprove: Boolean(parentTask?.autoApprove),
       worktree: Boolean(args.worktree),
-      model: args.model || parentTask?.model || null,
+      model: effectiveModel || null,
+      reasoningEffort: effectiveEffort || null,
       provider: effectiveProvider || null,
       parentTaskId: parentTask?.taskId || null,
       parentThreadId: threadId,
@@ -575,11 +702,13 @@ class TaskManager extends EventEmitter {
     const lastMessagePath = path.join(taskDir, "last-message.txt");
 
     const effectiveProvider = this._resolveEffectiveProvider(args.provider);
+    const effectiveModel = this._resolveEffectiveModel(args.model || parentTask?.model, "exec");
+    const effectiveEffort = this._resolveEffectiveEffort(args.reasoningEffort);
     const cliArgs = ["exec", "fork", "--json", "-o", lastMessagePath];
-    if (args.model) cliArgs.push("-m", String(args.model));
+    if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
     appendProviderOverride(cliArgs, effectiveProvider);
-    if (args.reasoningEffort) {
-      cliArgs.push("-c", `model_reasoning_effort="${String(args.reasoningEffort)}"`);
+    if (effectiveEffort) {
+      cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
     }
     if (args.worktree) cliArgs.push("--worktree");
     if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
@@ -607,7 +736,8 @@ class TaskManager extends EventEmitter {
       sandbox: parentTask?.sandbox || "workspace-write",
       autoApprove: Boolean(parentTask?.autoApprove),
       worktree: Boolean(args.worktree),
-      model: args.model || parentTask?.model || null,
+      model: effectiveModel || null,
+      reasoningEffort: effectiveEffort || null,
       provider: effectiveProvider || null,
       parentTaskId: parentTask?.taskId || null,
       parentThreadId: threadId,
@@ -632,6 +762,8 @@ class TaskManager extends EventEmitter {
     const lastMessagePath = path.join(taskDir, "last-message.txt");
 
     const effectiveProvider = this._resolveEffectiveProvider(args.provider);
+    const effectiveModel = this._resolveEffectiveModel(args.model, "exec");
+    const effectiveEffort = this._resolveEffectiveEffort(args.reasoningEffort);
     if (mode === "structured") {
       const diffPayload = await this._collectGitDiffForReview(cwd, {
         baseBranch: args.baseBranch,
@@ -665,10 +797,10 @@ class TaskManager extends EventEmitter {
       ];
       if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
       if (this._resolveEphemeral(args.ephemeral)) cliArgs.push("--ephemeral");
-      if (args.model) cliArgs.push("-m", String(args.model));
+      if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
       appendProviderOverride(cliArgs, effectiveProvider);
-      if (args.reasoningEffort) {
-        cliArgs.push("-c", `model_reasoning_effort="${String(args.reasoningEffort)}"`);
+      if (effectiveEffort) {
+        cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
       }
       cliArgs.push("-");
 
@@ -683,7 +815,8 @@ class TaskManager extends EventEmitter {
         sandbox: "read-only",
         autoApprove: false,
         worktree: false,
-        model: args.model || null,
+        model: effectiveModel || null,
+        reasoningEffort: effectiveEffort || null,
         provider: effectiveProvider || null,
         parentTaskId: null,
         parentThreadId: null,
@@ -708,8 +841,11 @@ class TaskManager extends EventEmitter {
       cliArgs.push("--uncommitted");
     }
 
-    if (args.model) cliArgs.push("-m", String(args.model));
+    if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
     appendProviderOverride(cliArgs, effectiveProvider);
+    if (effectiveEffort) {
+      cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
+    }
     if (args.title) cliArgs.push("--title", String(args.title));
     if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
     if (this._resolveEphemeral(args.ephemeral)) cliArgs.push("--ephemeral");
@@ -728,7 +864,8 @@ class TaskManager extends EventEmitter {
       sandbox: "read-only",
       autoApprove: false,
       worktree: false,
-      model: args.model || null,
+      model: effectiveModel || null,
+      reasoningEffort: effectiveEffort || null,
       provider: effectiveProvider || null,
       parentTaskId: null,
       parentThreadId: null,
@@ -813,7 +950,12 @@ class TaskManager extends EventEmitter {
       autoApprove: cfg.autoApprove,
       worktree: cfg.worktree,
       model: cfg.model,
+      reasoningEffort: cfg.reasoningEffort || null,
       provider: cfg.provider || null,
+      sessionKey: cfg.sessionKey || null,
+      reusedSession: Boolean(cfg.reusedSession),
+      compactMode: Boolean(cfg.compactMode),
+      savedHandoffChars: 0,
       codexThreadId: null,
       parentTaskId: cfg.parentTaskId,
       parentThreadId: cfg.parentThreadId,
@@ -1057,9 +1199,45 @@ class TaskManager extends EventEmitter {
                   : current.cwd;
               try {
                 const afterSnap = await snapshotGitWorkspace(diffDir, this.execFileFn);
-                current.gitDelta = await computeGitDelta(beforeSnap, afterSnap, this.execFileFn);
+                let baselineSnap = beforeSnap;
+                // Linked worktree starts clean at beforeSnap.head; avoid blaming main-checkout dirty files
+                if (
+                  beforeSnap &&
+                  afterSnap &&
+                  canonicalPath(beforeSnap.root) !== canonicalPath(afterSnap.root)
+                ) {
+                  baselineSnap = {
+                    root: afterSnap.root,
+                    canonicalRoot: afterSnap.canonicalRoot,
+                    head: beforeSnap.head,
+                    unborn: beforeSnap.unborn,
+                    entries: Object.create(null),
+                  };
+                }
+                current.gitDelta = await computeGitDelta(baselineSnap, afterSnap, this.execFileFn);
               } catch {
                 // Non-fatal if git delta inspection fails
+              }
+
+              if (current.compactMode && current.lastMessage && current.lastMessage.length > 4000) {
+                current.savedHandoffChars = current.lastMessage.length - 4000;
+              }
+
+              if (this.sharedSessions && current.status === "completed") {
+                try {
+                  this.sharedSessions.recordTurn(cfg.sessionKey || current.cwd, {
+                    taskId: current.taskId,
+                    cwd: current.cwd,
+                    role: current.role,
+                    threadId: current.codexThreadId,
+                    sandbox: current.sandbox,
+                    provider: current.provider,
+                    bindThread: cfg.bindThread !== false,
+                    summary: current.lastMessage,
+                  });
+                } catch {
+                  // Non-fatal session persistence failure
+                }
               }
 
               if (this.telemetry) {
@@ -1272,7 +1450,8 @@ class TaskManager extends EventEmitter {
         targetDir,
         task.gitDelta.allTouchedFiles || [],
         maxBytes,
-        this.execFileFn
+        this.execFileFn,
+        { headBefore: task.gitDelta.headBefore || null }
       );
     }
 

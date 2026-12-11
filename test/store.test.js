@@ -68,18 +68,36 @@ test("TaskStore persists preferredProvider and collaborationEnabled independentl
       telemetryEnabled: false,
       hideTelemetryContent: true,
       showQuotaBanner: false,
+      autoShareSession: false,
+      quotaSaverMode: false,
     });
     assert.equal(updated.defaultEphemeral, true);
     assert.equal(updated.telemetryEnabled, false);
     assert.equal(updated.hideTelemetryContent, true);
     assert.equal(updated.showQuotaBanner, false);
+    assert.equal(updated.autoShareSession, false);
+    assert.equal(updated.quotaSaverMode, false);
     assert.equal(updated.collaborationEnabled, false);
+
+    const modelUpdated = store2.setModelSettings({
+      model: "gpt-5.3-codex",
+      fastModel: "deepseek/deepseek-reasoner",
+      reasoningEffort: "high",
+    });
+    assert.equal(modelUpdated.preferredModel, "gpt-5.3-codex");
+    assert.equal(modelUpdated.fastModel, "deepseek/deepseek-reasoner");
+    assert.equal(modelUpdated.preferredReasoningEffort, "high");
 
     const store3 = new TaskStore({ dataDir: tmpDir });
     assert.equal(store3.getSettings().defaultEphemeral, true);
     assert.equal(store3.getSettings().telemetryEnabled, false);
     assert.equal(store3.getSettings().hideTelemetryContent, true);
     assert.equal(store3.getSettings().showQuotaBanner, false);
+    assert.equal(store3.getSettings().autoShareSession, false);
+    assert.equal(store3.getSettings().quotaSaverMode, false);
+    assert.equal(store3.getSettings().preferredModel, "gpt-5.3-codex");
+    assert.equal(store3.getSettings().fastModel, "deepseek/deepseek-reasoner");
+    assert.equal(store3.getSettings().preferredReasoningEffort, "high");
 
     store3.putTask({ taskId: "projA_done", status: "completed", cwd: path.join(tmpDir, "alpha"), createdAt: "2026-01-01T00:00:00Z" });
     store3.putTask({ taskId: "projB_done", status: "completed", cwd: path.join(tmpDir, "beta"), createdAt: "2026-01-01T00:00:01Z" });

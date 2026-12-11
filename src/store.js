@@ -42,14 +42,19 @@ class TaskStore {
     this.now = opts.now || Date.now;
     /** @type {Record<string, any>} */
     this.tasks = {};
-    /** @type {{ preferredProvider: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean, showQuotaBanner: boolean }} */
+    /** @type {{ preferredProvider: string | null, preferredModel: string | null, fastModel: string | null, preferredReasoningEffort: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean, showQuotaBanner: boolean, autoShareSession: boolean, quotaSaverMode: boolean }} */
     this.settings = {
       preferredProvider: null,
+      preferredModel: null,
+      fastModel: null,
+      preferredReasoningEffort: null,
       collaborationEnabled: false,
       defaultEphemeral: false,
       telemetryEnabled: true,
       hideTelemetryContent: false,
       showQuotaBanner: true,
+      autoShareSession: true,
+      quotaSaverMode: true,
     };
     this._ensureDirs();
     this.load();
@@ -64,11 +69,16 @@ class TaskStore {
   load() {
     const defaults = {
       preferredProvider: null,
+      preferredModel: null,
+      fastModel: null,
+      preferredReasoningEffort: null,
       collaborationEnabled: false,
       defaultEphemeral: false,
       telemetryEnabled: true,
       hideTelemetryContent: false,
       showQuotaBanner: true,
+      autoShareSession: true,
+      quotaSaverMode: true,
     };
     if (!fs.existsSync(this.statePath)) {
       this.tasks = {};
@@ -91,11 +101,25 @@ class TaskStore {
           typeof s.preferredProvider === "string" && s.preferredProvider.trim()
             ? s.preferredProvider.trim()
             : null,
+        preferredModel:
+          typeof s.preferredModel === "string" && s.preferredModel.trim()
+            ? s.preferredModel.trim()
+            : null,
+        fastModel:
+          typeof s.fastModel === "string" && s.fastModel.trim()
+            ? s.fastModel.trim()
+            : null,
+        preferredReasoningEffort:
+          typeof s.preferredReasoningEffort === "string" && s.preferredReasoningEffort.trim()
+            ? s.preferredReasoningEffort.trim()
+            : null,
         collaborationEnabled: Boolean(s.collaborationEnabled),
         defaultEphemeral: Boolean(s.defaultEphemeral),
         telemetryEnabled: typeof s.telemetryEnabled === "boolean" ? s.telemetryEnabled : true,
         hideTelemetryContent: Boolean(s.hideTelemetryContent),
         showQuotaBanner: typeof s.showQuotaBanner === "boolean" ? s.showQuotaBanner : true,
+        autoShareSession: typeof s.autoShareSession === "boolean" ? s.autoShareSession : true,
+        quotaSaverMode: typeof s.quotaSaverMode === "boolean" ? s.quotaSaverMode : true,
       };
     } catch {
       this.tasks = {};
@@ -305,16 +329,24 @@ class TaskStore {
   /**
    * @returns {{
    *   preferredProvider: string | null,
+   *   preferredModel: string | null,
+   *   fastModel: string | null,
+   *   preferredReasoningEffort: string | null,
    *   collaborationEnabled: boolean,
    *   defaultEphemeral: boolean,
    *   telemetryEnabled: boolean,
    *   hideTelemetryContent: boolean,
    *   showQuotaBanner: boolean,
+   *   autoShareSession: boolean,
+   *   quotaSaverMode: boolean,
    * }}
    */
   getSettings() {
     return {
       preferredProvider: this.settings?.preferredProvider || null,
+      preferredModel: this.settings?.preferredModel || null,
+      fastModel: this.settings?.fastModel || null,
+      preferredReasoningEffort: this.settings?.preferredReasoningEffort || null,
       collaborationEnabled: Boolean(this.settings?.collaborationEnabled),
       defaultEphemeral: Boolean(this.settings?.defaultEphemeral),
       telemetryEnabled:
@@ -326,12 +358,20 @@ class TaskStore {
         typeof this.settings?.showQuotaBanner === "boolean"
           ? this.settings.showQuotaBanner
           : true,
+      autoShareSession:
+        typeof this.settings?.autoShareSession === "boolean"
+          ? this.settings.autoShareSession
+          : true,
+      quotaSaverMode:
+        typeof this.settings?.quotaSaverMode === "boolean"
+          ? this.settings.quotaSaverMode
+          : true,
     };
   }
 
   /**
    * Persist partial settings patch atomically.
-   * @param {Partial<{ preferredProvider: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean, showQuotaBanner: boolean }>} patch
+   * @param {Partial<{ preferredProvider: string | null, preferredModel: string | null, fastModel: string | null, preferredReasoningEffort: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean, showQuotaBanner: boolean, autoShareSession: boolean, quotaSaverMode: boolean }>} patch
    */
   updateSettings(patch = {}) {
     const next = this.getSettings();
@@ -346,6 +386,31 @@ class TaskStore {
         throw new Error(`Invalid provider name: ${raw}`);
       } else {
         next.preferredProvider = raw;
+      }
+    }
+    const cleanModelVal = (val) => {
+      if (val === null || val === undefined) return null;
+      const raw = String(val).trim();
+      if (!raw || raw.toLowerCase() === "auto") return null;
+      if (!/^[A-Za-z0-9_./:-]+$/.test(raw)) {
+        throw new Error(`Invalid model identifier: ${raw}`);
+      }
+      return raw;
+    };
+    if (Object.prototype.hasOwnProperty.call(patch, "preferredModel")) {
+      next.preferredModel = cleanModelVal(patch.preferredModel);
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, "fastModel")) {
+      next.fastModel = cleanModelVal(patch.fastModel);
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, "preferredReasoningEffort")) {
+      const raw = patch.preferredReasoningEffort ? String(patch.preferredReasoningEffort).trim().toLowerCase() : "";
+      if (!raw || raw === "auto") {
+        next.preferredReasoningEffort = null;
+      } else if (["low", "medium", "high", "xhigh"].includes(raw)) {
+        next.preferredReasoningEffort = raw;
+      } else {
+        throw new Error(`Invalid reasoningEffort: ${raw}`);
       }
     }
     if (typeof patch.collaborationEnabled === "boolean") {
@@ -363,9 +428,32 @@ class TaskStore {
     if (typeof patch.showQuotaBanner === "boolean") {
       next.showQuotaBanner = patch.showQuotaBanner;
     }
+    if (typeof patch.autoShareSession === "boolean") {
+      next.autoShareSession = patch.autoShareSession;
+    }
+    if (typeof patch.quotaSaverMode === "boolean") {
+      next.quotaSaverMode = patch.quotaSaverMode;
+    }
     this.settings = next;
     this.save();
     return this.getSettings();
+  }
+
+  /**
+   * Update default model, fast ask model, reasoning effort, and quota-saver toggles together.
+   * @param {{ model?: string | null, fastModel?: string | null, reasoningEffort?: string | null, quotaSaverMode?: boolean, autoShareSession?: boolean }} [opts]
+   */
+  setModelSettings(opts = {}) {
+    /** @type {Record<string, any>} */
+    const patch = {};
+    if (Object.prototype.hasOwnProperty.call(opts, "model")) patch.preferredModel = opts.model;
+    if (Object.prototype.hasOwnProperty.call(opts, "fastModel")) patch.fastModel = opts.fastModel;
+    if (Object.prototype.hasOwnProperty.call(opts, "reasoningEffort")) {
+      patch.preferredReasoningEffort = opts.reasoningEffort;
+    }
+    if (typeof opts.quotaSaverMode === "boolean") patch.quotaSaverMode = opts.quotaSaverMode;
+    if (typeof opts.autoShareSession === "boolean") patch.autoShareSession = opts.autoShareSession;
+    return this.updateSettings(patch);
   }
 
   /**

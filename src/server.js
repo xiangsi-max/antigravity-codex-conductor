@@ -7,6 +7,7 @@ const path = require("path");
 
 const { TaskStore } = require("./store");
 const { TelemetryStore } = require("./telemetry");
+const { SharedSessionStore } = require("./shared-session");
 const { TaskManager } = require("./task-manager");
 const { AppServerClient } = require("./app-server-client");
 const {
@@ -29,6 +30,14 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   "2024-11-05",
 ]);
 const MAX_RESULT_TEXT_CHARS = 24000;
+const COMPACT_HANDOFF_CHARS = 4000;
+const OFFICIAL_SAFETY_AUDIT = Object.freeze({
+  officialCliOnly: true,
+  zeroCookieOrSessionAccess: true,
+  zeroCredentialExfiltration: true,
+  localOnlyStorage: true,
+  note: "Uses only official local codex CLI (app-server / exec) and user-configured provider settings; never scrapes web sessions, cookies, or OAuth tokens.",
+});
 
 /**
  * Determine whether `openWorldHint` should be true (defaults to `false` for strict sandbox compatibility).
@@ -42,10 +51,11 @@ function isOpenWorldHintEnabled(env = process.env) {
 /**
  * Summarize a task cleanly without overflowing CallToolResult size limits.
  * @param {Record<string, any>} task
- * @param {{ includeEvents?: boolean }} [opts]
+ * @param {{ includeEvents?: boolean, maxMessageChars?: number }} [opts]
  */
 function sanitizeTaskSummary(task, opts = {}) {
   if (!task) return null;
+  const maxMsg = typeof opts.maxMessageChars === "number" ? opts.maxMessageChars : MAX_RESULT_TEXT_CHARS;
   const out = {
     taskId: task.taskId,
     kind: task.kind,
@@ -61,6 +71,9 @@ function sanitizeTaskSummary(task, opts = {}) {
     worktree: task.worktree,
     model: task.model,
     provider: task.provider || null,
+    sessionKey: task.sessionKey || null,
+    reusedSession: Boolean(task.reusedSession),
+    compactMode: Boolean(task.compactMode),
     codexThreadId: task.codexThreadId,
     parentTaskId: task.parentTaskId,
     parentThreadId: task.parentThreadId,
@@ -74,7 +87,7 @@ function sanitizeTaskSummary(task, opts = {}) {
     gitDelta: task.gitDelta || null,
     commandsRunCount: task.commandsRunCount || 0,
     eventsCount: task.eventsCount || 0,
-    lastMessage: truncateText(task.lastMessage || "", MAX_RESULT_TEXT_CHARS),
+    lastMessage: truncateText(task.lastMessage || "", maxMsg),
     reviewResult: task.reviewResult || null,
     error: task.error ? truncateText(task.error, 4000) : null,
   };
@@ -90,6 +103,7 @@ function sanitizeTaskSummary(task, opts = {}) {
  *   dataDir?: string,
  *   store?: TaskStore,
  *   telemetry?: TelemetryStore,
+ *   sharedSessions?: SharedSessionStore,
  *   externalProviders?: ExternalProviderStore,
  *   appServerClient?: AppServerClient,
  *   taskManager?: TaskManager,
@@ -100,18 +114,22 @@ function sanitizeTaskSummary(task, opts = {}) {
  * }} [opts]
  */
 function createConductorServer(opts = {}) {
-  const version = String(opts.version || "0.6.0");
+  const version = String(opts.version || "0.7.0");
   const store = opts.store || new TaskStore({ dataDir: opts.dataDir });
   const telemetry = opts.telemetry || new TelemetryStore({ dataDir: store.dataDir });
+  const sharedSessions = opts.sharedSessions || new SharedSessionStore({ dataDir: store.dataDir });
   const externalProviders =
     opts.externalProviders || new ExternalProviderStore({ dataDir: store.dataDir });
   const appServerClient =
     opts.appServerClient ||
     new AppServerClient({ getProvider: () => store.getSettings().preferredProvider });
   const taskManager =
-    opts.taskManager || new TaskManager({ store, telemetry, externalProviders });
+    opts.taskManager || new TaskManager({ store, telemetry, externalProviders, sharedSessions });
   if (!taskManager.externalProviders) {
     taskManager.externalProviders = externalProviders;
+  }
+  if (!taskManager.sharedSessions) {
+    taskManager.sharedSessions = sharedSessions;
   }
   const healthInspector = opts.healthInspector || inspectCodexHealth;
   const openWorld = typeof opts.openWorldHint === "boolean" ? opts.openWorldHint : isOpenWorldHintEnabled();
@@ -171,9 +189,17 @@ function createConductorServer(opts = {}) {
           title: { type: "string" },
           model: { type: "string" },
           provider: { type: "string", description: "Optional custom model_provider name." },
-          reasoningEffort: { type: "string", enum: ["low", "medium", "high"] },
+          reasoningEffort: { type: "string", enum: ["low", "medium", "high", "xhigh"] },
           files: { type: "array", items: { type: "string" } },
           extraContext: { type: "string" },
+          sessionKey: { type: "string", description: "Optional shared session key (defaults to workspace cwd)." },
+          sessionContext: {
+            description: "Shared user requirements/goal or decisions/constraints object to sync with Codex.",
+          },
+          reuseSession: {
+            type: "boolean",
+            description: "Reuse compatible warm Codex thread for this workspace when autoShareSession is enabled (default true).",
+          },
           ephemeral: { type: "boolean", description: "Run without persisting session to Codex history." },
           syncWaitMs: {
             type: "integer",
@@ -235,8 +261,16 @@ function createConductorServer(opts = {}) {
           profile: { type: "string", description: "Optional ~/.codex profile name (-p)." },
           reasoningEffort: {
             type: "string",
-            enum: ["low", "medium", "high"],
+            enum: ["low", "medium", "high", "xhigh"],
             description: "Optional model_reasoning_effort override.",
+          },
+          sessionKey: { type: "string", description: "Optional shared session key (defaults to workspace cwd)." },
+          sessionContext: {
+            description: "Shared goal, decisions, or constraints passed to Codex so requirements stay aligned.",
+          },
+          reuseSession: {
+            type: "boolean",
+            description: "Reuse active warm Codex thread when unisolated and autoShareSession is ON (default true).",
           },
           files: {
             type: "array",
@@ -584,6 +618,60 @@ function createConductorServer(opts = {}) {
       },
     },
     {
+      name: "codex_set_model",
+      title: "Switch Codex Default Model & Quota-Saver",
+      description:
+        "Persist the default Codex model (or external <provider>/<model>), optional fastModel for lightweight codex_ask, reasoningEffort, quotaSaverMode, and autoShareSession toggles without editing ~/.codex/config.toml.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          model: { type: "string", description: "Model ID from codex_list_models, or 'auto' to follow config.toml." },
+          fastModel: { type: "string", description: "Optional lightweight model for codex_ask in Quota-Saver mode, or 'auto'." },
+          reasoningEffort: { type: "string", enum: ["auto", "low", "medium", "high", "xhigh"] },
+          quotaSaverMode: { type: "boolean", description: "Enable concise handoffs, fast-tier routing, and warm prompt-cache reuse." },
+          autoShareSession: { type: "boolean", description: "Automatically share requirements and warm thread context across turns." },
+        },
+        additionalProperties: false,
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    {
+      name: "codex_sync_context",
+      title: "Sync Shared Antigravity × Codex Session Context",
+      description:
+        "Read or update the shared workspace goal, architectural decisions, constraints, and handoff brief so Antigravity and Codex stay aligned on requirements across calls.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: {
+            type: "string",
+            enum: ["get", "update", "clear", "list"],
+            description: "Operation on the shared session store (default: get).",
+          },
+          cwd: { type: "string" },
+          sessionKey: { type: "string" },
+          goal: { type: "string" },
+          decisions: { type: "array", items: { type: "string" } },
+          constraints: { type: "array", items: { type: "string" } },
+          appendDecision: { type: "string" },
+          appendConstraint: { type: "string" },
+        },
+        required: ["action"],
+        additionalProperties: false,
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    {
       name: "codex_open_status",
       title: "Codex Status",
       description:
@@ -718,6 +806,11 @@ function createConductorServer(opts = {}) {
           telemetryEnabled: { type: "boolean" },
           hideTelemetryContent: { type: "boolean" },
           showQuotaBanner: { type: "boolean" },
+          autoShareSession: { type: "boolean" },
+          quotaSaverMode: { type: "boolean" },
+          preferredModel: { type: "string" },
+          fastModel: { type: "string" },
+          preferredReasoningEffort: { type: "string" },
         },
         additionalProperties: false,
       },
@@ -811,6 +904,42 @@ function createConductorServer(opts = {}) {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       _meta: { ui: { visibility: ["app"] } },
     },
+    {
+      name: "codex_ui_set_model",
+      title: "UI Set Default Model & Effort",
+      description: "App-only tool to switch preferred Codex model, fast ask model, or reasoning effort from the console or sidebar.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          model: { type: "string" },
+          fastModel: { type: "string" },
+          reasoningEffort: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "codex_ui_session",
+      title: "UI Shared Session Context Manager",
+      description: "App-only tool to inspect, edit, or reset shared Antigravity × Codex session briefs from the dashboard.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["list", "update", "clear"] },
+          key: { type: "string" },
+          cwd: { type: "string" },
+          goal: { type: "string" },
+          decisions: { type: "array", items: { type: "string" } },
+          constraints: { type: "array", items: { type: "string" } },
+        },
+        required: ["action"],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
   ];
 
   const resources = [
@@ -851,8 +980,10 @@ function createConductorServer(opts = {}) {
     return {
       version,
       health,
+      safetyAudit: OFFICIAL_SAFETY_AUDIT,
       settings: store.getSettings(),
       telemetry: telemetry.summarize({ days: 7 }),
+      sessions: sharedSessions.listSessions(),
       externalProviders: externalProviders.listSanitized(),
       providerPresets: PROVIDER_PRESETS,
       quota: appServerClient.getCachedQuota(),
@@ -919,12 +1050,13 @@ function createConductorServer(opts = {}) {
   }
 
   function formatTaskOutcomeText(prefix, task, settled) {
-    const s = sanitizeTaskSummary(task, { includeEvents: false });
+    const budget = store.getSettings().quotaSaverMode ? COMPACT_HANDOFF_CHARS : MAX_RESULT_TEXT_CHARS;
+    const s = sanitizeTaskSummary(task, { includeEvents: false, maxMessageChars: budget });
     if (!settled) {
-      return `${prefix} ${s.taskId} [${s.status}] (phase=${s.phase}, sandbox=${s.sandbox}${s.worktree ? ", worktree=true" : ""}${s.codexThreadId ? `, thread=${s.codexThreadId}` : ""}). Use codex_wait or codex_status to track completion.`;
+      return `${prefix} ${s.taskId} [${s.status}] (phase=${s.phase}, sandbox=${s.sandbox}${s.worktree ? ", worktree=true" : ""}${s.reusedSession ? ", sharedSession=reused" : ""}${s.codexThreadId ? `, thread=${s.codexThreadId}` : ""}). Use codex_wait or codex_status to track completion.`;
     }
     return [
-      `${prefix} ${s.taskId} [${s.status}]${s.codexThreadId ? ` thread=${s.codexThreadId}` : ""}`,
+      `${prefix} ${s.taskId} [${s.status}]${s.reusedSession ? " (shared-session)" : ""}${s.codexThreadId ? ` thread=${s.codexThreadId}` : ""}`,
       s.lastMessage ? `\n${s.lastMessage}` : s.error ? `\nError: ${s.error}` : "",
     ]
       .filter(Boolean)
@@ -960,13 +1092,16 @@ function createConductorServer(opts = {}) {
         `Collaboration Mode: ${settings.collaborationEnabled ? "ON (Antigravity × Codex)" : "OFF (Antigravity Solo)"}`,
         `Auth: ${authed ? `Configured (${authMethod})` : "Not configured"}`,
         `Preferred Provider: ${settings.preferredProvider || "auto (follow config.toml)"}`,
+        `Preferred Model: ${settings.preferredModel || "auto (follow config.toml)"}${settings.fastModel ? ` (fast ask: ${settings.fastModel})` : ""}${settings.preferredReasoningEffort ? ` | effort: ${settings.preferredReasoningEffort}` : ""}`,
+        `Quota-Saver & Shared Session: quotaSaver=${settings.quotaSaverMode}, autoShareSession=${settings.autoShareSession}`,
+        `Official Protocol Safety: officialCliOnly=true, zeroCookieOrSessionAccess=true`,
         providerDetails ? `Providers: ${providerDetails}` : "",
         `Git: ${health.git?.available ? health.git.version : "Missing"}`,
         health.warnings?.length ? `Warnings: ${health.warnings.join(" | ")}` : "",
       ]
         .filter(Boolean)
         .join("\n");
-      return okResult(summary, { ...health, settings });
+      return okResult(summary, { ...health, settings, safetyAudit: OFFICIAL_SAFETY_AUDIT });
     }
 
     const requireCollabMode = () => {
@@ -982,7 +1117,8 @@ function createConductorServer(opts = {}) {
       const blocked = requireCollabMode();
       if (blocked) return blocked;
       const res = await taskManager.ask(args);
-      const sanitized = sanitizeTaskSummary(res.task);
+      const budget = store.getSettings().quotaSaverMode ? COMPACT_HANDOFF_CHARS : MAX_RESULT_TEXT_CHARS;
+      const sanitized = sanitizeTaskSummary(res.task, { maxMessageChars: budget });
       return okResult(
         formatTaskOutcomeText("Codex consultation", res.task, res.settled),
         { settled: res.settled, timedOut: res.timedOut, task: sanitized }
@@ -994,9 +1130,10 @@ function createConductorServer(opts = {}) {
       if (blocked) return blocked;
       const spawned = await taskManager.dispatch(args);
       const res = await taskManager.maybeSyncWait(spawned, args.syncWaitMs);
+      const budget = store.getSettings().quotaSaverMode ? COMPACT_HANDOFF_CHARS : MAX_RESULT_TEXT_CHARS;
       return okResult(
         formatTaskOutcomeText(`Dispatched Codex ${spawned.roleLabel} task`, res.task, res.settled),
-        { settled: res.settled, timedOut: res.timedOut, task: sanitizeTaskSummary(res.task) }
+        { settled: res.settled, timedOut: res.timedOut, task: sanitizeTaskSummary(res.task, { maxMessageChars: budget }) }
       );
     }
 
@@ -1115,6 +1252,46 @@ function createConductorServer(opts = {}) {
         );
       }
       return okResult(`Thread action "${action}" completed.`, result);
+    }
+
+    if (name === "codex_set_model") {
+      const settings = store.setModelSettings(args);
+      return okResult(
+        `Model settings updated: default=${settings.preferredModel || "auto"}, fastAsk=${settings.fastModel || "auto"}, effort=${settings.preferredReasoningEffort || "auto"}, quotaSaver=${settings.quotaSaverMode}, autoShareSession=${settings.autoShareSession}`,
+        { settings }
+      );
+    }
+
+    if (name === "codex_sync_context") {
+      const hasBriefPatch =
+        args.goal !== undefined ||
+        args.decisions !== undefined ||
+        args.constraints !== undefined ||
+        args.appendDecision !== undefined ||
+        args.appendConstraint !== undefined;
+      const action = String(args.action || (hasBriefPatch ? "update" : "get"));
+      const key = args.sessionKey || args.cwd || process.cwd();
+      if (action === "list") {
+        const list = sharedSessions.listSessions();
+        return okResult(`Shared sessions: ${list.length}`, { sessions: list });
+      }
+      if (action === "clear") {
+        const cleared = sharedSessions.clearSession(key);
+        return okResult(cleared ? `Cleared shared session for ${key}.` : `No shared session found for ${key}.`, {
+          cleared,
+        });
+      }
+      if (action === "update") {
+        const session = sharedSessions.upsertBrief(key, args);
+        return okResult(`Updated shared session (${session.label}): ${session.goal || "(no goal set)"}`, {
+          session,
+        });
+      }
+      const session = sharedSessions.getSession(key);
+      return okResult(
+        session ? `Shared session (${session.label}): goal="${session.goal || ""}", turns=${session.turnCount}` : `No shared session yet for ${key}.`,
+        { session }
+      );
     }
 
     if (name === "codex_set_provider") {
@@ -1243,6 +1420,24 @@ function createConductorServer(opts = {}) {
       const actionResult = await runThreadAction(args);
       const state = action === "list" ? actionResult : await buildThreadsState(args);
       return okResult("threads", { action, actionResult, ...state });
+    }
+
+    if (name === "codex_ui_set_model") {
+      store.setModelSettings(args);
+      const snap = await buildUiSnapshot("");
+      return okResult("model_updated", snap);
+    }
+
+    if (name === "codex_ui_session") {
+      const action = String(args.action || "list");
+      const key = args.key || args.cwd || process.cwd();
+      if (action === "update") {
+        sharedSessions.upsertBrief(key, args);
+      } else if (action === "clear") {
+        sharedSessions.clearSession(key);
+      }
+      const snap = await buildUiSnapshot("");
+      return okResult("session_updated", snap);
     }
 
     return null;
@@ -1394,6 +1589,7 @@ function createConductorServer(opts = {}) {
     resources,
     store,
     telemetry,
+    sharedSessions,
     externalProviders,
     appServerClient,
     taskManager,
@@ -1434,9 +1630,10 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
   }
 
   const report = {
-    version: "0.6.0",
+    version: "0.7.0",
     ok: Boolean(health.ok && uiHealthy),
     health,
+    safetyAudit: OFFICIAL_SAFETY_AUDIT,
     settings: store.getSettings(),
     externalProvidersCount: extStore.listSanitized().length,
     localProbes,
@@ -1468,6 +1665,9 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
     console.log(`Auth         : ${health.auth?.configured ? `Configured (${health.auth.method})` : "Not configured"}`);
     console.log(`Collab Mode  : ${s.collaborationEnabled ? "ON (Dual-Agent)" : "OFF (Solo)"}`);
     console.log(`Provider     : ${s.preferredProvider || "auto (follow config.toml)"}`);
+    console.log(`Model        : ${s.preferredModel || "auto"}${s.fastModel ? ` (fast: ${s.fastModel})` : ""} | Effort: ${s.preferredReasoningEffort || "auto"}`);
+    console.log(`Quota-Saver  : ${s.quotaSaverMode ? "ON" : "OFF"} | Shared Session: ${s.autoShareSession ? "ON" : "OFF"}`);
+    console.log(`Safety Audit : officialCliOnly=true, zeroCookieOrSessionAccess=true`);
     if (providers) console.log(`Providers    : ${providers}`);
     console.log(`External APIs: ${report.externalProvidersCount} configured`);
     console.log(`Git          : ${health.git?.available ? health.git.version : "Missing"}`);

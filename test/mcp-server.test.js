@@ -16,6 +16,7 @@ const {
   isOpenWorldHintEnabled,
 } = require("../src/server");
 const { TaskStore } = require("../src/store");
+const { SharedSessionStore } = require("../src/shared-session");
 const { TaskManager } = require("../src/task-manager");
 const { AppServerClient } = require("../src/app-server-client");
 const { ExternalProviderStore } = require("../src/external-providers");
@@ -28,6 +29,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
   let server = null;
   try {
     const store = new TaskStore({ dataDir: tmpDir });
+    const sharedSessions = new SharedSessionStore({ dataDir: tmpDir });
     const mockResolver = () => ({
       ok: true,
       executable: process.execPath,
@@ -58,9 +60,10 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       resolver: mockResolver,
       getProvider: () => store.getSettings().preferredProvider,
     });
-    const manager = new TaskManager({ store, externalProviders, resolver: mockResolver });
+    const manager = new TaskManager({ store, sharedSessions, externalProviders, resolver: mockResolver });
     server = createConductorServer({
       store,
+      sharedSessions,
       externalProviders,
       appServerClient,
       taskManager: manager,
@@ -92,7 +95,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
     assert.equal(server.getClientState().supportsUi, true);
 
     const list = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(list.result.tools.length, 27);
+    assert.equal(list.result.tools.length, 31);
     for (const tool of list.result.tools) {
       assert.ok(tool.annotations && typeof tool.annotations === "object", `${tool.name} missing annotations`);
       assert.equal(tool.annotations.openWorldHint, false, `${tool.name} should default openWorldHint to false`);
@@ -127,8 +130,46 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       method: "tools/call",
       params: { name: "codex_open_status", arguments: {} },
     });
-    assert.equal(openedStatus.result.structuredContent.version, "0.6.0");
+    assert.equal(openedStatus.result.structuredContent.version, "0.7.0");
     assert.ok(openedStatus.result.structuredContent.telemetry);
+    assert.equal(openedStatus.result.structuredContent.safetyAudit.officialCliOnly, true);
+
+    const setModelRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 310,
+      method: "tools/call",
+      params: { name: "codex_set_model", arguments: { model: "gpt-5.3-codex", fastModel: "o3", reasoningEffort: "medium" } },
+    });
+    assert.equal(setModelRes.result.structuredContent.settings.preferredModel, "gpt-5.3-codex");
+    assert.equal(setModelRes.result.structuredContent.settings.fastModel, "o3");
+    assert.equal(setModelRes.result.structuredContent.settings.preferredReasoningEffort, "medium");
+
+    const syncCtxRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 311,
+      method: "tools/call",
+      params: {
+        name: "codex_sync_context",
+        arguments: { action: "update", cwd: tmpDir, goal: "Shared auth migration", decisions: ["Keep zero runtime deps"] },
+      },
+    });
+    assert.equal(syncCtxRes.result.structuredContent.session.goal, "Shared auth migration");
+
+    const uiModelRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 312,
+      method: "tools/call",
+      params: { name: "codex_ui_set_model", arguments: { model: "" } },
+    });
+    assert.equal(uiModelRes.result.structuredContent.settings.preferredModel, null);
+
+    const uiSessionRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 313,
+      method: "tools/call",
+      params: { name: "codex_ui_session", arguments: { action: "list" } },
+    });
+    assert.ok(uiSessionRes.result.structuredContent.sessions.length >= 1);
 
     const uiProvRes = await server.handleMessage({
       jsonrpc: "2.0",
@@ -395,7 +436,7 @@ test("Stdio server supports Content-Length LSP framing", async () => {
   }
 });
 
-test("CLI --doctor --json exits cleanly and reports v0.6.0 diagnostics", () => {
+test("CLI --doctor --json exits cleanly and reports v0.7.0 diagnostics with safetyAudit", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-cli-doc-"));
   const shimPath =
     process.platform === "win32"
@@ -419,8 +460,10 @@ test("CLI --doctor --json exits cleanly and reports v0.6.0 diagnostics", () => {
       }
     );
     const parsed = JSON.parse(out);
-    assert.equal(parsed.version, "0.6.0");
+    assert.equal(parsed.version, "0.7.0");
     assert.equal(parsed.ok, true);
+    assert.equal(parsed.safetyAudit.officialCliOnly, true);
+    assert.equal(parsed.safetyAudit.zeroCookieOrSessionAccess, true);
     assert.equal(parsed.pluginChecks.uiBuildOk, true);
     assert.equal(parsed.pluginChecks.dualEngineReady, true);
   } finally {

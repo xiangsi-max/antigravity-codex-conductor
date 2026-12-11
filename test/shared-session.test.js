@@ -1,0 +1,66 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const {
+  SharedSessionStore,
+  normalizeSessionKey,
+  buildSharedContextBlock,
+} = require("../src/shared-session");
+
+test("SharedSessionStore normalizes keys, persists briefs, caps block length, and clears cleanly", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-shared-sess-"));
+  const wsDir = path.join(tmpDir, "payments-api");
+  fs.mkdirSync(wsDir, { recursive: true });
+
+  try {
+    const key = normalizeSessionKey(wsDir);
+    assert.ok(key.length > 0);
+    if (process.platform === "win32") {
+      assert.equal(normalizeSessionKey(wsDir.toUpperCase()), key);
+    }
+
+    const store1 = new SharedSessionStore({ dataDir: tmpDir });
+    const brief = store1.upsertBrief(wsDir, {
+      cwd: wsDir,
+      goal: "Add idempotency lock without latency regressions",
+      decisions: ["Use Redis Lua atomic EVAL", "Reuse warm thread for reviews"],
+      constraints: ["Zero external npm deps"],
+    });
+    assert.equal(brief.goal, "Add idempotency lock without latency regressions");
+    assert.equal(brief.decisions.length, 2);
+
+    store1.recordTurn(wsDir, {
+      taskId: "t_1",
+      cwd: wsDir,
+      role: "reviewer",
+      threadId: "th_shared_01",
+      sandbox: "read-only",
+      provider: "magpie",
+      summary: "Verified mutex check and zero new runtime dependencies.",
+    });
+
+    const store2 = new SharedSessionStore({ dataDir: tmpDir });
+    const loaded = store2.getSession(wsDir);
+    assert.ok(loaded);
+    assert.equal(loaded.activeThreadId, "th_shared_01");
+    assert.equal(loaded.turnCount, 1);
+    assert.equal(loaded.recentHandoffs.length, 1);
+
+    const block = buildSharedContextBlock(loaded, { compact: true });
+    assert.match(block, /\[Shared Antigravity × Codex Session Context\]/);
+    assert.match(block, /idempotency lock/);
+    assert.match(block, /Redis Lua/);
+    assert.ok(block.length <= 1850, `Expected capped context block, got ${block.length}`);
+
+    assert.equal(store2.clearSession(wsDir), true);
+    assert.equal(store2.getSession(wsDir), null);
+    assert.equal(store2.clearSession(wsDir), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

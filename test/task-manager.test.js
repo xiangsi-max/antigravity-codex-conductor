@@ -9,6 +9,7 @@ const { execFileSync } = require("node:child_process");
 
 const { TaskStore } = require("../src/store");
 const { TelemetryStore } = require("../src/telemetry");
+const { SharedSessionStore } = require("../src/shared-session");
 const { ExternalProviderStore } = require("../src/external-providers");
 const { TaskManager, mergeLocalNoProxy } = require("../src/task-manager");
 const { resolveRoleOptions } = require("../src/roles");
@@ -384,6 +385,94 @@ test("TaskManager ask() routes <provider>/<model> to enabled external provider w
     assert.equal(tel.totalRuns, 1);
     assert.equal(tel.totalTokens, 115);
   } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
+  }
+});
+
+test("TaskManager honors preferredModel/effort, fastModel on ask(), and shared session context + warm thread reuse", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-v07-session-"));
+  const dataDir = path.join(tmpDir, "data");
+  const wsDir = path.join(tmpDir, "workspace");
+  fs.mkdirSync(wsDir, { recursive: true });
+  const logFile = path.join(tmpDir, "args.jsonl");
+
+  const store = new TaskStore({ dataDir });
+  const sharedSessions = new SharedSessionStore({ dataDir });
+  const telemetry = new TelemetryStore({ dataDir });
+
+  const resolver = () => ({
+    ok: true,
+    executable: process.execPath,
+    spawnCommand: process.execPath,
+    spawnPrefixArgs: [MOCK_CODEX],
+    needsShellFallback: false,
+    source: "test-mock",
+  });
+  const { spawn } = require("node:child_process");
+  const spawnFn = (cmd, args, opts) =>
+    spawn(cmd, args, {
+      ...opts,
+      env: { ...process.env, MOCK_CODEX_LOG_ARGS: logFile },
+    });
+
+  try {
+    store.setModelSettings({
+      model: "gpt-5.3-codex",
+      fastModel: "gpt-5.3-codex-mini",
+      reasoningEffort: "high",
+    });
+
+    const manager = new TaskManager({ store, telemetry, sharedSessions, resolver, spawnFn });
+
+    // 1. Dispatch with shared session context (fresh thread) -> injects [Shared Antigravity × Codex Session Context] & -m gpt-5.3-codex
+    const t1 = await manager.dispatch({
+      prompt: "Analyze token bucket",
+      cwd: wsDir,
+      role: "reviewer",
+      sessionContext: {
+        goal: "Protect payment webhooks",
+        decisions: ["Use sliding window limiter"],
+      },
+    });
+    const w1 = await manager.waitForTasks({ taskIds: [t1.taskId], mode: "all", timeoutMs: 8000 });
+    assert.equal(w1.tasks[0].status, "completed");
+    assert.equal(w1.tasks[0].model, "gpt-5.3-codex");
+    assert.equal(w1.tasks[0].reasoningEffort, "high");
+
+    // 2. Compatible ask() with quotaSaverMode + autoShareSession -> picks fastModel AND auto-resumes warm thread
+    const ask1 = await manager.ask({
+      prompt: "Follow-up edge check",
+      cwd: wsDir,
+      syncWaitMs: 6000,
+    });
+    assert.equal(ask1.settled, true);
+    assert.equal(ask1.task.status, "completed");
+    assert.equal(ask1.task.model, "gpt-5.3-codex-mini");
+    assert.equal(ask1.task.reusedSession, true);
+    assert.equal(ask1.task.parentThreadId, "thread-exec-001");
+
+    const invocations = fs
+      .readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.equal(invocations.length, 2);
+
+    // First call passes -m gpt-5.3-codex, reasoning effort, and Shared Session Context header
+    assert.ok(invocations[0].args.includes("-m") && invocations[0].args.includes("gpt-5.3-codex"));
+    assert.ok(invocations[0].args.includes('model_reasoning_effort="high"'));
+    assert.match(invocations[0].stdinPrompt, /\[Shared Antigravity × Codex Session Context\]/);
+    assert.match(invocations[0].stdinPrompt, /Protect payment webhooks/);
+
+    // Second call uses `codex exec resume` without `-C` or `-s` and routes to fastModel
+    assert.equal(invocations[1].args[1], "resume");
+    assert.ok(!invocations[1].args.includes("-C") && !invocations[1].args.includes("-s"));
+    assert.ok(invocations[1].args.includes("gpt-5.3-codex-mini"));
+
+    const tel = telemetry.summarize({ days: 7 });
+    assert.equal(tel.reusedSessionRuns, 1);
+  } finally {
+    await new Promise((r) => setTimeout(r, 80));
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
   }
 });

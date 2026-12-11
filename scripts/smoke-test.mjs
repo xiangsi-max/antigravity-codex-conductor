@@ -103,7 +103,7 @@ async function main() {
     client.notify("notifications/initialized", {});
 
     const toolList = await client.request("tools/list");
-    assert.equal(toolList.tools.length, 27);
+    assert.equal(toolList.tools.length, 31);
 
     const resList = await client.request("resources/list");
     const uris = resList.resources.map((r) => r.uri);
@@ -133,6 +133,28 @@ async function main() {
       arguments: { enabled: true },
     });
     assert.equal(collabOn.structuredContent.settings.collaborationEnabled, true);
+
+    const synced = await client.request("tools/call", {
+      name: "codex_sync_context",
+      arguments: { action: "update", cwd: REPO_ROOT, goal: "Smoke test session continuity" },
+    });
+    assert.equal(synced.structuredContent.session.goal, "Smoke test session continuity");
+
+    const setModel = await client.request("tools/call", {
+      name: "codex_set_model",
+      arguments: { model: "gpt-5.3-codex", fastModel: "o3" },
+    });
+    assert.equal(setModel.structuredContent.settings.preferredModel, "gpt-5.3-codex");
+
+    await client.request("tools/call", {
+      name: "codex_ui_set_model",
+      arguments: { model: "", fastModel: "" },
+    });
+
+    await client.request("tools/call", {
+      name: "codex_ui_session",
+      arguments: { action: "clear", cwd: REPO_ROOT },
+    });
 
     const asked = await client.request("tools/call", {
       name: "codex_ask",
@@ -278,7 +300,7 @@ async function main() {
     });
     assert.equal(collabOff.structuredContent.settings.collaborationEnabled, false);
 
-    console.log("Smoke test passed: all 27 tools, dual-engine app-server + exec, dual UI resources, codex_ask, collaboration toggle, and Codex lifecycle verified.");
+    console.log("Smoke test passed: all 31 tools, shared session sync, 1-click model switch, dual-engine app-server + exec, dual UI resources, codex_ask, collaboration toggle, and Codex lifecycle verified.");
   } finally {
     try { proc.stdin.end(); } catch {}
     await new Promise((r) => setTimeout(r, 150));

@@ -81,6 +81,9 @@ class TelemetryStore {
           : 0,
       projectName: task.cwd ? path.basename(String(task.cwd)) : "workspace",
       codexThreadId: task.codexThreadId || null,
+      reusedThread: Boolean(task.reusedSession),
+      compactMode: Boolean(task.compactMode),
+      savedChars: Number(task.savedHandoffChars || 0),
     };
 
     if (!this._hideContent(settings) && task.title) {
@@ -145,6 +148,8 @@ class TelemetryStore {
     let totalCachedTokens = 0;
     let totalOutputTokens = 0;
     let totalDurationMs = 0;
+    let reusedSessionRuns = 0;
+    let totalSavedChars = 0;
 
     /** @type {Record<string, { runs: number, tokens: number }>} */
     const byRole = {};
@@ -181,6 +186,8 @@ class TelemetryStore {
       totalCachedTokens += cachedTok;
       totalOutputTokens += outTok;
       totalDurationMs += Number(r.durationMs || 0);
+      if (r.reusedThread) reusedSessionRuns += 1;
+      totalSavedChars += Number(r.savedChars || 0);
 
       const role = String(r.role || "custom");
       if (!byRole[role]) byRole[role] = { runs: 0, tokens: 0 };
@@ -214,6 +221,10 @@ class TelemetryStore {
     const finished = completedRuns + failedRuns;
     const successRate = finished > 0 ? Math.round((completedRuns / finished) * 100) : (totalRuns > 0 ? 0 : 100);
     const avgDurationSec = totalRuns > 0 ? Math.round((totalDurationMs / totalRuns / 1000) * 10) / 10 : 0;
+    const cacheHitRate =
+      totalInputTokens > 0 ? Math.round((totalCachedTokens / totalInputTokens) * 100) : 0;
+    const estimatedTokensSaved =
+      totalCachedTokens + Math.round(totalSavedChars / 4);
 
     const byProject = Array.from(projectMap.values())
       .sort((a, b) => b.runs - a.runs || b.lastAt.localeCompare(a.lastAt))
@@ -230,6 +241,9 @@ class TelemetryStore {
       totalCachedTokens,
       totalOutputTokens,
       avgDurationSec,
+      cacheHitRate,
+      reusedSessionRuns,
+      estimatedTokensSaved,
       dailyTrend: Array.from(dayMap.values()),
       byRole,
       byProject,

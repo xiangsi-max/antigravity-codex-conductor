@@ -20,26 +20,38 @@ function resolveStatePath(opts = {}) {
 }
 
 /**
- * Read `{ collaborationEnabled, preferredProvider }` safely (defaulting OFF).
+ * Read persisted Conductor settings safely (defaulting collaboration OFF, share/quota-saver ON).
  * @param {string} statePath
- * @returns {{ collaborationEnabled: boolean, preferredProvider: string | null }}
  */
 function readConductorSettings(statePath) {
+  const defaults = {
+    collaborationEnabled: false,
+    preferredProvider: null,
+    preferredModel: null,
+    fastModel: null,
+    preferredReasoningEffort: null,
+    autoShareSession: true,
+    quotaSaverMode: true,
+  };
   try {
     if (!statePath || !fs.existsSync(statePath)) {
-      return { collaborationEnabled: false, preferredProvider: null };
+      return defaults;
     }
     const parsed = JSON.parse(fs.readFileSync(statePath, "utf8"));
     const s = parsed && typeof parsed === "object" ? parsed.settings : null;
+    if (!s || typeof s !== "object") return defaults;
+    const cleanStr = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
     return {
-      collaborationEnabled: Boolean(s && s.collaborationEnabled),
-      preferredProvider:
-        s && typeof s.preferredProvider === "string" && s.preferredProvider.trim()
-          ? s.preferredProvider.trim()
-          : null,
+      collaborationEnabled: Boolean(s.collaborationEnabled),
+      preferredProvider: cleanStr(s.preferredProvider),
+      preferredModel: cleanStr(s.preferredModel),
+      fastModel: cleanStr(s.fastModel),
+      preferredReasoningEffort: cleanStr(s.preferredReasoningEffort),
+      autoShareSession: typeof s.autoShareSession === "boolean" ? s.autoShareSession : true,
+      quotaSaverMode: typeof s.quotaSaverMode === "boolean" ? s.quotaSaverMode : true,
     };
   } catch {
-    return { collaborationEnabled: false, preferredProvider: null };
+    return defaults;
   }
 }
 
@@ -60,7 +72,7 @@ function evaluatePreInvocationHook(input, opts = {}) {
     const statePath = resolveStatePath(opts);
     const settings = readConductorSettings(statePath);
     const signature = settings.collaborationEnabled
-      ? `on:${settings.preferredProvider || "auto"}`
+      ? `on:${settings.preferredProvider || "auto"}:${settings.preferredModel || "auto"}:${settings.quotaSaverMode ? 1 : 0}:${settings.autoShareSession ? 1 : 0}`
       : "off";
 
     const artifactDir =
@@ -103,8 +115,11 @@ function evaluatePreInvocationHook(input, opts = {}) {
       }
     }
 
+    const modelHint = settings.preferredModel
+      ? `model: ${settings.preferredModel}${settings.fastModel ? `, fastAsk: ${settings.fastModel}` : ""}`
+      : "model: auto";
     const message = settings.collaborationEnabled
-      ? `[Codex Conductor] Collaboration Mode is ON (provider: ${settings.preferredProvider || "auto"}). Default to Antigravity × OpenAI Codex collaboration for non-trivial coding, refactoring, debugging, and code review: Antigravity leads planning/verification while delegating scoped coding or cross-model review to Codex.`
+      ? `[Codex Conductor] Collaboration Mode is ON (provider: ${settings.preferredProvider || "auto"}, ${modelHint}, sharedSession: ${settings.autoShareSession ? "ON" : "OFF"}, quotaSaver: ${settings.quotaSaverMode ? "ON" : "OFF"}). Keep requirements aligned via sessionContext / codex_sync_context so Codex shares context across turns without duplicating full-repo scans.`
       : "[Codex Conductor] Collaboration Mode is OFF (Antigravity Solo Mode). Work solo as Antigravity only; do NOT call Codex dispatch/review tools unless the user turns Collaboration Mode ON.";
 
     return {

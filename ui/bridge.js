@@ -152,13 +152,14 @@
       if (preview.quota) emit({ type: "quota", data: preview.quota });
       if (preview.models) emit({ type: "models", data: preview.models });
       if (preview.threads) emit({ type: "threads", data: preview.threads });
+      if (preview.sessions) emit({ type: "sessions", data: preview.sessions });
       return;
     }
 
     try {
       const init = await rpcRequest("ui/initialize", {
         protocolVersion: PROTOCOL_VERSION,
-        appInfo: { name: "codex-conductor", version: "0.6.0" },
+        appInfo: { name: "codex-conductor", version: "0.7.0" },
         appCapabilities: {},
       });
       if (init && typeof init === "object") {
@@ -226,6 +227,16 @@
     async updateSettings(patch) {
       const sc = await callServerTool("codex_ui_update_settings", patch || {});
       if (sc) emit({ type: "snapshot", data: sc });
+    },
+    async setModel(patch) {
+      const sc = await callServerTool("codex_ui_set_model", patch || {});
+      if (sc) emit({ type: "snapshot", data: sc });
+      return sc;
+    },
+    async manageSession(args) {
+      const sc = await callServerTool("codex_ui_session", args || { action: "list" });
+      if (sc) emit({ type: "snapshot", data: sc });
+      return sc;
     },
     async clearTelemetry() {
       const sc = await callServerTool("codex_ui_clear_telemetry", {});

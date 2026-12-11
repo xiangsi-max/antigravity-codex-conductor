@@ -6,10 +6,11 @@
 [![Node.js >= 18](https://img.shields.io/badge/Node-%3E%3D%2018-339933.svg?logo=node.js&logoColor=white)](./package.json)
 [![MCP](https://img.shields.io/badge/Protocol-MCP%20%2B%20MCP%20App-6366f1.svg)](./mcp_config.json)
 [![Dual Engine](https://img.shields.io/badge/Engine-app--server%20%2B%20exec-0ea5e9.svg)](#dual-engine-architecture)
+[![Official CLI Safe](https://img.shields.io/badge/Safety-Official%20CLI%20Only-10b981.svg)](#official-protocol--account-safety-guarantee)
 [![GitHub Stars](https://img.shields.io/github/stars/xiangsi-max/antigravity-codex-conductor?style=flat&color=38bdf8)](https://github.com/xiangsi-max/antigravity-codex-conductor/stargazers)
 [![CI](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml/badge.svg)](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml)
 
-**Antigravity conducts, Codex works.** Zero-dependency native Antigravity plugin, dual-engine MCP orchestrator (`codex app-server --stdio` + `codex exec`), multi-provider router (Magpie / CC Switch / DeepSeek / OpenRouter / Ollama), official quota monitor, and 5-tab Frosted Graphite console + 7-state particle orb sidebar.  
+**Antigravity conducts, Codex works — with shared session memory, 1-click model switching, and Quota-Saver prompt caching.** Zero-dependency native Antigravity plugin, dual-engine MCP orchestrator (`codex app-server --stdio` + `codex exec`), multi-provider router (Magpie / CC Switch / DeepSeek / OpenRouter / Ollama), official quota monitor, and comfortable `v0.7.0` 5-tab console + 7-state particle orb sidebar.  
 **Install in 1 command**: `git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git ~/.gemini/config/plugins/codex-conductor`  
 **See it in action**: [Live Animated Walkthrough & Interface Preview →](#demo)
 
@@ -23,34 +24,56 @@
 
 ## Interface Preview
 
-| Codex Status Sidebar (`codex_open_status` · 7-State Orb) | Global Console (`Overview` · 5h/7d Official Quota Gauges) |
+| Codex Status Sidebar (`codex_open_status` · 7-State Orb & Model Quick-Bar) | Global Console (`Overview` · Quota Efficiency & Shared Session Brief) |
 | :---: | :---: |
 | ![Codex Status Sidebar](./docs/images/sidebar-dark.png) | ![Dashboard Overview Dark](./docs/images/dashboard-dark.png) |
 
-| Crisp Light Theme (`Overview` · Relay Latency & Tokens) | Workers, Git Delta & Cross-Model Review (`Workers & History`) |
+| Crisp Light Theme (`Overview` · Relay Latency, Model & Shared Context) | Workers, Reused Sessions & Review (`Workers & History`) |
 | :---: | :---: |
 | ![Dashboard Overview Light](./docs/images/dashboard-light.png) | ![Workers and Review Findings](./docs/images/dashboard-review.png) |
 
-| Providers, Live Ping & Model Matrix (`Providers & Models`) | Persistent Threads & Lifecycle Control (`Threads`) |
+| Interactive Model Switcher & Channel Ping (`Providers & Models`) | Shared Workspace Briefs & Persistent Threads (`Threads`) |
 | :---: | :---: |
 | ![Providers and Models Tab](./docs/images/dashboard-providers.png) | ![Threads Manager Tab](./docs/images/dashboard-threads.png) |
 
 ---
 
-## Comparison: Why Codex Conductor `v0.6.0`?
+## What's New in `v0.7.0`
 
-| Capability | **Codex Conductor `v0.6.0`** | Direct Codex CLI | Single-Worker MCP Wrappers |
+### Shared Session Continuity & 1-Click Model Switching
+- **Automatic Requirements Sync (`SharedSessionStore` + `codex_sync_context`)**: Antigravity records workspace goals, shared architectural decisions, constraints, and compact handoffs, automatically injecting `[Shared Antigravity × Codex Session Context]` into fresh Codex runs and editing live via the Overview **Shared Session Brief** card.
+- **Warm Thread Auto-Resume**: Compatible turns automatically resume the workspace's active Codex thread (`reusedSession: true`), preserving conversational memory without re-reading files from scratch.
+- **In-Plugin Model & Reasoning Switcher (`codex_set_model`)**: Switch default model (`gpt-5.3-codex`, `o3`, `deepseek/deepseek-reasoner`, etc.), Fast Ask model, and reasoning effort directly inside the Sidebar dropdown, Console 2-row Control Deck, or `Providers & Models` (`✓ Default` / `⚡ Fast Ask` buttons).
+
+### How Dual-Agent Collaboration Saves Quota (Quota-Saver Mode)
+Running two agents should **reduce**, not double, combined token/credit usage. Enabled by default (`quotaSaverMode: true`):
+1. **Prompt-Cache Reuse (`reusedSession`)**: Warm workspace threads keep system + repo context cached on Codex side (`cacheHitRate%` and `estimatedTokensSaved` shown live in the `Quota Efficiency` KPI card).
+2. **Tiered Fast-Ask Routing (`fastModel`)**: Lightweight `codex_ask` checks route automatically to your cheaper `fastModel` when set, saving flagship quota for coding and deep reviews.
+3. **4 KB Compact Handoffs (`COMPACT_HANDOFF_CHARS = 4000`)**: Caps verbose intermediate logs returned into Antigravity's context window.
+4. **Zero-Token App-Only Polling**: UI refreshes and quota gauges use `visibility: ["app"]` tools (`codex_ui_*`), consuming **0 LLM context tokens**.
+
+### Official Protocol & Account Safety Guarantee
+- **Official CLI Only**: Executes exclusively official `codex` CLI subcommands (`codex exec`, `codex app-server --stdio`) and user-configured OpenAI-compatible API endpoints.
+- **Zero Ban Risk / Zero Scraping**: Never touches browser cookies, unofficial web endpoints, private tokens, or session hijacking.
+- **Zero Credential Exfiltration**: API keys (`sk-***xxxx`) stay masked in local `<dataDir>/providers.json` (`0o600`), never leaked to LLM prompts, audited in `Settings & Health` and `npm run doctor`.
+
+---
+
+## Comparison: Why Codex Conductor `v0.7.0`?
+
+| Capability | **Codex Conductor `v0.7.0`** | Direct Codex CLI | Single-Worker MCP Wrappers |
 | :--- | :--- | :--- | :--- |
 | **Native Antigravity Plugin** | Built-in `plugin.json`, `hooks.json` & skills — auto-discovered, zero manual `mcp_config.json` | N/A | Manual `mcp_config.json` & rule copy |
+| **Shared Antigravity × Codex Session** | Persistent per-workspace goal/decisions/constraints brief + warm thread auto-resume | Separate history | Stateless single prompt per call |
+| **In-Plugin Model Switcher** | 1-click UI dropdown + `✓ Default` / `⚡ Fast Ask` matrix + `codex_set_model` | Config edit / flags | Usually requires editing config files |
+| **Quota-Saver Architecture** | Warm cache reuse + tiered `fastModel` + 4 KB compact handoff + live `Quota Efficiency` KPI | Manual flags | Full context re-sent every turn |
+| **Official Safety Audit** | Strictly official `codex` CLI + explicit `safetyAudit` verification card in UI & `--doctor` | Official CLI | Varies |
 | **Dual Execution Engine** | Persistent `codex app-server --stdio` (quota, models, threads) **+** isolated `codex exec` workers | Manual CLI calls | `app-server` only or `exec` only |
 | **Parallel `--worktree` Workers** | True parallel `--worktree` fan-out (`codex_wait` `all`/`any`) **+** per-repo write locks when in-place | Manual terminals | Single-repo serialized only |
 | **Thread `resume` & `fork`** | Warm `resume` **+** explicit A/B `fork` + archive/reset controls | CLI subcommands | Often missing `fork` |
 | **Structured Cross-Model Review** | Built-in `codex_review` (`--output-schema`) + severity/line findings table | Manual prompt | Free-text ask only |
-| **Pre/Post Git Delta Audit** | Fingerprints repo before/after tasks — excludes pre-existing dirty files from diffs | Full repo `git diff` | Diff stat / audit varies |
+| **Pre/Post Git Delta Audit** | Fingerprints repo before/after tasks (`-z --no-renames`, unborn HEAD & UTF-8 safe) | Full repo `git diff` | Diff stat / audit varies |
 | **Magpie / CC Switch / Custom Relays** | Native `~/.codex/config.toml` channel switcher + TCP `ms` ping + loopback `NO_PROXY` | Manual flags | Primarily official login |
-| **External Multi-Provider Router** | In-UI DeepSeek / OpenRouter / Ollama / OpenAI-compat CRUD, latency test, & `<provider>/<model>` `codex_ask` routing | Unsupported | Some DeepSeek routing |
-| **Official 5h & Weekly Quota UI** | 28px SVG Ring Micro-Gauges via `account/rateLimits/read` + relay latency fallback | CLI only | Ring gauges on official auth |
-| **Solo vs Dual-Agent Toggle** | 1-click UI/tool toggle backed by `PreInvocation` Hook & hard server guard | N/A | Always on |
 | **Runtime Dependencies** | **0 npm dependencies**, zero frontend build step (`Node >= 18`) | N/A | Often requires Node UI build |
 
 ---
@@ -60,26 +83,14 @@
 ```mermaid
 flowchart LR
   U[User] --> AGY[Antigravity Conductor]
-  AGY -->|MCP stdio · 27 Tools| MCP[Codex Conductor MCP Server]
+  AGY -->|MCP stdio · 31 Tools| MCP[Codex Conductor MCP Server]
+  MCP <-->|Shared Goal + Warm Threads| SESS[SharedSessionStore]
   MCP <-->|Persistent JSON-RPC| APP[codex app-server --stdio]
   APP -->|5h/7d Quota · Models · Threads| UI[Sidebar + 5-Tab Console]
   MCP -->|Write Lock or --worktree| EXEC[codex exec --json Workers]
-  MCP -->|provider/model Route| EXT[DeepSeek / OpenRouter / Ollama]
-  EXEC -->|Git Delta + Schema Review| AUD[Scoped Diff + 7d Telemetry]
+  MCP -->|Fast Ask / provider/model| EXT[DeepSeek / OpenRouter / Ollama]
+  EXEC -->|Git Delta + Schema Review| AUD[Scoped Diff + Quota Efficiency]
 ```
-
----
-
-## Key Features (`v0.6.0`)
-
-- **Zero Runtime Dependencies**: Pure Node.js (`>= 18`) CommonJS backend & vanilla HTML/CSS/JS frontend — clone straight into `~/.gemini/config/plugins/codex-conductor` with **no `npm install` or build step**.
-- **Dual-Engine (`codex app-server --stdio` + `codex exec`)**: Reuses a persistent lazy `app-server` process for instant `model/list`, official `account/rateLimits/read` 5h/7d quotas, and `thread/list` + `thread/archive`, while running code edits & structured reviews inside clean, `--worktree`-capable `exec` workers.
-- **External OpenAI-Compatible Multi-Provider Router**: Add, edit, enable/disable, benchmark (`GET /models` latency in `ms`), and route `codex_ask(model="deepseek/deepseek-reasoner")` to **DeepSeek**, **OpenRouter**, **Ollama**, or any OpenAI-compatible relay right from `Providers & Models` (keys stay masked in `<dataDir>/providers.json` and are never exposed to the LLM).
-- **7-State Physics Particle Orb & Dual-View UI**:
-  - **Sidebar (`codex_open_status`)**: Right-pane status card with 7 distinct canvas orb animations (`idle`, `connecting`/`queued` sonar ripples, `thinking` 3D constellation, `coding` dual-helix stream, `executing` kinetic turbine, `completed` `✓`, `failed` `×`), clickable Git Delta files, syntax-colored diff snippet, and live SVG steps.
-  - **5-Tab Dashboard (`codex_open_console`)**: `Overview` (Official 5h/7d Quota Ring Gauges or Relay Latency Strip + KPI cards + 7-day interactive chart), `Workers & History` (search/status filters + colored scoped diff + structured review table), `Providers & Models` (Codex channels + External CRUD + Model Matrix), `Threads` (app-server threads + Archive/Reset/Clear Project), and `Settings & Health`.
-- **Pre/Post Git Delta Audit & Per-Git-Root Write Locks**: Snapshots workspace file fingerprints before launch and diffs against completion so diffs strictly reflect what that worker touched — excluding pre-existing dirty files. Unisolated `workspace-write` tasks serialize automatically; `--worktree` workers execute concurrently.
-- **Hybrid `codex_ask`, Activity `idleTimeoutMs`, `--ephemeral` & `openWorldHint: false`**: Quick inline waits (`syncWaitMs` default `45000ms`), non-disruptive idle timeout resetting on every output chunk, ephemeral mode, explicit `annotations` across all **27 tools**, local JSONL telemetry with privacy switches, and terminal diagnostics (`npm run doctor`).
 
 ---
 
@@ -113,17 +124,19 @@ node src/server.js --doctor
 
 ---
 
-## MCP Tools & UI Reference (27 Tools)
+## MCP Tools & UI Reference (31 Tools)
 
-### Model-Visible Tools (16)
+### Model-Visible Tools (18)
 | Tool | Purpose |
 | :--- | :--- |
-| `codex_doctor` | Inspect Codex binary resolution, dual-engine capabilities, Git, auth, relay latency, collaboration mode, and settings |
+| `codex_doctor` | Inspect Codex binary resolution, dual-engine capabilities, `safetyAudit`, Git, auth, relay latency, collaboration mode & settings |
 | `codex_set_collab_mode` | Turn Antigravity × Codex Collaboration Mode `ON` or `OFF` (`OFF` = Antigravity Solo Mode) |
 | `codex_set_provider` | Switch persistent default Codex `model_provider` (`magpie`, `custom`, or `auto` for CC Switch / `config.toml`) |
+| `codex_set_model` | Set and persist default Codex `model`, `fastModel` (used by Quota-Saver `codex_ask`), and `reasoningEffort` |
+| `codex_sync_context` | Sync shared workspace `goal`, architectural `decisions`, and `constraints` between Antigravity and Codex |
 | `codex_list_models` | Discover merged Codex `app-server` models + enabled external models (`deepseek/deepseek-reasoner`, etc.) |
-| `codex_ask` | Fast read-only consultation / second opinion (`syncWaitMs` default `45s`, auto-routes `<provider>/<model>` to external APIs or runs Codex read-only) |
-| `codex_dispatch` | Launch an async `codex exec` worker with role preset, `--worktree` isolation, `idleTimeoutMs`, and `ephemeral` |
+| `codex_ask` | Fast read-only consultation / second opinion (`syncWaitMs` default `45s`, supports Quota-Saver `fastModel` + warm session) |
+| `codex_dispatch` | Launch an async `codex exec` worker with role preset, `--worktree` isolation, `idleTimeoutMs`, `ephemeral`, and session sync |
 | `codex_wait` | Event-driven wait on `taskIds` (`mode: "all" \| "any"`) |
 | `codex_resume` | Continue a warm Codex thread (`codex exec resume`) with new feedback/logs |
 | `codex_fork` | Branch an existing Codex thread (`codex exec fork`) for A/B exploration |
@@ -135,8 +148,8 @@ node src/server.js --doctor
 | `codex_open_status` | Open minimalist right-pane **Codex Status** sidebar (`ui://codex-conductor/sidebar.html`) |
 | `codex_open_console` | Open full 5-tab **Codex Conductor** Dashboard (`ui://codex-conductor/console.html`) |
 
-### App-Only UI Tools (11, `visibility: ["app"]`)
-- `codex_ui_snapshot`, `codex_ui_cancel_task`, `codex_ui_clear_finished`, `codex_ui_set_provider`, `codex_ui_set_collab_mode`, `codex_ui_update_settings`, `codex_ui_clear_telemetry`, `codex_ui_quota`, `codex_ui_models`, `codex_ui_providers`, `codex_ui_threads`
+### App-Only UI Tools (13, `visibility: ["app"]`, 0 LLM Tokens)
+- `codex_ui_snapshot`, `codex_ui_cancel_task`, `codex_ui_clear_finished`, `codex_ui_set_provider`, `codex_ui_set_collab_mode`, `codex_ui_set_model`, `codex_ui_session`, `codex_ui_update_settings`, `codex_ui_clear_telemetry`, `codex_ui_quota`, `codex_ui_models`, `codex_ui_providers`, `codex_ui_threads`
 
 ---
 
@@ -153,14 +166,6 @@ node src/server.js --doctor
 
 ---
 
-## Security & Local Data Hygiene
-
-- **Least Privilege & Write Locks**: `reviewer`, `debugger`, and `second_opinion` run `sandbox: "read-only"`; concurrent non-worktree edits serialize per Git root automatically.
-- **Zero Credential Exposure**: `codex_doctor`, `telemetry.jsonl`, and `ExternalProviderStore.listSanitized()` never return raw API keys (`sk-***xxxx` masked preview only, saved with `0o600` permissions in `<dataDir>/providers.json`).
-- **100% Local Server**: Zero external telemetry servers. Your code only reaches the model provider/relay you explicitly configure.
-
----
-
 ## Verification & Project Docs
 
 ```bash
@@ -169,4 +174,4 @@ npm run smoke
 npm run doctor
 ```
 
-- [Contributing Guide](./CONTRIBUTING.md) · [Changelog](./CHANGELOG.md) · [v0.6.0 Release Draft](./docs/release-v0.6.0.md) · [60s Demo Script](./docs/demo-script.md) · [MIT License](./LICENSE)
+- [Contributing Guide](./CONTRIBUTING.md) · [Changelog](./CHANGELOG.md) · [v0.7.0 Release Draft](./docs/release-v0.7.0.md) · [60s Demo Script](./docs/demo-script.md) · [MIT License](./LICENSE)

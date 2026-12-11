@@ -42,8 +42,9 @@ test("PreInvocation hook injects Solo/Collab state on invocationNum=0, debounces
     );
     assert.deepEqual(debounced, {});
 
-    // 3. Flip toggle ON -> next turn immediately injects ON message with provider
+    // 3. Flip toggle ON -> next turn immediately injects ON message with provider & v0.7 hints
     store.setPreferredProvider("magpie");
+    store.setModelSettings({ model: "gpt-5.3-codex", fastModel: "deepseek/deepseek-reasoner" });
     store.setCollaborationEnabled(true);
     const onRes = evaluatePreInvocationHook(
       {
@@ -54,8 +55,25 @@ test("PreInvocation hook injects Solo/Collab state on invocationNum=0, debounces
       { pluginDataDir: dataDir }
     );
     assert.equal(onRes.injectSteps.length, 1);
-    assert.match(onRes.injectSteps[0].systemMessage.systemMessage, /Collaboration Mode is ON/);
-    assert.match(onRes.injectSteps[0].systemMessage.systemMessage, /magpie/);
+    const onMsg = onRes.injectSteps[0].systemMessage.systemMessage;
+    assert.match(onMsg, /Collaboration Mode is ON/);
+    assert.match(onMsg, /magpie/);
+    assert.match(onMsg, /gpt-5\.3-codex/);
+    assert.match(onMsg, /sharedSession: ON/);
+    assert.match(onMsg, /quotaSaver: ON/);
+
+    // 3b. Changing default model invalidates debounce and immediately re-injects
+    store.setModelSettings({ model: "o3" });
+    const modelChanged = evaluatePreInvocationHook(
+      {
+        conversationId: "conv-1",
+        invocationNum: 0,
+        artifactDirectoryPath: artifactDir,
+      },
+      { pluginDataDir: dataDir }
+    );
+    assert.equal(modelChanged.injectSteps.length, 1);
+    assert.match(modelChanged.injectSteps[0].systemMessage.systemMessage, /model: o3/);
 
     // 4. Intermediate invocationNum > 0 -> always {}
     const midTurn = evaluatePreInvocationHook(

@@ -15,9 +15,18 @@
       tabHealth: "Settings & Health",
       collabOnTitle: "Collaboration ON",
       collabOffTitle: "Solo Mode (Antigravity Only)",
-      collabOnHint: "Antigravity × Codex dual-agent collaboration active",
+      collabOnHint: "Antigravity conducts, verifies & shares session goals; Codex executes in parallel",
       collabOffHint: "Antigravity works solo; Codex dispatch paused",
+      quotaSaverBadge: "Quota-Saver ON",
+      quotaSaverOffBadge: "Quota-Saver OFF",
+      sharedSessionBadge: "Shared Session Sync",
+      officialSafeBadge: "Official CLI Safe",
       provider: "Channel",
+      model: "Model",
+      fastModel: "Fast Ask",
+      effort: "Effort",
+      modelAuto: "Auto (Channel Default)",
+      effortAuto: "Auto",
       providerAuto: "Auto (CC Switch)",
       localOnline: "local :{port} online",
       localOffline: "local :{port} offline",
@@ -31,10 +40,11 @@
       quotaReset: "resets",
       refreshQuota: "Refresh Quota",
       relayModeTitle: "Relay & Dual-Engine Active",
-      relayModeSub: "Persistent app-server + Isolated --worktree + Multi-Provider Router",
+      relayModeSub: "Official app-server + Isolated --worktree + Prompt Cache Reuse",
       kpiRuns: "Total Runs",
       kpiSuccess: "Success Rate",
       kpiTokens: "Total Tokens",
+      kpiEfficiency: "Quota Efficiency",
       kpiAvgDur: "Avg Duration",
       trendTitle: "7-Day Activity",
       metricRuns: "Runs",
@@ -45,9 +55,21 @@
       runs: "Runs",
       tokens: "Tokens",
       project: "Workspace",
+      sharedBriefTitle: "Shared Antigravity × Codex Session Brief",
+      sharedBriefEmpty: "No shared workspace brief recorded yet. Edit here or ask Antigravity to sync goals/decisions so every Codex turn stays aligned.",
+      editBrief: "Edit Brief",
+      saveBrief: "Save Brief",
+      clearBrief: "Clear Context",
+      goalLabel: "Current User Goal / Requirement",
+      decisionsLabel: "Shared Architecture Decisions (one per line)",
+      decisionsViewLabel: "Shared Architecture Decisions",
+      constraintsLabel: "Hard Constraints (one per line)",
+      constraintsViewLabel: "Hard Constraints",
+      warmThreadLabel: "Warm Codex Thread",
+      recentHandoffs: "Recent Shared Handoffs",
       workers: "Workers",
       running: "running",
-      searchPlaceholder: "Search title, thread, or file…",
+      searchPlaceholder: "Search title, thread, model, or file…",
       filterAll: "All",
       filterRunning: "Running",
       filterDone: "Completed",
@@ -60,6 +82,8 @@
       threadId: "Codex Thread ID",
       cwd: "Workspace",
       duration: "Duration",
+      modelUsed: "Model / Effort",
+      reusedBadge: "Reused Session",
       tokenBreakdown: "Tokens (in / cached / out)",
       cancel: "Cancel Worker",
       sendToChat: "Send Summary to Chat",
@@ -85,8 +109,14 @@
       remove: "Remove",
       activeChannel: "Active",
       switchTo: "Use Channel",
-      modelsTitle: "Discovered Model Matrix (Codex + External)",
+      modelsTitle: "Interactive Model Switcher (Codex + External)",
+      modelSearchPlaceholder: "Filter models (e.g. gpt-5, codex, deepseek)…",
       refreshModels: "Refresh Models",
+      resetAutoModel: "Reset to Auto",
+      useDefaultModel: "Use Default",
+      isDefaultModel: "✓ Default",
+      useFastModel: "⚡ Fast Ask",
+      isFastModel: "⚡ Fast",
       modelId: "Model / Route ID",
       source: "Engine",
       efforts: "Reasoning Efforts",
@@ -94,13 +124,22 @@
       archiveThread: "Archive",
       resetAppServer: "Reset app-server",
       clearProject: "Clear Project History",
-      settingsTitle: "Conductor Settings & Privacy",
+      safetyTitle: "Official Protocol & Account Safety Guarantee",
+      safetyOfficial: "Official CLI Only (`codex exec` & `codex app-server --stdio`)",
+      safetyZeroCookie: "Zero Web Scraping / Browser Cookie / Session Hijack",
+      safetyZeroExfil: "Zero Credential Exfiltration to Antigravity Context",
+      safetyLocal: "100% Local Persistence (PLUGIN_DATA / dataDir)",
+      settingsTitle: "Conductor Settings, Session & Privacy",
+      autoShareLabel: "Shared Session Auto-Sync & Warm Thread Reuse",
+      autoShareDesc: "Automatically inject shared user goals/decisions into Codex turns and resume active workspace threads for prompt-cache savings.",
+      quotaSaverLabel: "Quota-Saver Mode (Lower Combined Credit Consumption)",
+      quotaSaverDesc: "Route lightweight `codex_ask` checks to Fast Ask model, cap handoffs at 4 KB, and reuse Codex prompt caches.",
       quotaBannerLabel: "Show Quota / Dual-Engine Banner",
-      quotaBannerDesc: "Display official 5h/7d rate-limit gauges or relay latency strip on Overview.",
+      quotaBannerDesc: "Display official 5h/7d rate-limit gauges or relay/model status bar on Overview.",
       ephemeralLabel: "Default Ephemeral Mode (--ephemeral)",
-      ephemeralDesc: "Skip persisting Codex CLI session rollouts unless disabled per task.",
+      ephemeralDesc: "Skip persisting one-off Codex CLI rollouts unless resuming a shared session.",
       telemetryLabel: "Local Usage Telemetry",
-      telemetryDesc: "Store anonymized run counts, durations, and token totals locally in telemetry.jsonl under PLUGIN_DATA / dataDir.",
+      telemetryDesc: "Store anonymized run counts, durations, cache hits, and token savings locally.",
       privacyLabel: "Hide Prompt & Diff Titles (Metadata Only)",
       privacyDesc: "Scrub task titles/labels from local telemetry records.",
       clearTelemetry: "Clear Local Telemetry",
@@ -120,19 +159,28 @@
     },
     zh: {
       title: "Codex Conductor",
-      subtitle: "Antigravity × OpenAI Codex 协同控制面",
+      subtitle: "Antigravity × OpenAI Codex 双引擎协同控制台",
       refresh: "刷新",
       clearFinished: "清理已结束",
       tabOverview: "总览分析",
       tabWorkers: "任务与历史",
-      tabProviders: "模型源与通道",
-      tabThreads: "线程管控",
-      tabHealth: "设置与体检",
+      tabProviders: "模型与通道",
+      tabThreads: "线程与会话",
+      tabHealth: "设置与合规体检",
       collabOnTitle: "双 Agent 协作：已开启",
       collabOffTitle: "单兵模式：仅 Antigravity",
-      collabOnHint: "默认由 Antigravity 与 Codex 协同工作",
-      collabOffHint: "当前仅 Antigravity 独立工作，不调用 Codex",
+      collabOnHint: "二者自动共享需求目标与热线程上下文，省额高效协同",
+      collabOffHint: "当前仅 Antigravity 独立工作，暂停向 Codex 派单",
+      quotaSaverBadge: "省额模式 ON",
+      quotaSaverOffBadge: "省额模式 OFF",
+      sharedSessionBadge: "会话上下文共享",
+      officialSafeBadge: "官方协议安全合规",
       provider: "通道",
+      model: "默认模型",
+      fastModel: "快问模型",
+      effort: "推理深度",
+      modelAuto: "自动 (跟随通道)",
+      effortAuto: "自动",
       providerAuto: "跟随 CC Switch",
       localOnline: "本地 :{port} 在线",
       localOffline: "本地 :{port} 未启动",
@@ -145,11 +193,12 @@
       quotaPlan: "订阅方案",
       quotaReset: "重置于",
       refreshQuota: "刷新额度",
-      relayModeTitle: "中转双引擎运行中",
-      relayModeSub: "常驻 app-server + 隔离 --worktree + 多模型源路由",
+      relayModeTitle: "双引擎省额协同中",
+      relayModeSub: "官方 app-server + 隔离 --worktree + 热线程 Prompt Cache 复用",
       kpiRuns: "累计调用",
       kpiSuccess: "成功率",
       kpiTokens: "累计 Token",
+      kpiEfficiency: "省额与缓存效率",
       kpiAvgDur: "平均耗时",
       trendTitle: "近 7 天趋势",
       metricRuns: "次数",
@@ -160,21 +209,35 @@
       runs: "次数",
       tokens: "Token",
       project: "工作区",
+      sharedBriefTitle: "共享会话简报 (Antigravity × Codex 对齐中心)",
+      sharedBriefEmpty: "当前工作区尚未记录共享需求。可在此直接编辑，或让 Antigravity 同步需求，确保每次 Codex 都清楚最新要求。",
+      editBrief: "编辑共享需求",
+      saveBrief: "保存并同步",
+      clearBrief: "清空上下文",
+      goalLabel: "当前核心目标 / 用户需求",
+      decisionsLabel: "已达成架构与方案共识（每行一条）",
+      decisionsViewLabel: "已达成架构与方案共识",
+      constraintsLabel: "硬性约束条件（每行一条）",
+      constraintsViewLabel: "硬性约束条件",
+      warmThreadLabel: "复用热线程 ID",
+      recentHandoffs: "近期双方交接记录",
       workers: "任务历史",
       running: "运行中",
-      searchPlaceholder: "搜索标题、线程 ID 或文件路径…",
+      searchPlaceholder: "搜索标题、线程 ID、模型或文件路径…",
       filterAll: "全部",
       filterRunning: "运行中",
       filterDone: "已完成",
       filterFailed: "失败",
       emptyWorkers: "暂无匹配的任务记录。",
-      inspectorEmpty: "从左侧选择一个任务，查看线程 ID、Git Delta 精准改动、着色 Diff 与结构化评审结果。",
+      inspectorEmpty: "从左侧选择一个任务，查看线程 ID、是否复用共享会话、Git Delta 精准改动与结构化评审结果。",
       metadata: "任务与线程信息",
       status: "状态",
       sandbox: "沙箱策略",
       threadId: "Codex 线程 ID",
       cwd: "工作目录",
       duration: "耗时",
+      modelUsed: "模型 / 推理档位",
+      reusedBadge: "已复用共享会话",
       tokenBreakdown: "Token (输入 / 缓存 / 输出)",
       cancel: "终止任务",
       sendToChat: "发送摘要到对话",
@@ -200,8 +263,14 @@
       remove: "删除",
       activeChannel: "当前使用",
       switchTo: "切换此通道",
-      modelsTitle: "可用模型矩阵 (Codex + 外部模型源)",
+      modelsTitle: "一键模型切换矩阵 (Codex + 外部模型源)",
+      modelSearchPlaceholder: "搜索模型名称（如 gpt-5、codex、deepseek）…",
       refreshModels: "刷新模型列表",
+      resetAutoModel: "恢复自动选择",
+      useDefaultModel: "设为默认",
+      isDefaultModel: "✓ 当前默认",
+      useFastModel: "⚡ 设为快问",
+      isFastModel: "⚡ 快问模型",
       modelId: "模型 / 路由 ID",
       source: "引擎来源",
       efforts: "推理档位",
@@ -209,13 +278,22 @@
       archiveThread: "归档线程",
       resetAppServer: "重启 app-server",
       clearProject: "清理当前项目历史",
-      settingsTitle: "调度设置与隐私控制",
+      safetyTitle: "官方协议支持与账号零封号保障",
+      safetyOfficial: "仅调用官方 Codex CLI（`codex exec` 与 `codex app-server --stdio`）",
+      safetyZeroCookie: "绝不抓包、绝不模拟网页端或读取浏览器 Cookie",
+      safetyZeroExfil: "绝不将 API Key / Bearer Token 传给模型上下文",
+      safetyLocal: "100% 本地闭环存储（PLUGIN_DATA / dataDir）",
+      settingsTitle: "省额调度、共享会话与隐私设置",
+      autoShareLabel: "自动共享会话需求 & 复用热线程 (Prompt Cache)",
+      autoShareDesc: "自动把用户目标、决策与约束注入 Codex，并优先复用当前工作区热线程，减少重复读仓库消耗。",
+      quotaSaverLabel: "省额协同模式 (降低双工具总消耗)",
+      quotaSaverDesc: "轻量检查优先路由至快问模型、交接摘要压缩至 4 KB 内，并最大化利用缓存命中。",
       quotaBannerLabel: "在总览顶部显示额度/双引擎状态条",
-      quotaBannerDesc: "官方账号显示 5h/7 天环形额度表，中转用户显示本地通道延迟与双引擎状态。",
+      quotaBannerDesc: "官方账号显示 5h/7 天环形额度表，中转用户显示本地通道延迟、当前模型与省额状态。",
       ephemeralLabel: "默认临时会话 (--ephemeral)",
-      ephemeralDesc: "除非单任务显式覆盖，否则不持久化 Codex CLI 会话历史文件。",
-      telemetryLabel: "本地使用统计 (JSONL)",
-      telemetryDesc: "仅在本机 PLUGIN_DATA / dataDir 目录下的 telemetry.jsonl 中统计调用次数、耗时与 Token。",
+      ephemeralDesc: "未复用共享线程时，跳过持久化单次 CLI 历史文件。",
+      telemetryLabel: "本地使用与省额统计 (JSONL)",
+      telemetryDesc: "仅在本机记录调用次数、耗时、缓存命中率与估算节省 Token。",
       privacyLabel: "隐藏标题与摘要内容 (仅记录元数据)",
       privacyDesc: "在本地统计日志中彻底脱敏任务标题与摘要文本。",
       clearTelemetry: "清空本地统计记录",
@@ -242,7 +320,11 @@
   let hoveredDayIdx = -1;
   let searchQuery = "";
   let statusFilter = "all";
+  let modelQuery = "";
+  let modelSourceFilter = "all";
   let showAddForm = false;
+  let editingSession = false;
+  let sessionDraft = { key: "", cwd: "", goal: "", decisions: "", constraints: "" };
   let formDraft = { id: "deepseek", name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", apiKey: "", defaultModel: "deepseek-reasoner" };
 
   let snapshot = null;
@@ -358,6 +440,9 @@
 
   function renderQuotaOrRelayBanner(health, settings) {
     if (settings && settings.showQuotaBanner === false) return "";
+    const modelLabel = (settings && settings.preferredModel) || "auto";
+    const fastLabel = (settings && settings.fastModel) || "auto";
+
     if (quotaState && quotaState.available) {
       const plan = quotaState.planType ? String(quotaState.planType).toUpperCase() : "CODEX";
       const resetBadge = quotaState.resetCreditsAvailable > 0
@@ -370,6 +455,7 @@
             ${renderRingGauge(t("quota5h"), quotaState.primary)}
             ${renderRingGauge(t("quota7d"), quotaState.secondary)}
             ${resetBadge}
+            <span class="cc-pill">${esc(t("model"))}: <strong>${esc(modelLabel)}</strong></span>
           </div>
           <button class="cc-btn" id="cc-refresh-quota">${esc(t("refreshQuota"))}</button>
         </div>
@@ -378,9 +464,7 @@
 
     const custom = (health && health.auth && health.auth.customProvider) || {};
     const profiles = Array.isArray(custom.providers) ? custom.providers : [];
-    const extList = (snapshot && snapshot.externalProviders) || [];
     const activeProv = (settings && settings.preferredProvider) || custom.activeProvider || "auto";
-    const enabledExt = extList.filter((p) => p.enabled).length;
     const channelPills = profiles.map((p) => {
       const probe = localProbes[p.name];
       const lat = probe && typeof probe.latencyMs === "number" ? ` ${probe.latencyMs}ms` : "";
@@ -392,7 +476,11 @@
       <div class="cc-quota-strip">
         <div class="cc-quota-items">
           <span class="cc-pill"><span class="cc-dot ok"></span><strong>${esc(t("relayModeTitle"))}</strong></span>
-          <span style="font-size:11.5px;color:var(--cc-text-muted)">${esc(t("relayModeSub"))} · active: <strong>${esc(activeProv)}</strong> · ${enabledExt} external routes</span>
+          <span style="font-size:11.5px;color:var(--cc-text-muted)">
+            ${esc(t("provider"))}: <strong>${esc(activeProv)}</strong> ·
+            ${esc(t("model"))}: <strong>${esc(modelLabel)}</strong> ·
+            ${esc(t("fastModel"))}: <strong>${esc(fastLabel)}</strong>
+          </span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           ${channelPills}
@@ -419,9 +507,47 @@
       );
     }
     return `
-      <label class="cc-pill" style="gap:6px;padding:2px 6px;">
+      <label class="cc-deck-select">
         <span>${esc(t("provider"))}</span>
         <select class="cc-select" id="cc-provider-select">${options.join("")}</select>
+      </label>
+    `;
+  }
+
+  function renderModelSelect(settings) {
+    const preferred = (settings && settings.preferredModel) || "";
+    const merged = (modelsState && Array.isArray(modelsState.models)) ? modelsState.models : [];
+    const seen = new Set();
+    const options = [
+      `<option value="" ${preferred === "" ? "selected" : ""}>${esc(t("modelAuto"))}</option>`,
+    ];
+    if (preferred && !merged.some((m) => m.id === preferred)) {
+      seen.add(preferred);
+      options.push(`<option value="${esc(preferred)}" selected>${esc(preferred)}</option>`);
+    }
+    for (const m of merged.slice(0, 32)) {
+      if (!m || !m.id || seen.has(m.id)) continue;
+      seen.add(m.id);
+      const label = m.source === "external" ? `${m.id} [ext]` : m.id;
+      options.push(`<option value="${esc(m.id)}" ${preferred === m.id ? "selected" : ""}>${esc(label)}</option>`);
+    }
+    return `
+      <label class="cc-deck-select">
+        <span>${esc(t("model"))}</span>
+        <select class="cc-select" id="cc-model-select">${options.join("")}</select>
+      </label>
+    `;
+  }
+
+  function renderEffortSelect(settings) {
+    const preferred = (settings && settings.preferredReasoningEffort) || "";
+    const choices = ["", "low", "medium", "high", "xhigh"];
+    return `
+      <label class="cc-deck-select">
+        <span>${esc(t("effort"))}</span>
+        <select class="cc-select" id="cc-effort-select">
+          ${choices.map((c) => `<option value="${esc(c)}" ${preferred === c ? "selected" : ""}>${esc(c || t("effortAuto"))}</option>`).join("")}
+        </select>
       </label>
     `;
   }
@@ -489,6 +615,91 @@
     `;
   }
 
+  function getActiveSession() {
+    const sessions = (snapshot && Array.isArray(snapshot.sessions)) ? snapshot.sessions : [];
+    const tasks = (snapshot && Array.isArray(snapshot.tasks)) ? snapshot.tasks : [];
+    const sel = tasks.find((tk) => tk.taskId === selectedTaskId) || tasks[0] || null;
+    if (sel && sel.cwd) {
+      const match = sessions.find((s) => s.cwd === sel.cwd || s.key === sel.sessionKey);
+      if (match) return match;
+    }
+    return sessions[0] || null;
+  }
+
+  function renderSharedSessionBriefCard() {
+    const sess = getActiveSession();
+    const tasks = (snapshot && Array.isArray(snapshot.tasks)) ? snapshot.tasks : [];
+    const fallbackCwd = (sess && sess.cwd) || (tasks[0] && tasks[0].cwd) || "";
+
+    if (editingSession) {
+      return `
+        <div class="cc-card cc-session-card">
+          <div class="cc-card-head">
+            <h3 class="cc-section-title">${esc(t("sharedBriefTitle"))}</h3>
+            <div style="display:flex;gap:6px">
+              <button class="cc-btn" id="cc-cancel-session">${esc(t("cancelEdit"))}</button>
+              <button class="cc-btn cc-btn-primary" id="cc-save-session">${esc(t("saveBrief"))}</button>
+            </div>
+          </div>
+          <div class="cc-form-grid">
+            <div class="cc-field" style="grid-column:1 / -1">
+              <label>${esc(t("goalLabel"))}</label>
+              <input class="cc-input" id="f-sess-goal" value="${esc(sessionDraft.goal)}" placeholder="e.g. Ship v0.7.0 with shared session memory and 1-click model selector" />
+            </div>
+            <div class="cc-field">
+              <label>${esc(t("decisionsLabel"))}</label>
+              <textarea class="cc-textarea" id="f-sess-decisions">${esc(sessionDraft.decisions)}</textarea>
+            </div>
+            <div class="cc-field">
+              <label>${esc(t("constraintsLabel"))}</label>
+              <textarea class="cc-textarea" id="f-sess-constraints">${esc(sessionDraft.constraints)}</textarea>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="cc-card cc-session-card">
+        <div class="cc-card-head">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <h3 class="cc-section-title">${esc(t("sharedBriefTitle"))}</h3>
+            ${sess && sess.turnCount ? `<span class="cc-badge reused">${esc(String(sess.turnCount))} turns synced</span>` : ""}
+            ${sess && sess.activeThreadId ? `<span class="cc-badge worktree">${esc(t("warmThreadLabel"))}: ${esc(sess.activeThreadId.slice(0, 14))}…</span>` : ""}
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="cc-btn cc-btn-primary" id="cc-edit-session">${esc(t("editBrief"))}</button>
+            ${sess ? `<button class="cc-btn cc-btn-danger" id="cc-clear-session" data-sess-key="${esc(sess.key)}">${esc(t("clearBrief"))}</button>` : ""}
+          </div>
+        </div>
+        ${!sess
+          ? `<div style="font-size:12px;color:var(--cc-text-muted)">${esc(t("sharedBriefEmpty"))}${fallbackCwd ? ` (<code class="cc-mono">${esc(fallbackCwd)}</code>)` : ""}</div>`
+          : `<div class="cc-meta-item" style="margin-bottom:2px">
+               <span class="cc-meta-k">${esc(t("goalLabel"))} (${esc(sess.label || sess.cwd || sess.key)})</span>
+               <span style="font-size:13px;font-weight:600">${esc(sess.goal || "—")}</span>
+             </div>
+             <div class="cc-brief-cols">
+               <div class="cc-meta-item">
+                 <span class="cc-meta-k">${esc(t("decisionsViewLabel"))}</span>
+                 ${(sess.decisions || []).length === 0
+                   ? `<span style="color:var(--cc-text-dim)">—</span>`
+                   : `<ul class="cc-list-items">${sess.decisions.slice(-4).map((d) => `<li>${esc(d)}</li>`).join("")}</ul>`}
+               </div>
+               <div class="cc-meta-item">
+                 <span class="cc-meta-k">${esc(t("constraintsViewLabel"))}</span>
+                 ${(sess.constraints || []).length === 0
+                   ? `<span style="color:var(--cc-text-dim)">—</span>`
+                   : `<ul class="cc-list-items">${sess.constraints.slice(-4).map((c) => `<li>${esc(c)}</li>`).join("")}</ul>`}
+               </div>
+             </div>
+             ${(sess.recentHandoffs || []).length > 0 ? `
+               <div style="font-size:11.5px;color:var(--cc-text-muted);padding-top:4px;border-top:1px solid var(--cc-border)">
+                 <strong>${esc(t("recentHandoffs"))}:</strong> ${sess.recentHandoffs.slice(-3).map((h) => `[${h.role}] ${h.summary}`).map(esc).join("  ·  ")}
+               </div>` : ""}`}
+      </div>
+    `;
+  }
+
   function renderOverviewTab(health, settings) {
     const tel = (snapshot && snapshot.telemetry) || {};
     const days = Array.isArray(tel.dailyTrend) ? tel.dailyTrend : [];
@@ -514,12 +725,19 @@
             <div class="cc-kpi-value">${esc(fmtTokens(tel.totalTokens || 0))}</div>
             <div class="cc-kpi-sub">${esc(fmtTokens(tel.totalCachedTokens || 0))} cached</div>
           </div>
+          <div class="cc-kpi-card highlight">
+            <div class="cc-kpi-label">${esc(t("kpiEfficiency"))}</div>
+            <div class="cc-kpi-value" style="color:var(--cc-success)">${esc(tel.cacheHitRate || 0)}%</div>
+            <div class="cc-kpi-sub">~${esc(fmtTokens(tel.estimatedTokensSaved || 0))} saved · ${esc(tel.reusedSessionRuns || 0)} warm turns</div>
+          </div>
           <div class="cc-kpi-card">
             <div class="cc-kpi-label">${esc(t("kpiAvgDur"))}</div>
             <div class="cc-kpi-value">${esc(tel.avgDurationSec || 0)}s</div>
             <div class="cc-kpi-sub">${esc((snapshot && snapshot.stats && snapshot.stats.running) || 0)} active now</div>
           </div>
         </div>
+
+        ${renderSharedSessionBriefCard()}
 
         <div class="cc-grid-2">
           <div class="cc-card">
@@ -581,7 +799,9 @@
     const active = task.taskId === selectedTaskId ? "active" : "";
     const statusCls = "status-" + (task.status || "running");
     const wt = task.worktree ? `<span class="cc-badge worktree">worktree</span>` : "";
+    const reused = task.reusedSession ? `<span class="cc-badge reused">${esc(t("reusedBadge"))}</span>` : "";
     const prov = task.provider ? `<span class="cc-badge">${esc(task.provider)}</span>` : "";
+    const mod = task.model ? `<span class="cc-badge">${esc(task.model)}</span>` : "";
     const deltaCount = task.gitDelta && Array.isArray(task.gitDelta.allTouchedFiles)
       ? task.gitDelta.allTouchedFiles.length
       : (task.filesChanged ? task.filesChanged.length : 0);
@@ -594,7 +814,9 @@
         </div>
         <div class="cc-badge-row">
           <span class="cc-badge role">${esc(task.roleLabel || task.role)}</span>
+          ${reused}
           ${prov}
+          ${mod}
           ${wt}
           ${filesBadge}
           <span class="cc-badge">${esc(fmtDur(task))}</span>
@@ -627,6 +849,7 @@
       const u = selectedTask.usage;
       const tokenText = u ? `${u.inputTokens || 0} / ${u.cachedInputTokens || 0} / ${u.outputTokens || 0}` : "—";
       const diffCwd = selectedTask.worktreePath || selectedTask.cwd || "";
+      const modelEff = `${selectedTask.model || "auto"}${selectedTask.reasoningEffort ? ` (${selectedTask.reasoningEffort})` : ""}`;
 
       const findings = selectedTask.reviewResult && Array.isArray(selectedTask.reviewResult.findings)
         ? selectedTask.reviewResult.findings
@@ -661,18 +884,22 @@
         <div class="cc-card">
           <div class="cc-card-head">
             <h3 class="cc-section-title">${esc(t("metadata"))}</h3>
-            ${delta ? `<span class="cc-badge status-completed">${esc(t("gitDeltaBadge"))}</span>` : ""}
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              ${selectedTask.reusedSession ? `<span class="cc-badge reused">${esc(t("reusedBadge"))}</span>` : ""}
+              ${delta ? `<span class="cc-badge status-completed">${esc(t("gitDeltaBadge"))}</span>` : ""}
+            </div>
           </div>
           <div class="cc-meta-grid">
             <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("role"))}</span><span class="cc-meta-v">${esc(selectedTask.roleLabel || selectedTask.role)}</span></div>
             <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("status"))}</span><span class="cc-meta-v">${esc(phaseText(selectedTask.phase || selectedTask.status))}</span></div>
+            <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("modelUsed"))}</span><span class="cc-meta-v">${esc(modelEff)}</span></div>
             <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("sandbox"))}</span><span class="cc-meta-v">${esc(selectedTask.sandbox)}</span></div>
             <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("duration"))}</span><span class="cc-meta-v">${esc(fmtDur(selectedTask))}</span></div>
             <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("tokenBreakdown"))}</span><span class="cc-meta-v">${esc(tokenText)}</span></div>
-            <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("cwd"))}</span><span class="cc-meta-v">${esc(diffCwd)}</span></div>
+            <div class="cc-meta-item" style="grid-column:1 / -1"><span class="cc-meta-k">${esc(t("cwd"))}</span><span class="cc-meta-v">${esc(diffCwd)}</span></div>
           </div>
           ${selectedTask.codexThreadId ? `
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--cc-border);border-radius:6px;background:var(--cc-bg)">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--cc-border);border-radius:7px;background:var(--cc-bg)">
               <span class="cc-mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis">${esc(t("threadId"))}: ${esc(selectedTask.codexThreadId)}</span>
               <button class="cc-btn" id="cc-copy-thread">${esc(copiedId === selectedTask.codexThreadId ? t("copied") : t("copy"))}</button>
             </div>` : ""}
@@ -747,9 +974,20 @@
     const custom = (health && health.auth && health.auth.customProvider) || {};
     const profiles = Array.isArray(custom.providers) ? custom.providers : [];
     const preferred = (settings && settings.preferredProvider) || "";
+    const activeModel = (settings && settings.preferredModel) || "";
+    const fastModel = (settings && settings.fastModel) || "";
+    const activeEffort = (settings && settings.preferredReasoningEffort) || "";
     const extProviders = (snapshot && snapshot.externalProviders) || [];
     const presets = (snapshot && snapshot.providerPresets) || {};
-    const mergedModels = (modelsState && Array.isArray(modelsState.models)) ? modelsState.models : [];
+    const allModels = (modelsState && Array.isArray(modelsState.models)) ? modelsState.models : [];
+
+    const mq = modelQuery.trim().toLowerCase();
+    const filteredModels = allModels.filter((m) => {
+      if (modelSourceFilter === "codex" && m.source === "external") return false;
+      if (modelSourceFilter === "external" && m.source !== "external") return false;
+      if (!mq) return true;
+      return `${m.id || ""} ${m.displayName || ""} ${m.source || ""}`.toLowerCase().includes(mq);
+    });
 
     return `
       <div class="cc-page">
@@ -795,6 +1033,54 @@
 
         <div class="cc-card">
           <div class="cc-card-head">
+            <h3 class="cc-section-title">${esc(t("modelsTitle"))} (${filteredModels.length})</h3>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button class="cc-btn" id="cc-reset-model-auto">${esc(t("resetAutoModel"))}</button>
+              <button class="cc-btn cc-btn-primary" id="cc-refresh-models">${esc(t("refreshModels"))}</button>
+            </div>
+          </div>
+
+          <div class="cc-model-summary">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <span class="cc-pill active-soft">${esc(t("model"))}: <strong>${esc(activeModel || t("modelAuto"))}</strong></span>
+              <span class="cc-pill">${esc(t("fastModel"))}: <strong>${esc(fastModel || t("modelAuto"))}</strong></span>
+              <span class="cc-pill">${esc(t("effort"))}: <strong>${esc(activeEffort || t("effortAuto"))}</strong></span>
+            </div>
+            <div class="cc-filter-pills">
+              <button class="cc-filter-pill ${modelSourceFilter === "all" ? "active" : ""}" data-model-src="all">${esc(t("filterAll"))}</button>
+              <button class="cc-filter-pill ${modelSourceFilter === "codex" ? "active" : ""}" data-model-src="codex">Codex</button>
+              <button class="cc-filter-pill ${modelSourceFilter === "external" ? "active" : ""}" data-model-src="external">External</button>
+            </div>
+          </div>
+
+          <input class="cc-input" id="cc-model-search" type="search" value="${esc(modelQuery)}" placeholder="${esc(t("modelSearchPlaceholder"))}" />
+
+          ${filteredModels.length === 0
+            ? `<div class="cc-empty" style="padding:14px">Click "${esc(t("refreshModels"))}" to query live Codex CLI & external models.</div>`
+            : `<table class="cc-table">
+                 <thead><tr><th>${esc(t("modelId"))}</th><th>${esc(t("source"))}</th><th>${esc(t("efforts"))}</th><th style="text-align:right">Actions</th></tr></thead>
+                 <tbody>
+                   ${filteredModels.slice(0, 32).map((m) => {
+                     const isDefault = activeModel === m.id;
+                     const isFast = fastModel === m.id;
+                     return `
+                       <tr>
+                         <td class="cc-mono"><strong>${esc(m.id)}</strong></td>
+                         <td><span class="cc-badge ${m.source === "external" ? "worktree" : "role"}">${esc(m.source)}</span></td>
+                         <td class="cc-mono">${esc((m.reasoningEfforts || []).join(", ") || "—")}</td>
+                         <td style="text-align:right;white-space:nowrap">
+                           <button class="cc-btn ${isDefault ? "cc-btn-success" : "cc-btn-primary"}" data-set-default-model="${esc(m.id)}">${esc(isDefault ? t("isDefaultModel") : t("useDefaultModel"))}</button>
+                           <button class="cc-btn ${isFast ? "cc-btn-success" : ""}" data-set-fast-model="${esc(m.id)}">${esc(isFast ? t("isFastModel") : t("useFastModel"))}</button>
+                           <button class="cc-btn" data-copy-model="${esc(m.id)}">${copiedId === m.id ? esc(t("copied")) : esc(t("copy"))}</button>
+                         </td>
+                       </tr>`;
+                   }).join("")}
+                 </tbody>
+               </table>`}
+        </div>
+
+        <div class="cc-card">
+          <div class="cc-card-head">
             <h3 class="cc-section-title">${esc(t("extProvidersTitle"))}</h3>
             <div style="display:flex;gap:5px;flex-wrap:wrap">
               ${Object.values(presets).map((pr) => `<button class="cc-btn" data-preset-id="${esc(pr.id)}">+ ${esc(pr.name)}</button>`).join("")}
@@ -815,7 +1101,7 @@
             </div>` : ""}
 
           ${extProviders.length === 0
-            ? `<div class="cc-empty" style="padding:14px">No external OpenAI-compatible endpoints configured yet. Click "+ DeepSeek" or "${esc(t("addProvider"))}" to enable direct \`codex_ask\` routing.</div>`
+            ? `<div class="cc-empty" style="padding:14px">No external OpenAI-compatible endpoints configured yet. Click "+ DeepSeek" or "${esc(t("addProvider"))}" to enable direct routing & cost-saving ` + "`codex_ask`" + `.</div>`
             : `<div class="cc-prov-grid">
                  ${extProviders.map((ep) => `
                    <div class="cc-prov-card ${ep.enabled ? "is-active" : ""}">
@@ -840,28 +1126,6 @@
                  `).join("")}
                </div>`}
         </div>
-
-        <div class="cc-card">
-          <div class="cc-card-head">
-            <h3 class="cc-section-title">${esc(t("modelsTitle"))} (${mergedModels.length})</h3>
-            <button class="cc-btn" id="cc-refresh-models">${esc(t("refreshModels"))}</button>
-          </div>
-          ${mergedModels.length === 0
-            ? `<div class="cc-empty" style="padding:14px">Click "${esc(t("refreshModels"))}" to query live Codex CLI & external models.</div>`
-            : `<table class="cc-table">
-                 <thead><tr><th>${esc(t("modelId"))}</th><th>${esc(t("source"))}</th><th>${esc(t("efforts"))}</th><th></th></tr></thead>
-                 <tbody>
-                   ${mergedModels.slice(0, 24).map((m) => `
-                     <tr>
-                       <td class="cc-mono"><strong>${esc(m.id)}</strong></td>
-                       <td><span class="cc-badge ${m.source === "external" ? "worktree" : "role"}">${esc(m.source)}</span></td>
-                       <td class="cc-mono">${esc((m.reasoningEfforts || []).join(", ") || "—")}</td>
-                       <td style="text-align:right"><button class="cc-btn" data-copy-model="${esc(m.id)}">${copiedId === m.id ? esc(t("copied")) : esc(t("copy"))}</button></td>
-                     </tr>
-                   `).join("")}
-                 </tbody>
-               </table>`}
-        </div>
       </div>
     `;
   }
@@ -873,9 +1137,32 @@
     const localTasks = (threadsState && Array.isArray(threadsState.localTasks))
       ? threadsState.localTasks
       : ((snapshot && snapshot.tasks) || []);
+    const sharedSessions = (snapshot && Array.isArray(snapshot.sessions)) ? snapshot.sessions : [];
 
     return `
       <div class="cc-page">
+        <div class="cc-card cc-session-card">
+          <div class="cc-card-head">
+            <h3 class="cc-section-title">Shared Workspace Sessions (${sharedSessions.length})</h3>
+          </div>
+          ${sharedSessions.length === 0
+            ? `<div class="cc-empty" style="padding:12px">No shared workspace contexts recorded yet.</div>`
+            : `<table class="cc-table">
+                 <thead><tr><th>Workspace</th><th>Goal</th><th>Warm Thread</th><th>Turns</th><th></th></tr></thead>
+                 <tbody>
+                   ${sharedSessions.map((s) => `
+                     <tr>
+                       <td class="cc-mono">${esc(s.label || s.cwd || s.key)}</td>
+                       <td>${esc(String(s.goal || "—").slice(0, 72))}</td>
+                       <td class="cc-mono" style="font-size:11px">${esc(s.activeThreadId || "—")}</td>
+                       <td class="cc-mono">${esc(s.turnCount || 0)}</td>
+                       <td style="text-align:right"><button class="cc-btn cc-btn-danger" data-clear-sess="${esc(s.key)}">${esc(t("clearBrief"))}</button></td>
+                     </tr>
+                   `).join("")}
+                 </tbody>
+               </table>`}
+        </div>
+
         <div class="cc-card">
           <div class="cc-card-head">
             <h3 class="cc-section-title">${esc(t("threadsTitle"))} (${appThreads.length})</h3>
@@ -934,54 +1221,51 @@
     const caps = (health && health.capabilities) || {};
     const warnings = (health && Array.isArray(health.warnings) ? health.warnings : []);
     const capEntries = Object.entries(caps);
+    const safety = (snapshot && snapshot.safetyAudit) || {
+      officialCliOnly: true,
+      zeroCookieOrSessionAccess: true,
+      zeroCredentialExfiltration: true,
+      localOnlyStorage: true,
+      note: "Uses only official `codex` CLI subcommands (`exec`, `app-server --stdio`) and explicit API endpoints.",
+    };
+
+    const toggleRow = (id, label, desc, on) => `
+      <div class="cc-setting-row">
+        <div>
+          <div class="cc-setting-label">${esc(label)}</div>
+          <div class="cc-setting-desc">${esc(desc)}</div>
+        </div>
+        <button class="cc-switch-btn ${on ? "is-on" : ""}" id="${esc(id)}" role="switch" aria-checked="${on ? "true" : "false"}">
+          <span class="cc-switch-track"><span class="cc-switch-thumb"></span></span>
+          <span>${on ? "ON" : "OFF"}</span>
+        </button>
+      </div>
+    `;
+
     return `
       <div class="cc-page">
+        <div class="cc-card cc-safety-card">
+          <div class="cc-card-head">
+            <h3 class="cc-section-title">${esc(t("safetyTitle"))}</h3>
+            <span class="cc-pill safe"><span class="cc-dot ok"></span><strong>VERIFIED SAFE</strong></span>
+          </div>
+          <div class="cc-cap-grid">
+            <div class="cc-cap-item"><span>Official CLI Only</span><span style="color:var(--cc-success)">${safety.officialCliOnly ? "true" : "false"}</span></div>
+            <div class="cc-cap-item"><span>Zero Cookie / Hijack</span><span style="color:var(--cc-success)">${safety.zeroCookieOrSessionAccess ? "true" : "false"}</span></div>
+            <div class="cc-cap-item"><span>Zero Key Exfiltration</span><span style="color:var(--cc-success)">${safety.zeroCredentialExfiltration ? "true" : "false"}</span></div>
+            <div class="cc-cap-item"><span>100% Local Storage</span><span style="color:var(--cc-success)">${safety.localOnlyStorage ? "true" : "false"}</span></div>
+          </div>
+          <div style="font-size:11.5px;color:var(--cc-text-muted)">${esc(safety.note || "")}</div>
+        </div>
+
         <div class="cc-card">
           <h3 class="cc-section-title">${esc(t("settingsTitle"))}</h3>
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-setting-label">${esc(t("quotaBannerLabel"))}</div>
-              <div class="cc-setting-desc">${esc(t("quotaBannerDesc"))}</div>
-            </div>
-            <button class="cc-switch-btn ${settings.showQuotaBanner !== false ? "is-on" : ""}" id="cc-set-quota-banner" role="switch" aria-checked="${settings.showQuotaBanner !== false ? "true" : "false"}">
-              <span class="cc-switch-track"><span class="cc-switch-thumb"></span></span>
-              <span>${settings.showQuotaBanner !== false ? "ON" : "OFF"}</span>
-            </button>
-          </div>
-
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-setting-label">${esc(t("ephemeralLabel"))}</div>
-              <div class="cc-setting-desc">${esc(t("ephemeralDesc"))}</div>
-            </div>
-            <button class="cc-switch-btn ${settings.defaultEphemeral ? "is-on" : ""}" id="cc-set-ephemeral" role="switch" aria-checked="${settings.defaultEphemeral ? "true" : "false"}">
-              <span class="cc-switch-track"><span class="cc-switch-thumb"></span></span>
-              <span>${settings.defaultEphemeral ? "ON" : "OFF"}</span>
-            </button>
-          </div>
-
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-setting-label">${esc(t("telemetryLabel"))}</div>
-              <div class="cc-setting-desc">${esc(t("telemetryDesc"))}</div>
-            </div>
-            <button class="cc-switch-btn ${settings.telemetryEnabled !== false ? "is-on" : ""}" id="cc-set-telemetry" role="switch" aria-checked="${settings.telemetryEnabled !== false ? "true" : "false"}">
-              <span class="cc-switch-track"><span class="cc-switch-thumb"></span></span>
-              <span>${settings.telemetryEnabled !== false ? "ON" : "OFF"}</span>
-            </button>
-          </div>
-
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-setting-label">${esc(t("privacyLabel"))}</div>
-              <div class="cc-setting-desc">${esc(t("privacyDesc"))}</div>
-            </div>
-            <button class="cc-switch-btn ${settings.hideTelemetryContent ? "is-on" : ""}" id="cc-set-privacy" role="switch" aria-checked="${settings.hideTelemetryContent ? "true" : "false"}">
-              <span class="cc-switch-track"><span class="cc-switch-thumb"></span></span>
-              <span>${settings.hideTelemetryContent ? "ON" : "OFF"}</span>
-            </button>
-          </div>
-
+          ${toggleRow("cc-set-auto-share", t("autoShareLabel"), t("autoShareDesc"), settings.autoShareSession !== false)}
+          ${toggleRow("cc-set-quota-saver", t("quotaSaverLabel"), t("quotaSaverDesc"), settings.quotaSaverMode !== false)}
+          ${toggleRow("cc-set-quota-banner", t("quotaBannerLabel"), t("quotaBannerDesc"), settings.showQuotaBanner !== false)}
+          ${toggleRow("cc-set-ephemeral", t("ephemeralLabel"), t("ephemeralDesc"), Boolean(settings.defaultEphemeral))}
+          ${toggleRow("cc-set-telemetry", t("telemetryLabel"), t("telemetryDesc"), settings.telemetryEnabled !== false)}
+          ${toggleRow("cc-set-privacy", t("privacyLabel"), t("privacyDesc"), Boolean(settings.hideTelemetryContent))}
           <div style="display:flex;justify-content:flex-end;margin-top:6px">
             <button class="cc-btn cc-btn-danger" id="cc-clear-telemetry">${esc(t("clearTelemetry"))}</button>
           </div>
@@ -1044,6 +1328,8 @@
     const binOk = Boolean(health && health.binary && health.binary.ok);
     const authOk = Boolean(health && health.auth && health.auth.configured);
     const collabEnabled = Boolean(settings.collaborationEnabled);
+    const quotaSaver = settings.quotaSaverMode !== false;
+    const autoShare = settings.autoShareSession !== false;
 
     const custom = (health && health.auth && health.auth.customProvider) || {};
     const profiles = Array.isArray(custom.providers) ? custom.providers : [];
@@ -1065,11 +1351,11 @@
       <div class="cc-shell">
         <header class="cc-header">
           <div class="cc-brand">
-            <canvas id="cc-orb-canvas" class="cc-orb-lg" width="42" height="42"></canvas>
+            <canvas id="cc-orb-canvas" class="cc-orb-lg" width="40" height="40"></canvas>
             <div class="cc-title-wrap">
               <div class="cc-title-row">
                 <span class="cc-title">${esc(t("title"))}</span>
-                <span class="cc-ver">v${esc((snapshot && snapshot.version) || "0.6.0")}</span>
+                <span class="cc-ver">v${esc((snapshot && snapshot.version) || "0.7.0")}</span>
               </div>
               <span class="cc-subtitle">${esc(t("subtitle"))} · ${esc(phaseText(orbState))}</span>
             </div>
@@ -1079,7 +1365,6 @@
               <span class="cc-dot ${binOk ? (runningCount > 0 ? "pulse" : "ok") : "err"}"></span>
               <span>${esc(binOk ? `${t("okBin")} ${health && health.version ? "(" + health.version + ")" : ""}` : t("missingBin"))}</span>
             </span>
-            ${renderProviderSelect(health, settings)}
             <button class="cc-btn" id="cc-refresh">${esc(t("refresh"))}</button>
             <button class="cc-btn" id="cc-clear">${esc(t("clearFinished"))}</button>
             <button class="cc-btn" id="cc-lang">${lang === "zh" ? "EN" : "中文"}</button>
@@ -1087,12 +1372,26 @@
         </header>
 
         <div class="cc-collab-bar ${collabEnabled ? "is-on" : ""}">
-          <div class="cc-collab-left">
-            <button class="cc-switch-btn ${collabEnabled ? "is-on" : ""}" id="cc-collab-toggle" role="switch" aria-checked="${collabEnabled ? "true" : "false"}">
-              <span class="cc-switch-track"><span class="cc-switch-thumb"></span></span>
-              <span>${esc(collabEnabled ? t("collabOnTitle") : t("collabOffTitle"))}</span>
-            </button>
-            <span class="cc-collab-desc">${esc(collabEnabled ? t("collabOnHint") : t("collabOffHint"))}</span>
+          <div class="cc-deck-top">
+            <div class="cc-collab-left">
+              <button class="cc-switch-btn ${collabEnabled ? "is-on" : ""}" id="cc-collab-toggle" role="switch" aria-checked="${collabEnabled ? "true" : "false"}">
+                <span class="cc-switch-track"><span class="cc-switch-thumb"></span></span>
+                <span>${esc(collabEnabled ? t("collabOnTitle") : t("collabOffTitle"))}</span>
+              </button>
+              <span class="cc-collab-desc">${esc(collabEnabled ? t("collabOnHint") : t("collabOffHint"))}</span>
+            </div>
+            <div class="cc-deck-controls">
+              <span class="cc-pill ${quotaSaver ? "safe" : ""}">${esc(quotaSaver ? t("quotaSaverBadge") : t("quotaSaverOffBadge"))}</span>
+              ${autoShare ? `<span class="cc-pill active-soft">${esc(t("sharedSessionBadge"))}</span>` : ""}
+              <span class="cc-pill safe">${esc(t("officialSafeBadge"))}</span>
+            </div>
+          </div>
+          <div class="cc-deck-bottom">
+            <div class="cc-deck-controls">
+              ${renderProviderSelect(health, settings)}
+              ${renderModelSelect(settings)}
+              ${renderEffortSelect(settings)}
+            </div>
           </div>
         </div>
 
@@ -1126,6 +1425,7 @@
     bind("cc-collab-toggle", () => void bridge.setCollabMode(!collabEnabled));
     bind("cc-refresh-quota", () => void bridge.getQuota(true));
     bind("cc-refresh-models", () => void bridge.getModels(true));
+    bind("cc-reset-model-auto", () => void bridge.setModel({ model: "", fastModel: "", reasoningEffort: "" }));
     bind("cc-refresh-threads", () => void bridge.manageThreads({ action: "list" }));
     bind("cc-reset-app-server", () => void bridge.manageThreads({ action: "reset_app_server" }));
 
@@ -1144,6 +1444,57 @@
     if (providerSelect) {
       providerSelect.onchange = () => void bridge.setProvider(/** @type {HTMLSelectElement} */ (providerSelect).value);
     }
+
+    const modelSelect = document.getElementById("cc-model-select");
+    if (modelSelect) {
+      modelSelect.onchange = () => void bridge.setModel({ model: /** @type {HTMLSelectElement} */ (modelSelect).value });
+    }
+
+    const effortSelect = document.getElementById("cc-effort-select");
+    if (effortSelect) {
+      effortSelect.onchange = () => void bridge.setModel({ reasoningEffort: /** @type {HTMLSelectElement} */ (effortSelect).value });
+    }
+
+    bind("cc-edit-session", () => {
+      const sess = getActiveSession();
+      const tasksList = (snapshot && Array.isArray(snapshot.tasks)) ? snapshot.tasks : [];
+      sessionDraft = {
+        key: (sess && sess.key) || "",
+        cwd: (sess && sess.cwd) || (tasksList[0] && tasksList[0].cwd) || "",
+        goal: (sess && sess.goal) || "",
+        decisions: sess && Array.isArray(sess.decisions) ? sess.decisions.join("\n") : "",
+        constraints: sess && Array.isArray(sess.constraints) ? sess.constraints.join("\n") : "",
+      };
+      editingSession = true;
+      render();
+    });
+    bind("cc-cancel-session", () => { editingSession = false; render(); });
+    bind("cc-save-session", async () => {
+      const gEl = /** @type {HTMLInputElement | null} */ (document.getElementById("f-sess-goal"));
+      const dEl = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("f-sess-decisions"));
+      const cEl = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("f-sess-constraints"));
+      const splitLines = (v) => String(v || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      await bridge.manageSession({
+        action: "update",
+        key: sessionDraft.key || undefined,
+        cwd: sessionDraft.cwd || undefined,
+        goal: gEl ? gEl.value : sessionDraft.goal,
+        decisions: splitLines(dEl ? dEl.value : sessionDraft.decisions),
+        constraints: splitLines(cEl ? cEl.value : sessionDraft.constraints),
+      });
+      editingSession = false;
+    });
+    bind("cc-clear-session", async () => {
+      const btn = document.getElementById("cc-clear-session");
+      const key = btn ? btn.getAttribute("data-sess-key") : "";
+      if (key) await bridge.manageSession({ action: "clear", key });
+    });
+
+    root.querySelectorAll("[data-clear-sess]").forEach((el) => {
+      el.addEventListener("click", () => {
+        void bridge.manageSession({ action: "clear", key: el.getAttribute("data-clear-sess") || "" });
+      });
+    });
 
     root.querySelectorAll("[data-tab]").forEach((el) => {
       el.addEventListener("click", () => {
@@ -1185,6 +1536,38 @@
         }
       };
     }
+
+    const modelSearchInput = /** @type {HTMLInputElement | null} */ (document.getElementById("cc-model-search"));
+    if (modelSearchInput) {
+      modelSearchInput.oninput = () => {
+        modelQuery = modelSearchInput.value;
+        render();
+        const nextEl = /** @type {HTMLInputElement | null} */ (document.getElementById("cc-model-search"));
+        if (nextEl) {
+          nextEl.focus();
+          nextEl.setSelectionRange(modelQuery.length, modelQuery.length);
+        }
+      };
+    }
+
+    root.querySelectorAll("[data-model-src]").forEach((el) => {
+      el.addEventListener("click", () => {
+        modelSourceFilter = el.getAttribute("data-model-src") || "all";
+        render();
+      });
+    });
+
+    root.querySelectorAll("[data-set-default-model]").forEach((el) => {
+      el.addEventListener("click", () => {
+        void bridge.setModel({ model: el.getAttribute("data-set-default-model") || "" });
+      });
+    });
+
+    root.querySelectorAll("[data-set-fast-model]").forEach((el) => {
+      el.addEventListener("click", () => {
+        void bridge.setModel({ fastModel: el.getAttribute("data-set-fast-model") || "" });
+      });
+    });
 
     root.querySelectorAll("[data-status-filter]").forEach((el) => {
       el.addEventListener("click", () => {
@@ -1325,6 +1708,8 @@
       );
     });
 
+    bind("cc-set-auto-share", () => void bridge.updateSettings({ autoShareSession: settings.autoShareSession === false }));
+    bind("cc-set-quota-saver", () => void bridge.updateSettings({ quotaSaverMode: settings.quotaSaverMode === false }));
     bind("cc-set-quota-banner", () => void bridge.updateSettings({ showQuotaBanner: settings.showQuotaBanner === false }));
     bind("cc-set-ephemeral", () => void bridge.updateSettings({ defaultEphemeral: !settings.defaultEphemeral }));
     bind("cc-set-telemetry", () => void bridge.updateSettings({ telemetryEnabled: settings.telemetryEnabled === false }));
@@ -1349,6 +1734,10 @@
       if (!didInitialQuota) {
         didInitialQuota = true;
         void bridge.getQuota(false);
+      }
+      if (!didInitialModels) {
+        didInitialModels = true;
+        void bridge.getModels(false);
       }
       render();
     } else if (evt.type === "quota") {

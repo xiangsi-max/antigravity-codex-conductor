@@ -23,7 +23,10 @@ test("TelemetryStore records runs, computes 7-day summaries, respects privacy sw
         cwd: "/repo/alpha",
         startedAt: "2026-12-11T10:00:00.000Z",
         finishedAt: "2026-12-11T10:00:30.000Z",
-        usage: { inputTokens: 100, cachedInputTokens: 20, outputTokens: 50 },
+        reusedSession: true,
+        compactMode: true,
+        savedHandoffChars: 1200,
+        usage: { inputTokens: 100, cachedInputTokens: 60, outputTokens: 50 },
       }),
       true
     );
@@ -62,7 +65,10 @@ test("TelemetryStore records runs, computes 7-day summaries, respects privacy sw
     assert.equal(summary.failedRuns, 1);
     assert.equal(summary.successRate, 50);
     assert.equal(summary.totalTokens, 390);
-    assert.equal(summary.totalCachedTokens, 20);
+    assert.equal(summary.totalCachedTokens, 60);
+    assert.equal(summary.cacheHitRate, 20);
+    assert.equal(summary.reusedSessionRuns, 1);
+    assert.equal(summary.estimatedTokensSaved, 360);
     assert.equal(summary.avgDurationSec, 20);
     assert.equal(summary.dailyTrend.length, 7);
     assert.equal(summary.byRole.implementer.runs, 1);

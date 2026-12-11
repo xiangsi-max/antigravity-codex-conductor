@@ -4,6 +4,18 @@ All notable changes to **Antigravity × Codex Conductor** will be documented in 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-11
+
+### Added
+- **Shared Antigravity × Codex Session Memory & Warm Thread Reuse** (`src/shared-session.js`, `src/task-manager.js`, `src/server.js`): Automatically tracks per-workspace user goals, shared architecture decisions, constraints, and recent compact handoffs (`codex_sync_context` & `codex_ui_session`) and injects `[Shared Antigravity × Codex Session Context]` or auto-resumes warm compatible Codex threads (`reusedSession: true`) so Codex always knows the requirements while hitting prompt caches.
+- **1-Click In-Plugin Model & Reasoning Switcher** (`src/store.js`, `src/server.js`, `ui/console.js`, `ui/sidebar.js`): Switch `preferredModel`, `fastModel`, and `preferredReasoningEffort` directly from the Sidebar dropdown, Console 2-row Control Deck, `Providers & Models` Interactive Model Switcher (`✓ Default`, `⚡ Fast Ask`, search & engine filter), or `codex_set_model` / `codex_ui_set_model` tools.
+- **Quota-Saver Mode & Efficiency Telemetry** (`src/telemetry.js`, `src/task-manager.js`): Enabled by default (`quotaSaverMode: true`); routes lightweight read-only `codex_ask` checks to `fastModel`, caps inline MCP handoff blocks (`COMPACT_HANDOFF_CHARS = 4000`), preserves zero-token app-only UI polling (`visibility: ["app"]`), and reports `cacheHitRate`, `reusedSessionRuns`, and `estimatedTokensSaved` in the Console `Quota Efficiency` KPI card.
+- **Official Protocol & Account Safety Verification Panel** (`src/server.js`, `ui/console.js`): Exposes machine-verifiable `safetyAudit` flags (`officialCliOnly`, `zeroCookieOrSessionAccess`, `zeroCredentialExfiltration`, `localOnlyStorage`) in `--doctor --json`, `codex_doctor`, UI snapshots, and the dedicated `Settings & Health` green verification card — strictly invoking official `codex exec` / `codex app-server --stdio` subcommands with zero ban risk.
+- **Comfortable v0.7.0 UI Redesign** (`ui/sidebar.css`, `ui/sidebar.js`, `ui/console.css`, `ui/console.js`): Softer obsidian `#0d1117` / crisp `#f6f8fb` surfaces, 2-row Control Deck, interactive `Shared Session Brief` editor on Overview, `Warm Thread Reused` indicators, and 31 total MCP tools (**18 model-visible + 13 app-only**).
+
+### Fixed
+- **9 `src/git-audit.js` & Worktree Edge Cases** (discovered by Codex live self-audit): Preserved trailing whitespace in `getGitRoot`, guarded `snapshotGitWorkspace` against prototype-key filenames using `Object.create(null)`, preserved exact path spelling with `-z --no-renames`, detected unborn `HEAD` (`git ls-tree`), hashed symlinks & streamed files up to 16 MiB, validated canonical repo roots before `computeGitDelta`, backed off UTF-8 continuation bytes cleanly in `capUtf8`, passed `--literal-pathspecs` in `buildScopedDiff`, and synthesized previews for newly added untracked files. Also resolved linked worktree root lookups before snapshotting in `src/task-manager.js`.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

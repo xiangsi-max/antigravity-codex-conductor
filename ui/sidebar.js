@@ -16,9 +16,18 @@
       cancelled: "Cancelled",
       collabOn: "Collab ON",
       collabOff: "Solo Mode",
+      channel: "Channel",
+      model: "Model",
+      modelAuto: "Auto (Channel Default)",
       providerAuto: "Auto (CC Switch)",
       localOnline: ":{port} online",
       localOffline: ":{port} offline",
+      quotaSaver: "Quota-Saver",
+      sharedCtx: "Shared Session",
+      reusedSession: "Warm Thread Reused",
+      sharedGoal: "Shared Session Goal",
+      warmThread: "Warm thread",
+      turns: "turns",
       empty: "No active Codex workers yet. Turn Collaboration ON and ask Antigravity to dispatch a task or review.",
       steps: "Live Steps",
       files: "Exact Git Delta Files",
@@ -44,9 +53,18 @@
       cancelled: "已取消",
       collabOn: "协同：开启",
       collabOff: "单兵模式",
+      channel: "通道",
+      model: "模型",
+      modelAuto: "自动 (通道默认)",
       providerAuto: "跟随 CC Switch",
       localOnline: ":{port} 在线",
       localOffline: ":{port} 未启动",
+      quotaSaver: "省额模式",
+      sharedCtx: "共享会话",
+      reusedSession: "已复用热线程",
+      sharedGoal: "当前共享目标",
+      warmThread: "热线程",
+      turns: "轮",
       empty: "暂无运行中的 Codex 任务。开启协同开关后，在对话中让 Antigravity 派单即可实时监控。",
       steps: "执行步骤流",
       files: "本任务精准变更文件",
@@ -64,6 +82,8 @@
   const previewCfg = (/** @type {any} */ (window)).__CODEX_CONDUCTOR_PREVIEW__ || null;
   let lang = (previewCfg && previewCfg.lang) || (/^zh/i.test(navigator.language || "") ? "zh" : "en");
   let snapshot = null;
+  let modelsState = (previewCfg && previewCfg.models) || null;
+  let didFetchModels = Boolean(modelsState);
   let selectedTaskId = "";
   let capabilities = {};
   let copiedId = "";
@@ -118,12 +138,48 @@
       }
       opts.push(`<option value="${esc(p.name)}" ${preferred === p.name ? "selected" : ""}>${esc(p.name)} (${esc(tag)})</option>`);
     }
-    return `<select class="cs-select" id="cs-provider">${opts.join("")}</select>`;
+    return `<label class="cs-field-inline"><span>${esc(t("channel"))}</span><select class="cs-select" id="cs-provider">${opts.join("")}</select></label>`;
+  }
+
+  function renderModelSelect(settings) {
+    const preferred = (settings && settings.preferredModel) || "";
+    const merged = (modelsState && Array.isArray(modelsState.models)) ? modelsState.models : [];
+    const seen = new Set();
+    const opts = [`<option value="" ${preferred === "" ? "selected" : ""}>${esc(t("modelAuto"))}</option>`];
+    if (preferred && !merged.some((m) => m.id === preferred)) {
+      seen.add(preferred);
+      opts.push(`<option value="${esc(preferred)}" selected>${esc(preferred)}</option>`);
+    }
+    for (const m of merged.slice(0, 24)) {
+      if (!m || !m.id || seen.has(m.id)) continue;
+      seen.add(m.id);
+      const label = m.source === "external" ? `${m.id} [ext]` : m.id;
+      opts.push(`<option value="${esc(m.id)}" ${preferred === m.id ? "selected" : ""}>${esc(label)}</option>`);
+    }
+    return `<label class="cs-field-inline"><span>${esc(t("model"))}</span><select class="cs-select" id="cs-model">${opts.join("")}</select></label>`;
+  }
+
+  function renderSharedSessionCard(task) {
+    const sessions = (snapshot && Array.isArray(snapshot.sessions)) ? snapshot.sessions : [];
+    const cwd = (task && (task.worktreePath || task.cwd)) || "";
+    const sess = (cwd && sessions.find((s) => s.cwd === cwd)) || sessions[0] || null;
+    if (!sess || (!sess.goal && !sess.activeThreadId)) return "";
+    return `
+      <div class="cs-card cs-session-card">
+        <div class="cs-sec-label">
+          <span>${esc(t("sharedGoal"))}</span>
+          <span class="cs-badge ok">${esc(String(sess.turnCount || 0))} ${esc(t("turns"))}</span>
+        </div>
+        ${sess.goal ? `<div style="font-size:11.5px;color:var(--cc-text)">${esc(sess.goal.slice(0, 140))}</div>` : ""}
+        ${sess.activeThreadId ? `<div class="cs-mono" style="font-size:10px;color:var(--cc-text-muted)">${esc(t("warmThread"))}: ${esc(sess.activeThreadId)}</div>` : ""}
+      </div>
+    `;
   }
 
   function renderBody(task) {
+    const sessCard = renderSharedSessionCard(task);
     if (!task) {
-      return `<div class="cs-empty">${esc(t("empty"))}</div>`;
+      return `${sessCard}<div class="cs-empty">${esc(t("empty"))}</div>`;
     }
     const statusCls = task.status === "completed" ? "ok" : (task.status === "failed" ? "err" : "");
     const deltaFiles = (task.gitDelta && Array.isArray(task.gitDelta.allTouchedFiles) && task.gitDelta.allTouchedFiles.length > 0)
@@ -183,11 +239,13 @@
       : "";
 
     return `
+      ${sessCard}
       <div class="cs-card">
         <div class="cs-card-title">${esc(task.title || task.taskId)}</div>
         <div class="cs-badges">
           <span class="cs-badge role">${esc(task.roleLabel || task.role)}</span>
           <span class="cs-badge ${statusCls}">${esc(task.phase || task.status)}</span>
+          ${task.reusedSession ? `<span class="cs-badge ok">${esc(t("reusedSession"))}</span>` : ""}
           ${task.worktree ? `<span class="cs-badge wt">worktree</span>` : ""}
           ${task.provider ? `<span class="cs-badge">${esc(task.provider)}</span>` : ""}
           ${task.model ? `<span class="cs-badge">${esc(task.model)}</span>` : ""}
@@ -240,6 +298,8 @@
     const orbState = task ? (task.phase || task.status || "idle") : "idle";
     const phaseLabel = t(orbState) || orbState;
     const collab = Boolean(settings.collaborationEnabled);
+    const quotaSaver = settings.quotaSaverMode !== false;
+    const autoShare = settings.autoShareSession !== false;
 
     const profiles = (health && health.auth && health.auth.customProvider && health.auth.customProvider.providers) || [];
     const activeProv = settings.preferredProvider || (health && health.auth && health.auth.customProvider && health.auth.customProvider.activeProvider) || "";
@@ -262,9 +322,12 @@
       <div class="cs-shell">
         <header class="cs-head">
           <div class="cs-head-left">
-            <canvas id="cs-orb-canvas" class="cs-orb" width="36" height="36"></canvas>
+            <canvas id="cs-orb-canvas" class="cs-orb" width="34" height="34"></canvas>
             <div class="cs-head-meta">
-              <span class="cs-title">${esc(t("title"))}</span>
+              <div class="cs-title-row">
+                <span class="cs-title">${esc(t("title"))}</span>
+                <span class="cs-ver">v${esc((snapshot && snapshot.version) || "0.7.0")}</span>
+              </div>
               <span class="cs-phase">${esc(phaseLabel)}</span>
             </div>
           </div>
@@ -274,11 +337,20 @@
           </div>
         </header>
         <div class="cs-collab-bar ${collab ? "is-on" : ""}">
-          <button class="cs-switch ${collab ? "is-on" : ""}" id="cs-collab" role="switch" aria-checked="${collab ? "true" : "false"}">
-            <span class="cs-track"><span class="cs-thumb"></span></span>
-            <span>${esc(collab ? t("collabOn") : t("collabOff"))}</span>
-          </button>
-          ${renderProviderSelect(health, settings)}
+          <div class="cs-collab-top">
+            <button class="cs-switch ${collab ? "is-on" : ""}" id="cs-collab" role="switch" aria-checked="${collab ? "true" : "false"}">
+              <span class="cs-track"><span class="cs-thumb"></span></span>
+              <span>${esc(collab ? t("collabOn") : t("collabOff"))}</span>
+            </button>
+            <div class="cs-mini-pills">
+              <span class="cs-mini-pill ${quotaSaver ? "ok" : ""}">${esc(t("quotaSaver"))}</span>
+              <span class="cs-mini-pill ${autoShare ? "ok" : ""}">${esc(t("sharedCtx"))}</span>
+            </div>
+          </div>
+          <div class="cs-deck-row">
+            ${renderProviderSelect(health, settings)}
+            ${renderModelSelect(settings)}
+          </div>
         </div>
         ${offlineMsg ? `<div class="cs-banner">${esc(offlineMsg)}</div>` : ""}
         ${workersStrip}
@@ -296,6 +368,9 @@
 
     const provSel = document.getElementById("cs-provider");
     if (provSel) provSel.onchange = () => void bridge.setProvider(/** @type {HTMLSelectElement} */ (provSel).value);
+
+    const modSel = document.getElementById("cs-model");
+    if (modSel) modSel.onchange = () => void bridge.setModel({ model: /** @type {HTMLSelectElement} */ (modSel).value });
 
     const clearBtn = document.getElementById("cs-clear");
     if (clearBtn) clearBtn.onclick = () => void bridge.clearFinished();
@@ -360,6 +435,14 @@
       render();
     } else if (evt.type === "snapshot") {
       snapshot = evt.data;
+      if (evt.data && evt.data.models && !modelsState) modelsState = evt.data.models;
+      if (!didFetchModels) {
+        didFetchModels = true;
+        void bridge.getModels(false);
+      }
+      render();
+    } else if (evt.type === "models") {
+      modelsState = evt.data;
       render();
     }
   });

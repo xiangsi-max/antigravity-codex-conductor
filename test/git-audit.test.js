@@ -12,6 +12,7 @@ const {
   snapshotGitWorkspace,
   computeGitDelta,
   buildScopedDiff,
+  capUtf8,
 } = require("../src/git-audit");
 
 function initTempRepo() {
@@ -72,5 +73,61 @@ test("git-audit excludes pre-existing dirty files and captures modified, untrack
     assert.match(emptyDiff.patch, /No workspace changes/);
   } finally {
     fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test("git-audit handles unborn initial commits, spaces/brackets/Unicode filenames, untracked previews, mismatched roots, and UTF-8 cap boundaries", async () => {
+  const unbornRepo = fs.mkdtempSync(path.join(os.tmpdir(), "cc-git-unborn-"));
+  const otherRepo = initTempRepo();
+  try {
+    execFileSync("git", ["init"], { cwd: unbornRepo, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: unbornRepo, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: unbornRepo, stdio: "ignore" });
+    fs.mkdirSync(path.join(unbornRepo, "src"), { recursive: true });
+    fs.mkdirSync(path.join(unbornRepo, "docs"), { recursive: true });
+
+    const beforeUnborn = await snapshotGitWorkspace(unbornRepo);
+    assert.ok(beforeUnborn);
+    assert.equal(beforeUnborn.unborn, true);
+    assert.equal(beforeUnborn.head, null);
+
+    // Commit first file from unborn state + create staged/untracked files with special names
+    fs.writeFileSync(path.join(unbornRepo, "init.js"), "export const first = true;\n", "utf8");
+    execFileSync("git", ["add", "init.js"], { cwd: unbornRepo, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "initial commit"], { cwd: unbornRepo, stdio: "ignore" });
+
+    fs.writeFileSync(path.join(unbornRepo, "src", "a [1].js"), "export const bracket = 1;\n", "utf8");
+    fs.writeFileSync(path.join(unbornRepo, "docs", "中文 文件.md"), "# 标题\n", "utf8");
+    fs.writeFileSync(path.join(unbornRepo, "src", "staged.js"), "export const s = 2;\n", "utf8");
+    execFileSync("git", ["add", "src/staged.js"], { cwd: unbornRepo, stdio: "ignore" });
+
+    const afterSnap = await snapshotGitWorkspace(unbornRepo);
+    const delta = await computeGitDelta(beforeUnborn, afterSnap);
+    assert.equal(delta.available, true);
+    assert.ok(delta.committedFiles.includes("init.js"));
+    assert.ok(delta.allTouchedFiles.includes("src/a [1].js"));
+    assert.ok(delta.allTouchedFiles.includes("docs/中文 文件.md"));
+    assert.ok(delta.allTouchedFiles.includes("src/staged.js"));
+
+    const scoped = await buildScopedDiff(unbornRepo, delta.allTouchedFiles);
+    assert.equal(scoped.available, true);
+    assert.match(scoped.patch, /export const bracket = 1/);
+    assert.match(scoped.patch, /export const s = 2/);
+
+    // Mismatched root rejection
+    const otherSnap = await snapshotGitWorkspace(otherRepo);
+    const mismatched = await computeGitDelta(beforeUnborn, otherSnap);
+    assert.equal(mismatched.available, false);
+    assert.match(mismatched.reason, /Mismatched worktree roots/i);
+
+    // UTF-8 multi-byte emoji truncation never splits a surrogate / continuation byte and stays <= maxBytes
+    const emojiStr = "🚀".repeat(40);
+    const capped = capUtf8(emojiStr, 90);
+    assert.equal(capped.truncated, true);
+    assert.ok(Buffer.byteLength(capped.text, "utf8") <= 90);
+    assert.equal(capped.text.includes("\uFFFD"), false);
+  } finally {
+    fs.rmSync(unbornRepo, { recursive: true, force: true });
+    fs.rmSync(otherRepo, { recursive: true, force: true });
   }
 });

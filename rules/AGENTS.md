@@ -9,7 +9,10 @@ Codex Conductor includes a persistent **Collaboration Mode** toggle (`OFF` by de
 - **Codex (Sandbox Worker & Cross-Reviewer)**: Owns focused implementation/refactoring in isolated Git worktrees, persistent multi-turn thread debugging (`codex_resume` / `codex_fork`), and independent cross-model reviews (`codex_review`).
 
 ## Safety & Coordination Guardrails
-1. **No simultaneous unisolated edits**: Never let Antigravity and Codex edit the same working tree concurrently. Pass `worktree: true` to `codex_dispatch` when working in parallel, or run serially.
-2. **Least-privilege sandbox**: Use `read-only` (default for `reviewer`, `debugger`, `second_opinion`) for analysis; reserve `workspace-write` for scoped implementation.
-3. **Async orchestration**: For multi-step Codex jobs, use `codex_dispatch` + `codex_wait` instead of blocking shell commands. Call `codex_open_console` when live side-pane supervision helps the user.
-4. **Verify before trusting**: Always inspect Codex's diff (`codex_status` with `includeDiff: true`) and run tests/E2E checks yourself before accepting changes. Treat review findings as hypotheses to verify against actual code.
+1. **Shared Session Continuity**: Pass `sessionContext` (goal, decisions, constraints) or call `codex_sync_context` when starting or pivoting work so Codex always shares Antigravity's requirements and reuses warm prompt-cached threads (`autoShareSession: true`).
+2. **Quota-Saver Discipline**: Never ask Codex to dump whole files back into Antigravity. Use `codex_ask` (fast read-only Q&A / second opinion, automatically routed to `fastModel` or external providers when configured) and keep handoffs concise (`quotaSaverMode: true`).
+3. **No simultaneous unisolated edits**: Never let Antigravity and Codex edit the same working tree concurrently. Pass `worktree: true` to `codex_dispatch` when working in parallel, or run serially.
+4. **Least-privilege sandbox**: Use `read-only` (default for `reviewer`, `debugger`, `second_opinion`) for analysis; reserve `workspace-write` for scoped implementation.
+5. **Async orchestration**: For multi-step Codex jobs, use `codex_dispatch` + `codex_wait` instead of blocking shell commands. Call `codex_open_status` or `codex_open_console` when live monitoring or 1-click model switching helps the user.
+6. **Verify before trusting**: Always inspect Codex's diff (`codex_status` with `includeDiff: true`) and run tests/E2E checks yourself before accepting changes. Treat review findings as hypotheses to verify against actual code.
+7. **Official Protocol Guarantee**: Only invoke official local `codex` CLI (`app-server` / `exec`) and user-configured API endpoints; never scrape web cookies, session tokens, or bypass access controls.
