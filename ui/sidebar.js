@@ -1,0 +1,343 @@
+// @ts-check
+(function () {
+  "use strict";
+
+  const I18N = {
+    en: {
+      title: "Codex Status",
+      idle: "Ready · Idle",
+      queued: "Queued (Write Lock)",
+      connecting: "Connecting…",
+      thinking: "Reasoning…",
+      coding: "Editing Files…",
+      executing: "Running Commands…",
+      completed: "Completed",
+      failed: "Failed",
+      cancelled: "Cancelled",
+      collabOn: "Collab ON",
+      collabOff: "Solo Mode",
+      providerAuto: "Auto (CC Switch)",
+      localOnline: ":{port} online",
+      localOffline: ":{port} offline",
+      empty: "No active Codex workers yet. Turn Collaboration ON and ask Antigravity to dispatch a task or review.",
+      steps: "Live Steps",
+      files: "Exact Git Delta Files",
+      handoff: "Handoff Summary",
+      review: "Review Verdict",
+      copy: "Copy",
+      copied: "Copied ✓",
+      cancel: "Cancel",
+      send: "Send to Chat",
+      clear: "Clear",
+      offlineBanner: "Local provider \"{provider}\" (127.0.0.1:{port}) is offline.",
+    },
+    zh: {
+      title: "Codex 实时状态",
+      idle: "空闲就绪",
+      queued: "排队等待写锁",
+      connecting: "正在连接…",
+      thinking: "深度思考中…",
+      coding: "修改代码…",
+      executing: "执行命令…",
+      completed: "已完成",
+      failed: "执行失败",
+      cancelled: "已取消",
+      collabOn: "协同：开启",
+      collabOff: "单兵模式",
+      providerAuto: "跟随 CC Switch",
+      localOnline: ":{port} 在线",
+      localOffline: ":{port} 未启动",
+      empty: "暂无运行中的 Codex 任务。开启协同开关后，在对话中让 Antigravity 派单即可实时监控。",
+      steps: "执行步骤流",
+      files: "本任务精准变更文件",
+      handoff: "交接摘要",
+      review: "评审结论",
+      copy: "复制",
+      copied: "已复制 ✓",
+      cancel: "终止",
+      send: "发到对话",
+      clear: "清理",
+      offlineBanner: "本地通道 \"{provider}\" (127.0.0.1:{port}) 未启动。",
+    },
+  };
+
+  let lang = /^zh/i.test(navigator.language || "") ? "zh" : "en";
+  let snapshot = null;
+  let selectedTaskId = "";
+  let capabilities = {};
+  let copiedId = "";
+  const bridge = /** @type {any} */ (window).CodexConductorBridge;
+
+  function t(key) {
+    return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key;
+  }
+
+  function esc(val) {
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function fmtDur(task) {
+    const start = Date.parse(task.startedAt || task.createdAt || "");
+    if (!Number.isFinite(start)) return "—";
+    const end = task.finishedAt ? Date.parse(task.finishedAt) : Date.now();
+    const sec = Math.max(0, Math.round((end - start) / 1000));
+    return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`;
+  }
+
+  function stepSvg(kind) {
+    const stroke =
+      kind === "command_execution" ? "#f59e0b" :
+      kind === "file_change" ? "#34d399" :
+      kind === "error" ? "#f87171" :
+      "#38bdf8";
+    if (kind === "command_execution") {
+      return `<svg class="cs-step-ico" viewBox="0 0 16 16" fill="none" stroke="${stroke}" stroke-width="1.5" stroke-linecap="round"><path d="M3 4l4 4-4 4M8.5 12H13"/></svg>`;
+    }
+    if (kind === "file_change") {
+      return `<svg class="cs-step-ico" viewBox="0 0 16 16" fill="none" stroke="${stroke}" stroke-width="1.5" stroke-linecap="round"><path d="M3 3h6l4 4v6H3z"/><path d="M9 3v4h4"/></svg>`;
+    }
+    if (kind === "error") {
+      return `<svg class="cs-step-ico" viewBox="0 0 16 16" fill="none" stroke="${stroke}" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.5M8 11h.01"/></svg>`;
+    }
+    return `<svg class="cs-step-ico" viewBox="0 0 16 16" fill="none" stroke="${stroke}" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 5.5v2.5l1.8 1.2"/></svg>`;
+  }
+
+  function renderProviderSelect(health, settings) {
+    const preferred = (settings && settings.preferredProvider) || "";
+    const profiles = (health && health.auth && health.auth.customProvider && health.auth.customProvider.providers) || [];
+    const opts = [`<option value="" ${preferred === "" ? "selected" : ""}>${esc(t("providerAuto"))}</option>`];
+    for (const p of profiles) {
+      let tag = p.endpointType === "remote" ? "remote" : (p.endpointType || "");
+      if (p.endpointType === "local-loopback" && p.localPort) {
+        tag = (p.localListening ? t("localOnline") : t("localOffline")).replace("{port}", String(p.localPort));
+      }
+      opts.push(`<option value="${esc(p.name)}" ${preferred === p.name ? "selected" : ""}>${esc(p.name)} (${esc(tag)})</option>`);
+    }
+    return `<select class="cs-select" id="cs-provider">${opts.join("")}</select>`;
+  }
+
+  function renderBody(task) {
+    if (!task) {
+      return `<div class="cs-empty">${esc(t("empty"))}</div>`;
+    }
+    const statusCls = task.status === "completed" ? "ok" : (task.status === "failed" ? "err" : "");
+    const deltaFiles = (task.gitDelta && Array.isArray(task.gitDelta.allTouchedFiles) && task.gitDelta.allTouchedFiles.length > 0)
+      ? task.gitDelta.allTouchedFiles.map((p) => ({ path: p, kind: "delta" }))
+      : (task.filesChanged || []);
+
+    const events = Array.isArray(task.recentEvents)
+      ? task.recentEvents.filter((e) => e && e.kind !== "raw_log").slice(-10).reverse()
+      : [];
+
+    const rr = task.reviewResult;
+    const reviewHtml = rr && typeof rr === "object"
+      ? `<div class="cs-card">
+           <div class="cs-sec-label">${esc(t("review"))}</div>
+           <div><strong>${esc(rr.verdict)}</strong> (${esc(rr.riskLevel)}) — ${Array.isArray(rr.findings) ? rr.findings.length : 0} findings</div>
+           <div style="color:var(--cc-text-muted);font-size:11px">${esc(rr.summary || "")}</div>
+         </div>`
+      : "";
+
+    const filesHtml = deltaFiles.length > 0
+      ? `<div class="cs-card">
+           <div class="cs-sec-label">${esc(t("files"))} (${deltaFiles.length})</div>
+           <div class="cs-files">
+             ${deltaFiles.map((f) => `<button class="cs-file" data-open-file="${esc(f.path)}" data-cwd="${esc(task.worktreePath || task.cwd)}">${esc(f.path)}</button>`).join("")}
+           </div>
+         </div>`
+      : "";
+
+    const msgText = task.lastMessage || task.error || "";
+    const msgHtml = msgText
+      ? `<div class="cs-card">
+           <div class="cs-sec-label">${esc(t("handoff"))}</div>
+           <pre class="cs-pre">${esc(msgText)}</pre>
+         </div>`
+      : "";
+
+    return `
+      <div class="cs-card">
+        <div class="cs-card-title">${esc(task.title || task.taskId)}</div>
+        <div class="cs-badges">
+          <span class="cs-badge role">${esc(task.roleLabel || task.role)}</span>
+          <span class="cs-badge ${statusCls}">${esc(task.phase || task.status)}</span>
+          ${task.worktree ? `<span class="cs-badge wt">worktree</span>` : ""}
+          ${task.provider ? `<span class="cs-badge">${esc(task.provider)}</span>` : ""}
+          <span class="cs-badge">${esc(fmtDur(task))}</span>
+        </div>
+        ${task.codexThreadId ? `
+          <div class="cs-copy-row">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(task.codexThreadId)}</span>
+            <button class="cs-btn" id="cs-copy-thread">${esc(copiedId === task.codexThreadId ? t("copied") : t("copy"))}</button>
+          </div>` : ""}
+        <div class="cs-actions">
+          ${task.status === "running" || task.status === "queued" ? `<button class="cs-btn cs-btn-danger" id="cs-cancel">${esc(t("cancel"))}</button>` : ""}
+          ${capabilities && capabilities.message ? `<button class="cs-btn cs-btn-primary" id="cs-send">${esc(t("send"))}</button>` : ""}
+        </div>
+      </div>
+      ${reviewHtml}
+      ${filesHtml}
+      ${msgHtml}
+      <div class="cs-card">
+        <div class="cs-sec-label">${esc(t("steps"))} (${events.length})</div>
+        <div class="cs-steps">
+          ${events.length === 0 ? `<span style="color:var(--cc-text-dim)">—</span>` : events.map((e) => {
+            const label = e.command
+              ? `$ ${e.command}${e.exitCode !== null && e.exitCode !== undefined ? ` (exit ${e.exitCode})` : ""}`
+              : e.text || (e.files ? e.files.map((f) => `${f.kind} ${f.path}`).join(", ") : e.kind);
+            return `<div class="cs-step">${stepSvg(e.kind)}<span class="cs-step-txt">${esc(label)}</span></div>`;
+          }).join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  function render() {
+    const root = document.getElementById("app");
+    if (!root) return;
+
+    const health = snapshot && snapshot.health;
+    const settings = (snapshot && snapshot.settings) || {};
+    const tasks = (snapshot && snapshot.tasks) || [];
+    if (!selectedTaskId || !tasks.some((x) => x.taskId === selectedTaskId)) {
+      selectedTaskId = (snapshot && snapshot.selectedTaskId) || (tasks[0] && tasks[0].taskId) || "";
+      bridge.setSelectedTaskId(selectedTaskId);
+    }
+    const task =
+      (snapshot && snapshot.selectedTask && snapshot.selectedTask.taskId === selectedTaskId
+        ? snapshot.selectedTask
+        : tasks.find((x) => x.taskId === selectedTaskId)) || null;
+
+    const orbState = task ? (task.phase || task.status || "idle") : "idle";
+    const phaseLabel = t(orbState) || orbState;
+    const collab = Boolean(settings.collaborationEnabled);
+
+    const profiles = (health && health.auth && health.auth.customProvider && health.auth.customProvider.providers) || [];
+    const activeProv = settings.preferredProvider || (health && health.auth && health.auth.customProvider && health.auth.customProvider.activeProvider) || "";
+    const activeProfile = profiles.find((p) => p.name === activeProv) || null;
+    const offlineMsg =
+      activeProfile && activeProfile.endpointType === "local-loopback" && activeProfile.localListening === false
+        ? t("offlineBanner").replace("{provider}", activeProfile.name).replace("{port}", String(activeProfile.localPort || ""))
+        : "";
+
+    const workersStrip = tasks.length > 1
+      ? `<div class="cs-workers-strip">
+           ${tasks.slice(0, 8).map((w) => {
+             const dotCls = w.status === "completed" ? "ok" : (w.status === "failed" ? "err" : (w.status === "running" ? "run" : "warn"));
+             return `<button class="cs-worker-chip ${w.taskId === selectedTaskId ? "active" : ""}" data-select-task="${esc(w.taskId)}"><span class="cs-dot ${dotCls}"></span>${esc(w.title || w.taskId).slice(0, 22)}</button>`;
+           }).join("")}
+         </div>`
+      : "";
+
+    root.innerHTML = `
+      <div class="cs-shell">
+        <header class="cs-head">
+          <div class="cs-head-left">
+            <canvas id="cs-orb-canvas" class="cs-orb" width="36" height="36"></canvas>
+            <div class="cs-head-meta">
+              <span class="cs-title">${esc(t("title"))}</span>
+              <span class="cs-phase">${esc(phaseLabel)}</span>
+            </div>
+          </div>
+          <div class="cs-head-actions">
+            <button class="cs-btn" id="cs-clear">${esc(t("clear"))}</button>
+            <button class="cs-btn" id="cs-lang">${lang === "zh" ? "EN" : "中文"}</button>
+          </div>
+        </header>
+        <div class="cs-collab-bar ${collab ? "is-on" : ""}">
+          <button class="cs-switch ${collab ? "is-on" : ""}" id="cs-collab" role="switch" aria-checked="${collab ? "true" : "false"}">
+            <span class="cs-track"><span class="cs-thumb"></span></span>
+            <span>${esc(collab ? t("collabOn") : t("collabOff"))}</span>
+          </button>
+          ${renderProviderSelect(health, settings)}
+        </div>
+        ${offlineMsg ? `<div class="cs-banner">${esc(offlineMsg)}</div>` : ""}
+        ${workersStrip}
+        <div class="cs-body">${renderBody(task)}</div>
+      </div>
+    `;
+
+    if (/** @type {any} */ (window).CodexConductorOrb) {
+      /** @type {any} */ (window).CodexConductorOrb.mount("cs-orb-canvas", orbState);
+    }
+
+    const collabBtn = document.getElementById("cs-collab");
+    if (collabBtn) collabBtn.onclick = () => void bridge.setCollabMode(!collab);
+
+    const provSel = document.getElementById("cs-provider");
+    if (provSel) provSel.onchange = () => void bridge.setProvider(/** @type {HTMLSelectElement} */ (provSel).value);
+
+    const clearBtn = document.getElementById("cs-clear");
+    if (clearBtn) clearBtn.onclick = () => void bridge.clearFinished();
+
+    const langBtn = document.getElementById("cs-lang");
+    if (langBtn) {
+      langBtn.onclick = () => {
+        lang = lang === "zh" ? "en" : "zh";
+        render();
+      };
+    }
+
+    const copyBtn = document.getElementById("cs-copy-thread");
+    if (copyBtn && task && task.codexThreadId) {
+      copyBtn.onclick = () => {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(task.codexThreadId).catch(() => {});
+        }
+        copiedId = task.codexThreadId;
+        render();
+      };
+    }
+
+    const cancelBtn = document.getElementById("cs-cancel");
+    if (cancelBtn && task) cancelBtn.onclick = () => void bridge.cancelTask(task.taskId);
+
+    const sendBtn = document.getElementById("cs-send");
+    if (sendBtn && task) {
+      sendBtn.onclick = () => {
+        void bridge.sendToChat(
+          `Codex ${task.taskId} [${task.status}]${task.codexThreadId ? ` (thread: ${task.codexThreadId})` : ""}\n\n${task.lastMessage || task.error || ""}`
+        );
+      };
+    }
+
+    root.querySelectorAll("[data-select-task]").forEach((el) => {
+      el.addEventListener("click", () => {
+        selectedTaskId = el.getAttribute("data-select-task") || "";
+        bridge.setSelectedTaskId(selectedTaskId);
+        render();
+        void bridge.refresh();
+      });
+    });
+
+    root.querySelectorAll("[data-open-file]").forEach((el) => {
+      el.addEventListener("click", () => {
+        void bridge.openFileInAntigravity(
+          el.getAttribute("data-open-file") || "",
+          el.getAttribute("data-cwd") || ""
+        );
+      });
+    });
+  }
+
+  bridge.onEvent((evt) => {
+    if (!evt) return;
+    if (evt.type === "capabilities") {
+      capabilities = evt.capabilities || {};
+      render();
+    } else if (evt.type === "locale" && evt.locale) {
+      lang = /^zh/i.test(evt.locale) ? "zh" : "en";
+      render();
+    } else if (evt.type === "snapshot") {
+      snapshot = evt.data;
+      render();
+    }
+  });
+
+  render();
+  void bridge.connect();
+})();

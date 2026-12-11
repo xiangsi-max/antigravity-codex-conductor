@@ -42,8 +42,14 @@ class TaskStore {
     this.now = opts.now || Date.now;
     /** @type {Record<string, any>} */
     this.tasks = {};
-    /** @type {{ preferredProvider: string | null, collaborationEnabled: boolean }} */
-    this.settings = { preferredProvider: null, collaborationEnabled: false };
+    /** @type {{ preferredProvider: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean }} */
+    this.settings = {
+      preferredProvider: null,
+      collaborationEnabled: false,
+      defaultEphemeral: false,
+      telemetryEnabled: true,
+      hideTelemetryContent: false,
+    };
     this._ensureDirs();
     this.load();
   }
@@ -55,9 +61,16 @@ class TaskStore {
 
   /** @returns {void} */
   load() {
+    const defaults = {
+      preferredProvider: null,
+      collaborationEnabled: false,
+      defaultEphemeral: false,
+      telemetryEnabled: true,
+      hideTelemetryContent: false,
+    };
     if (!fs.existsSync(this.statePath)) {
       this.tasks = {};
-      this.settings = { preferredProvider: null, collaborationEnabled: false };
+      this.settings = { ...defaults };
       return;
     }
     try {
@@ -68,29 +81,22 @@ class TaskStore {
       } else {
         this.tasks = {};
       }
-      const savedProvider =
-        parsed &&
-        typeof parsed === "object" &&
-        parsed.settings &&
-        typeof parsed.settings === "object" &&
-        typeof parsed.settings.preferredProvider === "string" &&
-        parsed.settings.preferredProvider.trim()
-          ? parsed.settings.preferredProvider.trim()
-          : null;
-      const savedCollab = Boolean(
-        parsed &&
-          typeof parsed === "object" &&
-          parsed.settings &&
-          typeof parsed.settings === "object" &&
-          parsed.settings.collaborationEnabled
-      );
+      const s = parsed && typeof parsed === "object" && parsed.settings && typeof parsed.settings === "object"
+        ? parsed.settings
+        : {};
       this.settings = {
-        preferredProvider: savedProvider,
-        collaborationEnabled: savedCollab,
+        preferredProvider:
+          typeof s.preferredProvider === "string" && s.preferredProvider.trim()
+            ? s.preferredProvider.trim()
+            : null,
+        collaborationEnabled: Boolean(s.collaborationEnabled),
+        defaultEphemeral: Boolean(s.defaultEphemeral),
+        telemetryEnabled: typeof s.telemetryEnabled === "boolean" ? s.telemetryEnabled : true,
+        hideTelemetryContent: Boolean(s.hideTelemetryContent),
       };
     } catch {
       this.tasks = {};
-      this.settings = { preferredProvider: null, collaborationEnabled: false };
+      this.settings = { ...defaults };
     }
   }
 
@@ -293,45 +299,78 @@ class TaskStore {
     return list.slice(0, limit);
   }
 
-  /** @returns {{ preferredProvider: string | null, collaborationEnabled: boolean }} */
+  /**
+   * @returns {{
+   *   preferredProvider: string | null,
+   *   collaborationEnabled: boolean,
+   *   defaultEphemeral: boolean,
+   *   telemetryEnabled: boolean,
+   *   hideTelemetryContent: boolean,
+   * }}
+   */
   getSettings() {
     return {
       preferredProvider: this.settings?.preferredProvider || null,
       collaborationEnabled: Boolean(this.settings?.collaborationEnabled),
+      defaultEphemeral: Boolean(this.settings?.defaultEphemeral),
+      telemetryEnabled:
+        typeof this.settings?.telemetryEnabled === "boolean"
+          ? this.settings.telemetryEnabled
+          : true,
+      hideTelemetryContent: Boolean(this.settings?.hideTelemetryContent),
     };
+  }
+
+  /**
+   * Persist partial settings patch atomically.
+   * @param {Partial<{ preferredProvider: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean }>} patch
+   */
+  updateSettings(patch = {}) {
+    const next = this.getSettings();
+    if (Object.prototype.hasOwnProperty.call(patch, "preferredProvider")) {
+      const raw =
+        patch.preferredProvider === null || patch.preferredProvider === undefined
+          ? ""
+          : String(patch.preferredProvider).trim();
+      if (!raw || raw.toLowerCase() === "auto") {
+        next.preferredProvider = null;
+      } else if (!/^[A-Za-z0-9_.-]+$/.test(raw)) {
+        throw new Error(`Invalid provider name: ${raw}`);
+      } else {
+        next.preferredProvider = raw;
+      }
+    }
+    if (typeof patch.collaborationEnabled === "boolean") {
+      next.collaborationEnabled = patch.collaborationEnabled;
+    }
+    if (typeof patch.defaultEphemeral === "boolean") {
+      next.defaultEphemeral = patch.defaultEphemeral;
+    }
+    if (typeof patch.telemetryEnabled === "boolean") {
+      next.telemetryEnabled = patch.telemetryEnabled;
+    }
+    if (typeof patch.hideTelemetryContent === "boolean") {
+      next.hideTelemetryContent = patch.hideTelemetryContent;
+    }
+    this.settings = next;
+    this.save();
+    return this.getSettings();
   }
 
   /**
    * Persist or clear the default model_provider override (`null` / `""` / `"auto"` clears).
    * @param {string | null | undefined} provider
-   * @returns {{ preferredProvider: string | null, collaborationEnabled: boolean }}
    */
   setPreferredProvider(provider) {
-    const raw = provider === null || provider === undefined ? "" : String(provider).trim();
-    const current = this.getSettings();
-    if (!raw || raw.toLowerCase() === "auto") {
-      this.settings = { ...current, preferredProvider: null };
-      this.save();
-      return this.getSettings();
-    }
-    if (!/^[A-Za-z0-9_.-]+$/.test(raw)) {
-      throw new Error(`Invalid provider name: ${raw}`);
-    }
-    this.settings = { ...current, preferredProvider: raw };
-    this.save();
-    return this.getSettings();
+    return this.updateSettings({ preferredProvider: provider === undefined ? null : provider });
   }
 
   /**
    * Persist whether Antigravity × Codex dual-agent collaboration mode is enabled.
    * @param {boolean} enabled
-   * @returns {{ preferredProvider: string | null, collaborationEnabled: boolean }}
    */
   setCollaborationEnabled(enabled) {
-    const current = this.getSettings();
-    this.settings = { ...current, collaborationEnabled: Boolean(enabled) };
-    this.save();
-    return this.getSettings();
+    return this.updateSettings({ collaborationEnabled: Boolean(enabled) });
   }
 
   /**

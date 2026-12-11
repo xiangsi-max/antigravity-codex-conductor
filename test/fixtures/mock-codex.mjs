@@ -45,28 +45,40 @@ async function main() {
     return;
   }
 
+  const startedAtMs = Date.now();
   const stdinPrompt = await readStdin();
   const outputFile = getArgValue("-o") || getArgValue("--output-last-message");
   const schemaPath = getArgValue("--output-schema");
+  const targetDir = getArgValue("-C") || process.cwd();
   const sub = args[1];
 
-  // Record args for test assertions when requested
-  if (process.env.MOCK_CODEX_LOG_ARGS) {
-    fs.appendFileSync(
-      process.env.MOCK_CODEX_LOG_ARGS,
-      JSON.stringify({ args, cwd: process.cwd(), stdinPrompt }) + "\n",
-      "utf8"
-    );
+  function recordInvocation(finishedAtMs) {
+    if (process.env.MOCK_CODEX_LOG_ARGS) {
+      fs.appendFileSync(
+        process.env.MOCK_CODEX_LOG_ARGS,
+        JSON.stringify({
+          args,
+          cwd: process.cwd(),
+          targetDir,
+          stdinPrompt,
+          startedAtMs,
+          finishedAtMs,
+        }) + "\n",
+        "utf8"
+      );
+    }
   }
 
   if (stdinPrompt.includes("SLOW_TASK")) {
     console.log(JSON.stringify({ type: "thread.started", thread_id: "thread-slow-001" }));
     await new Promise((resolve) => setTimeout(resolve, 15000));
+    recordInvocation(Date.now());
     return;
   }
 
   if (stdinPrompt.includes("FAIL_TASK")) {
     console.log(JSON.stringify({ type: "thread.started", thread_id: "thread-fail-001" }));
+    recordInvocation(Date.now());
     console.error("Mock failure triggered by FAIL_TASK");
     process.exit(2);
   }
@@ -106,8 +118,38 @@ async function main() {
     reply = JSON.stringify(reviewObj);
   }
 
+  const touchMatch = stdinPrompt.match(/TOUCH_FILE:([^=\r\n]+)=([^\r\n]*)/);
+  const touchedChanges = [{ path: "src/sample.js", kind: "update" }];
+  if (touchMatch) {
+    const relPath = touchMatch[1].trim();
+    const content = touchMatch[2];
+    const absTarget = path.resolve(targetDir, relPath);
+    fs.mkdirSync(path.dirname(absTarget), { recursive: true });
+    fs.writeFileSync(absTarget, `${content}\n`, "utf8");
+    touchedChanges.unshift({ path: relPath.replace(/\\/g, "/"), kind: "update" });
+  }
+
   console.log(JSON.stringify({ type: "thread.started", thread_id: threadId }));
   console.log(JSON.stringify({ type: "turn.started" }));
+
+  if (stdinPrompt.includes("HEARTBEAT_TASK")) {
+    for (let i = 1; i <= 4; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      console.log(
+        JSON.stringify({
+          type: "item.completed",
+          item: { type: "reasoning", text: `Heartbeat tick ${i}/4` },
+        })
+      );
+    }
+  }
+
+  const delayMatch = stdinPrompt.match(/DELAY_MS:(\d+)/);
+  if (delayMatch) {
+    const ms = Math.max(0, Math.min(10000, Number(delayMatch[1])));
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
   console.log(
     JSON.stringify({
       type: "item.completed",
@@ -126,7 +168,7 @@ async function main() {
       item: {
         type: "file_change",
         status: "completed",
-        changes: [{ path: "src/sample.js", kind: "update" }],
+        changes: touchedChanges,
       },
     })
   );
@@ -150,6 +192,7 @@ async function main() {
     fs.mkdirSync(path.dirname(outputFile), { recursive: true });
     fs.writeFileSync(outputFile, reply, "utf8");
   }
+  recordInvocation(Date.now());
 }
 
 main().catch((err) => {

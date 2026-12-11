@@ -103,15 +103,17 @@ async function main() {
     client.notify("notifications/initialized", {});
 
     const toolList = await client.request("tools/list");
-    assert.equal(toolList.tools.length, 17);
+    assert.equal(toolList.tools.length, 21);
 
     const resList = await client.request("resources/list");
-    assert.equal(resList.resources[0].uri, "ui://codex-conductor/console.html");
+    const uris = resList.resources.map((r) => r.uri);
+    assert.ok(uris.includes("ui://codex-conductor/console.html"));
+    assert.ok(uris.includes("ui://codex-conductor/sidebar.html"));
 
-    const htmlRes = await client.request("resources/read", {
-      uri: "ui://codex-conductor/console.html",
-    });
-    assert.ok(htmlRes.contents[0].text.includes("CodexConductorBridge"));
+    for (const uri of ["ui://codex-conductor/console.html", "ui://codex-conductor/sidebar.html"]) {
+      const htmlRes = await client.request("resources/read", { uri });
+      assert.ok(htmlRes.contents[0].text.includes("CodexConductorBridge"));
+    }
 
     const doc = await client.request("tools/call", {
       name: "codex_doctor",
@@ -131,6 +133,17 @@ async function main() {
       arguments: { enabled: true },
     });
     assert.equal(collabOn.structuredContent.settings.collaborationEnabled, true);
+
+    const asked = await client.request("tools/call", {
+      name: "codex_ask",
+      arguments: {
+        prompt: "Quick smoke check",
+        cwd: REPO_ROOT,
+        syncWaitMs: 6000,
+      },
+    });
+    assert.equal(asked.structuredContent.settled, true);
+    assert.equal(asked.structuredContent.task.status, "completed");
 
     const dispatched = await client.request("tools/call", {
       name: "codex_dispatch",
@@ -181,11 +194,29 @@ async function main() {
     });
     assert.equal(revWait.structuredContent.tasks[0].reviewResult.verdict, "approve");
 
+    const openedStatus = await client.request("tools/call", {
+      name: "codex_open_status",
+      arguments: {},
+    });
+    assert.ok(openedStatus.structuredContent.stats.total >= 5);
+
     const opened = await client.request("tools/call", {
       name: "codex_open_console",
       arguments: {},
     });
-    assert.ok(opened.structuredContent.stats.total >= 4);
+    assert.ok(opened.structuredContent.stats.total >= 5);
+
+    const uiSettings = await client.request("tools/call", {
+      name: "codex_ui_update_settings",
+      arguments: { hideTelemetryContent: true },
+    });
+    assert.equal(uiSettings.structuredContent.settings.hideTelemetryContent, true);
+
+    const clearedTel = await client.request("tools/call", {
+      name: "codex_ui_clear_telemetry",
+      arguments: {},
+    });
+    assert.equal(clearedTel.structuredContent.telemetry.totalRuns, 0);
 
     const setProv = await client.request("tools/call", {
       name: "codex_set_provider",
@@ -211,7 +242,7 @@ async function main() {
     });
     assert.equal(collabOff.structuredContent.settings.collaborationEnabled, false);
 
-    console.log("Smoke test passed: all 17 tools, collaboration toggle, MCP App resource, and Codex lifecycle verified.");
+    console.log("Smoke test passed: all 21 tools, dual UI resources, codex_ask, collaboration toggle, and Codex lifecycle verified.");
   } finally {
     proc.kill();
     fs.rmSync(tmpDir, { recursive: true, force: true });

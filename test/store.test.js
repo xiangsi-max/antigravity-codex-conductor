@@ -62,6 +62,21 @@ test("TaskStore persists preferredProvider and collaborationEnabled independentl
     assert.equal(store2.getSettings().preferredProvider, null);
     assert.equal(store2.getSettings().collaborationEnabled, true);
     assert.equal(store2.setCollaborationEnabled(false).collaborationEnabled, false);
+
+    const updated = store2.updateSettings({
+      defaultEphemeral: true,
+      telemetryEnabled: false,
+      hideTelemetryContent: true,
+    });
+    assert.equal(updated.defaultEphemeral, true);
+    assert.equal(updated.telemetryEnabled, false);
+    assert.equal(updated.hideTelemetryContent, true);
+    assert.equal(updated.collaborationEnabled, false);
+
+    const store3 = new TaskStore({ dataDir: tmpDir });
+    assert.equal(store3.getSettings().defaultEphemeral, true);
+    assert.equal(store3.getSettings().telemetryEnabled, false);
+    assert.equal(store3.getSettings().hideTelemetryContent, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

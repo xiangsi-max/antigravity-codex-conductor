@@ -4,41 +4,63 @@
 const fs = require("fs");
 const path = require("path");
 
+const DEFAULT_UI_DIR = path.resolve(__dirname, "..", "ui");
 const MAX_MCP_APP_HTML_BYTES = 10 * 1024 * 1024;
 
-/** @param {string} code */
-function safeInlineScript(code) {
-  return String(code || "").replace(/<\/script>/gi, "<\\/script>");
+function readUiAsset(baseDir, filename) {
+  const fullPath = path.join(baseDir, filename);
+  return fs.readFileSync(fullPath, "utf8");
 }
 
-/** @param {string} css */
+function safeInlineScript(js) {
+  return String(js || "").replace(/<\/script>/gi, "<\\/script>");
+}
+
 function safeInlineStyle(css) {
   return String(css || "").replace(/<\/style>/gi, "<\\/style>");
 }
 
+function assertByteLimit(html, label) {
+  const byteLen = Buffer.byteLength(html, "utf8");
+  if (byteLen === 0 || byteLen > MAX_MCP_APP_HTML_BYTES) {
+    throw new Error(
+      `[codex-conductor] ${label} HTML exceeds safe size bounds (${byteLen} bytes)`
+    );
+  }
+  return html;
+}
+
 /**
- * Assemble a self-contained single-file HTML document for `ui://codex-conductor/console.html`.
- * @param {{ baseDir?: string }} [opts]
+ * Builds the standalone, zero-external-network HTML document for the 4-tab
+ * global Antigravity × Codex Conductor Console MCP App.
+ *
+ * @param {{ baseDir?: string }} [options]
  * @returns {string}
  */
-function buildConsoleHtml(opts = {}) {
-  const uiDir = opts.baseDir || path.join(__dirname, "..", "ui");
-  const css = fs.readFileSync(path.join(uiDir, "console.css"), "utf8");
-  const bridgeJs = fs.readFileSync(path.join(uiDir, "bridge.js"), "utf8");
-  const consoleJs = fs.readFileSync(path.join(uiDir, "console.js"), "utf8");
+function buildConsoleHtml(options = {}) {
+  const baseDir = options.baseDir || DEFAULT_UI_DIR;
+  const css = readUiAsset(baseDir, "console.css");
+  const orbJs = readUiAsset(baseDir, "orb.js");
+  const bridgeJs = readUiAsset(baseDir, "bridge.js");
+  const consoleJs = readUiAsset(baseDir, "console.js");
 
-  const html = `<!DOCTYPE html>
+  const html = `<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
+  <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Codex Conductor</title>
+  <title>Codex Conductor — Dashboard</title>
   <style>
 ${safeInlineStyle(css)}
   </style>
 </head>
 <body>
-  <div id="app"></div>
+  <div id="app" class="app-root">
+    <div class="boot-state">Connecting to Codex Conductor…</div>
+  </div>
+  <script>
+${safeInlineScript(orbJs)}
+  </script>
   <script>
 ${safeInlineScript(bridgeJs)}
   </script>
@@ -46,16 +68,58 @@ ${safeInlineScript(bridgeJs)}
 ${safeInlineScript(consoleJs)}
   </script>
 </body>
-</html>`;
+</html>
+`;
 
-  const byteLen = Buffer.byteLength(html, "utf8");
-  if (byteLen === 0 || byteLen > MAX_MCP_APP_HTML_BYTES) {
-    throw new Error(`Console MCP App HTML out of size bounds: ${byteLen} bytes`);
-  }
-  return html;
+  return assertByteLimit(html, "Console");
+}
+
+/**
+ * Builds the standalone, zero-external-network HTML document for the minimalist
+ * right-pane Codex Status sidebar MCP App.
+ *
+ * @param {{ baseDir?: string }} [options]
+ * @returns {string}
+ */
+function buildSidebarHtml(options = {}) {
+  const baseDir = options.baseDir || DEFAULT_UI_DIR;
+  const css = readUiAsset(baseDir, "sidebar.css");
+  const orbJs = readUiAsset(baseDir, "orb.js");
+  const bridgeJs = readUiAsset(baseDir, "bridge.js");
+  const sidebarJs = readUiAsset(baseDir, "sidebar.js");
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Codex Status</title>
+  <style>
+${safeInlineStyle(css)}
+  </style>
+</head>
+<body>
+  <div id="app" class="cs-root">
+    <div class="boot-state">Connecting to Codex Status…</div>
+  </div>
+  <script>
+${safeInlineScript(orbJs)}
+  </script>
+  <script>
+${safeInlineScript(bridgeJs)}
+  </script>
+  <script>
+${safeInlineScript(sidebarJs)}
+  </script>
+</body>
+</html>
+`;
+
+  return assertByteLimit(html, "Sidebar");
 }
 
 module.exports = {
   buildConsoleHtml,
-  MAX_MCP_APP_HTML_BYTES,
+  buildSidebarHtml,
+  MAX_MCP_APP_HTML_BYTES
 };

@@ -52,15 +52,17 @@ test("TaskManager dispatch, wait, resume, fork, and structured review end-to-end
   execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir, stdio: "ignore" });
   execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "ignore" });
   fs.writeFileSync(path.join(repoDir, "app.js"), "console.log('v1');\n", "utf8");
+  fs.writeFileSync(path.join(repoDir, "preexisting.txt"), "clean\n", "utf8");
   execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "ignore" });
   execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });
-  fs.writeFileSync(path.join(repoDir, "app.js"), "console.log('v2');\n", "utf8");
+  // Pre-existing dirty file before task starts must NOT leak into task's scoped diff
+  fs.writeFileSync(path.join(repoDir, "preexisting.txt"), "dirty-before-task\n", "utf8");
 
   try {
     const { manager, logFile } = createTestManager(tmpDir);
 
     const t1 = await manager.dispatch({
-      prompt: "Build feature X",
+      prompt: "Build feature X\nTOUCH_FILE:app.js=console.log('v2');",
       cwd: repoDir,
       role: "implementer",
       worktree: true,
@@ -70,6 +72,8 @@ test("TaskManager dispatch, wait, resume, fork, and structured review end-to-end
     assert.equal(w1.tasks[0].status, "completed");
     assert.equal(w1.tasks[0].codexThreadId, "thread-exec-001");
     assert.equal(w1.tasks[0].commandsRunCount, 1);
+    assert.ok(w1.tasks[0].gitDelta.allTouchedFiles.includes("app.js"));
+    assert.ok(!w1.tasks[0].gitDelta.allTouchedFiles.includes("preexisting.txt"));
 
     const t2 = await manager.resume({ taskId: t1.taskId, prompt: "Fix test failure" });
     const w2 = await manager.waitForTasks({ taskIds: [t2.taskId], mode: "all", timeoutMs: 8000 });
@@ -88,7 +92,9 @@ test("TaskManager dispatch, wait, resume, fork, and structured review end-to-end
 
     const diff = await manager.getTaskDiff(t1.taskId);
     assert.equal(diff.available, true);
+    assert.equal(diff.scoped, true);
     assert.match(diff.patch, /console\.log\('v2'\)/);
+    assert.ok(!/dirty-before-task/.test(diff.patch));
 
     // Verify CLI flags: resume & fork must NOT include -C or -s or --approve-for-me
     const invocations = fs
@@ -101,7 +107,8 @@ test("TaskManager dispatch, wait, resume, fork, and structured review end-to-end
     assert.ok(resumeCall && !resumeCall.args.includes("-C") && !resumeCall.args.includes("-s"));
     assert.ok(forkCall && !forkCall.args.includes("-C") && !forkCall.args.includes("-s"));
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 80));
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); } catch {}
   }
 });
 
@@ -119,7 +126,7 @@ test("TaskManager cancelTask terminates slow worker cleanly", async () => {
     assert.equal(res.cancelled, true);
     assert.equal(res.task.status, "cancelled");
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); } catch {}
   }
 });
 
@@ -149,7 +156,8 @@ test("TaskManager dispatch passes -c model_provider when provider is specified",
     const idx = invocations[0].args.indexOf('model_provider="custom"');
     assert.ok(idx > 0 && invocations[0].args[idx - 1] === "-c");
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 80));
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); } catch {}
   }
 });
 
@@ -180,6 +188,139 @@ test("TaskManager uses store preferredProvider unless overridden explicitly", as
     assert.ok(invocations[0].args.includes('model_provider="magpie"'));
     assert.ok(invocations[1].args.includes('model_provider="custom"'));
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 80));
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); } catch {}
+  }
+});
+
+test("TaskManager serializes same-repo non-worktree writes via write lock while worktree tasks run concurrently", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-lock-"));
+  const repoDir = path.join(tmpDir, "repo");
+  fs.mkdirSync(repoDir, { recursive: true });
+  execFileSync("git", ["init"], { cwd: repoDir, stdio: "ignore" });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir, stdio: "ignore" });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "ignore" });
+  fs.writeFileSync(path.join(repoDir, "base.txt"), "base\n", "utf8");
+  execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });
+
+  try {
+    const { manager, logFile } = createTestManager(tmpDir);
+
+    // Unisolated concurrent workspace-write tasks must run sequentially (no interval overlap)
+    const [s1, s2] = await Promise.all([
+      manager.dispatch({ prompt: "Seq 1\nDELAY_MS:260", cwd: repoDir, role: "implementer", worktree: false }),
+      manager.dispatch({ prompt: "Seq 2\nDELAY_MS:260", cwd: repoDir, role: "implementer", worktree: false }),
+    ]);
+    await manager.waitForTasks({ taskIds: [s1.taskId, s2.taskId], mode: "all", timeoutMs: 10000 });
+
+    const seqCalls = fs
+      .readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.equal(seqCalls.length, 2);
+    const seqNoOverlap =
+      seqCalls[0].finishedAtMs <= seqCalls[1].startedAtMs + 25 ||
+      seqCalls[1].finishedAtMs <= seqCalls[0].startedAtMs + 25;
+    assert.ok(seqNoOverlap, "Unisolated workspace-write workers must serialize on write lock");
+
+    // Worktree-isolated tasks must run concurrently (intervals overlap)
+    const [w1, w2] = await Promise.all([
+      manager.dispatch({ prompt: "Wt 1\nDELAY_MS:500", cwd: repoDir, role: "implementer", worktree: true }),
+      manager.dispatch({ prompt: "Wt 2\nDELAY_MS:500", cwd: repoDir, role: "implementer", worktree: true }),
+    ]);
+    await manager.waitForTasks({ taskIds: [w1.taskId, w2.taskId], mode: "all", timeoutMs: 10000 });
+
+    const allCalls = fs
+      .readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    const wtCalls = allCalls.slice(2);
+    assert.equal(wtCalls.length, 2);
+    const wtOverlap =
+      wtCalls[0].startedAtMs < wtCalls[1].finishedAtMs &&
+      wtCalls[1].startedAtMs < wtCalls[0].finishedAtMs;
+    assert.ok(wtOverlap, "Worktree-isolated workers must execute concurrently");
+  } finally {
+    await new Promise((r) => setTimeout(r, 80));
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); } catch {}
+  }
+});
+
+test("TaskManager resets idle timeout on activity, kills silent stalls, and respects --ephemeral + ask()", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-idle-ask-"));
+  try {
+    const { store, manager, logFile } = createTestManager(tmpDir);
+
+    // 1. Heartbeat task emits 4 events ~120ms apart (~480ms total) and survives idleTimeoutMs: 360
+    const hb = await manager.dispatch({
+      prompt: "HEARTBEAT_TASK keep alive",
+      cwd: tmpDir,
+      role: "reviewer",
+      idleTimeoutMs: 360,
+    });
+    const hbWait = await manager.waitForTasks({ taskIds: [hb.taskId], mode: "all", timeoutMs: 8000 });
+    assert.equal(hbWait.tasks[0].status, "completed");
+
+    // 2. Silent SLOW_TASK exceeds idleTimeoutMs: 280 and fails with inactivity message
+    const stalled = await manager.dispatch({
+      prompt: "SLOW_TASK silent",
+      cwd: tmpDir,
+      role: "reviewer",
+      idleTimeoutMs: 280,
+    });
+    const stallWait = await manager.waitForTasks({ taskIds: [stalled.taskId], mode: "all", timeoutMs: 8000 });
+    assert.equal(stallWait.tasks[0].status, "failed");
+    assert.match(stallWait.tasks[0].error, /inactivity/i);
+
+    // 3. --ephemeral flag honored from per-task arg and global store setting
+    const ephTask = await manager.dispatch({
+      prompt: "Ephemeral one-off",
+      cwd: tmpDir,
+      role: "reviewer",
+      ephemeral: true,
+    });
+    await manager.waitForTasks({ taskIds: [ephTask.taskId], mode: "all", timeoutMs: 5000 });
+
+    store.updateSettings({ defaultEphemeral: true });
+    const askFast = await manager.ask({
+      prompt: "Fast sync question",
+      cwd: tmpDir,
+      syncWaitMs: 5000,
+    });
+    assert.equal(askFast.settled, true);
+    assert.equal(askFast.timedOut, false);
+    assert.equal(askFast.task.status, "completed");
+
+    // 4. Slow ask() hands back active taskId when syncWaitMs expires, then settles
+    const askSlow = await manager.ask({
+      prompt: "Slow async fallback\nDELAY_MS:600",
+      cwd: tmpDir,
+      syncWaitMs: 120,
+    });
+    assert.equal(askSlow.settled, false);
+    assert.equal(askSlow.timedOut, true);
+    assert.ok(askSlow.task.taskId);
+    const settledAfter = await manager.waitForTasks({
+      taskIds: [askSlow.task.taskId],
+      mode: "all",
+      timeoutMs: 8000,
+    });
+    assert.equal(settledAfter.tasks[0].status, "completed");
+
+    const calls = fs
+      .readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    const ephCall = calls.find((c) => c.stdinPrompt.includes("Ephemeral one-off"));
+    const askCall = calls.find((c) => c.stdinPrompt.includes("Fast sync question"));
+    assert.ok(ephCall && ephCall.args.includes("--ephemeral"));
+    assert.ok(askCall && askCall.args.includes("--ephemeral"));
+  } finally {
+    await new Promise((r) => setTimeout(r, 80));
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); } catch {}
   }
 });

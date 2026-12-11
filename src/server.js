@@ -2,13 +2,19 @@
 // @ts-check
 "use strict";
 
+const fs = require("fs");
+const path = require("path");
+
 const { TaskStore } = require("./store");
+const { TelemetryStore } = require("./telemetry");
 const { TaskManager } = require("./task-manager");
 const { inspectCodexHealth } = require("./codex-resolver");
-const { buildConsoleHtml } = require("./ui-builder");
+const { buildConsoleHtml, buildSidebarHtml } = require("./ui-builder");
 const { truncateText } = require("./event-parser");
 
-const APP_RESOURCE_URI = "ui://codex-conductor/console.html";
+const SIDEBAR_RESOURCE_URI = "ui://codex-conductor/sidebar.html";
+const CONSOLE_RESOURCE_URI = "ui://codex-conductor/console.html";
+const APP_RESOURCE_URI = CONSOLE_RESOURCE_URI;
 const APP_MIME_TYPE = "text/html;profile=mcp-app";
 const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   "2025-11-25",
@@ -17,6 +23,15 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   "2024-11-05",
 ]);
 const MAX_RESULT_TEXT_CHARS = 24000;
+
+/**
+ * Determine whether `openWorldHint` should be true (defaults to `false` for strict sandbox compatibility).
+ * @param {Record<string, string | undefined>} [env]
+ */
+function isOpenWorldHintEnabled(env = process.env) {
+  const v = String(env.CODEX_OPEN_WORLD_HINT || "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes";
+}
 
 /**
  * Summarize a task cleanly without overflowing CallToolResult size limits.
@@ -32,6 +47,7 @@ function sanitizeTaskSummary(task, opts = {}) {
     roleLabel: task.roleLabel,
     title: task.title,
     status: task.status,
+    phase: task.phase || task.status,
     cwd: task.cwd,
     worktreePath: task.worktreePath,
     sandbox: task.sandbox,
@@ -49,6 +65,7 @@ function sanitizeTaskSummary(task, opts = {}) {
     finishedAt: task.finishedAt,
     usage: task.usage,
     filesChanged: task.filesChanged || [],
+    gitDelta: task.gitDelta || null,
     commandsRunCount: task.commandsRunCount || 0,
     eventsCount: task.eventsCount || 0,
     lastMessage: truncateText(task.lastMessage || "", MAX_RESULT_TEXT_CHARS),
@@ -66,17 +83,21 @@ function sanitizeTaskSummary(task, opts = {}) {
  * @param {{
  *   dataDir?: string,
  *   store?: TaskStore,
+ *   telemetry?: TelemetryStore,
  *   taskManager?: TaskManager,
  *   healthInspector?: (opts?: any) => Promise<any>,
  *   version?: string,
  *   uiBaseDir?: string,
+ *   openWorldHint?: boolean,
  * }} [opts]
  */
 function createConductorServer(opts = {}) {
-  const version = String(opts.version || "0.1.0");
+  const version = String(opts.version || "0.5.0");
   const store = opts.store || new TaskStore({ dataDir: opts.dataDir });
-  const taskManager = opts.taskManager || new TaskManager({ store });
+  const telemetry = opts.telemetry || new TelemetryStore({ dataDir: store.dataDir });
+  const taskManager = opts.taskManager || new TaskManager({ store, telemetry });
   const healthInspector = opts.healthInspector || inspectCodexHealth;
+  const openWorld = typeof opts.openWorldHint === "boolean" ? opts.openWorldHint : isOpenWorldHintEnabled();
   let cachedHealth = null;
   let cachedHealthAt = 0;
 
@@ -100,7 +121,7 @@ function createConductorServer(opts = {}) {
       name: "codex_doctor",
       title: "Codex Environment Doctor",
       description:
-        "Inspect local OpenAI Codex CLI installation, Windows shim/binary resolution, authentication status, Git availability, and supported subcommands (exec, review, resume, fork, worktree, output-schema).",
+        "Inspect local OpenAI Codex CLI installation, Windows shim/binary resolution, authentication/relay providers, local port readiness, collaboration mode, Git availability, and supported subcommands.",
       inputSchema: {
         type: "object",
         properties: {
@@ -108,12 +129,63 @@ function createConductorServer(opts = {}) {
         },
         additionalProperties: false,
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    {
+      name: "codex_ask",
+      title: "Ask Codex (Fast Read-Only Consultation)",
+      description:
+        "Fast read-only consultation, architectural second opinion, or root-cause analysis (`sandbox='read-only'`). Waits up to `syncWaitMs` (default 45s) so short questions finish in 1 call; automatically hands off to background `running` state if `syncWaitMs` expires.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          prompt: { type: "string", description: "Question or analysis prompt for Codex." },
+          cwd: { type: "string", description: "Working directory (repository root)." },
+          role: {
+            type: "string",
+            enum: ["second_opinion", "reviewer", "debugger", "custom"],
+            description: "Read-only role preset (default: second_opinion).",
+          },
+          title: { type: "string" },
+          model: { type: "string" },
+          provider: { type: "string", description: "Optional custom model_provider name." },
+          reasoningEffort: { type: "string", enum: ["low", "medium", "high"] },
+          files: { type: "array", items: { type: "string" } },
+          extraContext: { type: "string" },
+          ephemeral: { type: "boolean", description: "Run without persisting session to Codex history." },
+          syncWaitMs: {
+            type: "integer",
+            minimum: 0,
+            maximum: 150000,
+            description: "Sync wait budget in ms before returning background taskId (default: 45000).",
+          },
+          idleTimeoutMs: {
+            type: "integer",
+            minimum: 0,
+            description: "Kill hung worker after N ms with no output (0 disables).",
+          },
+          skipGitRepoCheck: { type: "boolean" },
+        },
+        required: ["prompt"],
+        additionalProperties: false,
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: openWorld,
+      },
     },
     {
       name: "codex_dispatch",
       title: "Dispatch Codex Worker",
       description:
-        "Launch an asynchronous Codex CLI worker (`codex exec`) with a specialized role preset (`implementer`, `refactorer`, `reviewer`, `debugger`, `second_opinion`, `custom`), sandbox policy, and optional isolated `--worktree`. Returns immediately with `taskId` so Antigravity can work in parallel or wait with `codex_wait`.",
+        "Launch a Codex CLI worker (`codex exec`) with a role preset (`implementer`, `refactorer`, `reviewer`, `debugger`, `second_opinion`, `custom`), sandbox policy, and optional isolated `--worktree`. Unisolated writes serialize per Git root automatically. Optional `syncWaitMs` waits briefly before returning background `taskId`.",
       inputSchema: {
         type: "object",
         properties: {
@@ -164,6 +236,18 @@ function createConductorServer(opts = {}) {
             items: { type: "string" },
             description: "Optional image file paths (-i) attached to the prompt.",
           },
+          ephemeral: { type: "boolean", description: "Pass --ephemeral to avoid polluting Codex history." },
+          syncWaitMs: {
+            type: "integer",
+            minimum: 0,
+            maximum: 150000,
+            description: "Optional sync wait ms (0 = immediate async dispatch).",
+          },
+          idleTimeoutMs: {
+            type: "integer",
+            minimum: 0,
+            description: "Optional inactivity timeout override in ms.",
+          },
           skipGitRepoCheck: { type: "boolean", description: "Allow running outside a Git repository." },
           outputSchema: {
             type: "object",
@@ -172,6 +256,12 @@ function createConductorServer(opts = {}) {
         },
         required: ["prompt"],
         additionalProperties: false,
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: openWorld,
       },
     },
     {
@@ -203,6 +293,12 @@ function createConductorServer(opts = {}) {
         required: ["taskIds"],
         additionalProperties: false,
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     {
       name: "codex_resume",
@@ -224,12 +320,20 @@ function createConductorServer(opts = {}) {
           },
           reasoningEffort: { type: "string", enum: ["low", "medium", "high"] },
           worktree: { type: "boolean" },
+          syncWaitMs: { type: "integer", minimum: 0, maximum: 150000 },
+          idleTimeoutMs: { type: "integer", minimum: 0 },
           skipGitRepoCheck: { type: "boolean" },
           images: { type: "array", items: { type: "string" } },
           outputSchema: { type: "object" },
         },
         required: ["prompt"],
         additionalProperties: false,
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: openWorld,
       },
     },
     {
@@ -252,12 +356,20 @@ function createConductorServer(opts = {}) {
           },
           reasoningEffort: { type: "string", enum: ["low", "medium", "high"] },
           worktree: { type: "boolean" },
+          syncWaitMs: { type: "integer", minimum: 0, maximum: 150000 },
+          idleTimeoutMs: { type: "integer", minimum: 0 },
           skipGitRepoCheck: { type: "boolean" },
           images: { type: "array", items: { type: "string" } },
           outputSchema: { type: "object" },
         },
         required: ["prompt"],
         additionalProperties: false,
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: openWorld,
       },
     },
     {
@@ -284,25 +396,40 @@ function createConductorServer(opts = {}) {
             description: "Optional custom model_provider name from ~/.codex/config.toml (e.g. CC Switch provider).",
           },
           reasoningEffort: { type: "string", enum: ["low", "medium", "high"] },
+          ephemeral: { type: "boolean" },
+          syncWaitMs: { type: "integer", minimum: 0, maximum: 150000 },
+          idleTimeoutMs: { type: "integer", minimum: 0 },
           skipGitRepoCheck: { type: "boolean" },
         },
         additionalProperties: false,
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: openWorld,
       },
     },
     {
       name: "codex_status",
       title: "Get Codex Task Status & Diff",
       description:
-        "Inspect detailed status, thread ID, recent timeline events, handoff summary, and optional git status/diff for a specific Codex task.",
+        "Inspect detailed status, live phase, thread ID, recent timeline events, handoff summary, and scoped git delta/diff for a specific Codex task.",
       inputSchema: {
         type: "object",
         properties: {
           taskId: { type: "string", description: "Conductor taskId." },
           includeEvents: { type: "boolean", description: "Include recent event timeline (default: true)." },
-          includeDiff: { type: "boolean", description: "Include read-only git status/diff (default: false)." },
+          includeDiff: { type: "boolean", description: "Include scoped read-only git status/diff (default: false)." },
         },
         required: ["taskId"],
         additionalProperties: false,
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
       },
     },
     {
@@ -314,17 +441,23 @@ function createConductorServer(opts = {}) {
         properties: {
           status: {
             type: "string",
-            enum: ["all", "running", "completed", "failed", "cancelled", "interrupted"],
+            enum: ["all", "queued", "running", "completed", "failed", "cancelled", "interrupted"],
           },
           limit: { type: "integer", minimum: 1, maximum: 100 },
         },
         additionalProperties: false,
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     {
       name: "codex_cancel",
       title: "Cancel Codex Task",
-      description: "Terminate a running Codex worker process tree cleanly.",
+      description: "Terminate a running or queued Codex worker process tree cleanly.",
       inputSchema: {
         type: "object",
         properties: {
@@ -333,6 +466,12 @@ function createConductorServer(opts = {}) {
         },
         required: ["taskId"],
         additionalProperties: false,
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
       },
     },
     {
@@ -349,6 +488,12 @@ function createConductorServer(opts = {}) {
           },
         },
         additionalProperties: false,
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
       },
     },
     {
@@ -367,12 +512,43 @@ function createConductorServer(opts = {}) {
         required: ["enabled"],
         additionalProperties: false,
       },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    {
+      name: "codex_open_status",
+      title: "Codex Status",
+      description:
+        "Open the minimalist right-pane Codex Status view showing live 7-state particle orb, Collaboration Mode toggle, provider selector, active worker switcher, and step timeline.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          taskId: { type: "string", description: "Optional taskId to focus." },
+        },
+        additionalProperties: false,
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { resourceUri: SIDEBAR_RESOURCE_URI },
+        "com.google.antigravity/ui": {
+          entrypoints: [{ type: "aux_pane", title: "Codex Status" }],
+        },
+      },
     },
     {
       name: "codex_open_console",
       title: "Codex Conductor",
       description:
-        "Open the live Codex Conductor side-pane or full-page MCP App console to inspect active workers, Codex thread IDs, event timelines, touched files, and structured cross-review findings. All parameters are optional.",
+        "Open the full Codex Conductor Monitor dashboard (KPIs, 7-day trends, parallel workers, scoped git delta, structured cross-review findings, provider & privacy settings, and health diagnostics). All parameters are optional.",
       inputSchema: {
         type: "object",
         properties: {
@@ -380,12 +556,18 @@ function createConductorServer(opts = {}) {
         },
         additionalProperties: false,
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       _meta: {
-        ui: { resourceUri: APP_RESOURCE_URI },
+        ui: { resourceUri: CONSOLE_RESOURCE_URI },
         "com.google.antigravity/ui": {
           entrypoints: [
-            { type: "aux_pane", title: "Codex Conductor" },
             { type: "global", title: "Codex Conductor" },
+            { type: "aux_pane", title: "Codex Monitor" },
           ],
         },
       },
@@ -394,7 +576,7 @@ function createConductorServer(opts = {}) {
     {
       name: "codex_ui_snapshot",
       title: "UI Snapshot",
-      description: "App-only snapshot of Codex health, task queue, selected task detail, and git diff.",
+      description: "App-only snapshot of Codex health, telemetry, task queue, selected task detail, and git diff.",
       inputSchema: {
         type: "object",
         properties: {
@@ -402,9 +584,8 @@ function createConductorServer(opts = {}) {
         },
         additionalProperties: false,
       },
-      _meta: {
-        ui: { visibility: ["app"] },
-      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "codex_ui_cancel_task",
@@ -418,9 +599,8 @@ function createConductorServer(opts = {}) {
         required: ["taskId"],
         additionalProperties: false,
       },
-      _meta: {
-        ui: { visibility: ["app"] },
-      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "codex_ui_clear_finished",
@@ -431,9 +611,8 @@ function createConductorServer(opts = {}) {
         properties: {},
         additionalProperties: false,
       },
-      _meta: {
-        ui: { visibility: ["app"] },
-      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "codex_ui_set_provider",
@@ -446,9 +625,8 @@ function createConductorServer(opts = {}) {
         },
         additionalProperties: false,
       },
-      _meta: {
-        ui: { visibility: ["app"] },
-      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "codex_ui_set_collab_mode",
@@ -462,30 +640,60 @@ function createConductorServer(opts = {}) {
         required: ["enabled"],
         additionalProperties: false,
       },
-      _meta: {
-        ui: { visibility: ["app"] },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "codex_ui_update_settings",
+      title: "UI Update Settings",
+      description: "App-only tool to persist ephemeral/telemetry privacy toggles.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          defaultEphemeral: { type: "boolean" },
+          telemetryEnabled: { type: "boolean" },
+          hideTelemetryContent: { type: "boolean" },
+        },
+        additionalProperties: false,
       },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "codex_ui_clear_telemetry",
+      title: "UI Clear Telemetry",
+      description: "App-only tool to clear local JSONL telemetry history.",
+      inputSchema: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ["app"] } },
     },
   ];
 
   const resources = [
     {
-      uri: APP_RESOURCE_URI,
-      name: "Codex Conductor Console",
-      description: "Live interactive console for Antigravity × OpenAI Codex worker orchestration and cross-model review.",
+      uri: SIDEBAR_RESOURCE_URI,
+      name: "Codex Status Sidebar",
+      description: "Minimalist right-pane execution monitor with 7-state particle orb and step timeline.",
       mimeType: APP_MIME_TYPE,
-      _meta: {
-        ui: {
-          prefersBorder: false,
-        },
-      },
+      _meta: { ui: { prefersBorder: false } },
+    },
+    {
+      uri: CONSOLE_RESOURCE_URI,
+      name: "Codex Conductor Monitor",
+      description: "Full global dashboard for Antigravity × OpenAI Codex orchestration, telemetry, diffs, and reviews.",
+      mimeType: APP_MIME_TYPE,
+      _meta: { ui: { prefersBorder: false } },
     },
   ];
 
   async function buildUiSnapshot(selectedId) {
     const health = await getHealth(false);
     const allTasks = store.listTasks({ limit: 50 });
-    const running = allTasks.filter((t) => t.status === "running").length;
+    const running = allTasks.filter((t) => t.status === "running" || t.status === "queued").length;
     const chosenId =
       selectedId && store.getTask(selectedId)
         ? selectedId
@@ -501,8 +709,10 @@ function createConductorServer(opts = {}) {
       }
     }
     return {
+      version,
       health,
       settings: store.getSettings(),
+      telemetry: telemetry.summarize({ days: 7 }),
       stats: { total: allTasks.length, running },
       tasks: allTasks.map((t) => sanitizeTaskSummary(t, { includeEvents: false })),
       selectedTaskId: chosenId,
@@ -523,6 +733,19 @@ function createConductorServer(opts = {}) {
       isError: true,
       content: [{ type: "text", text: `Error: ${message}` }],
     };
+  }
+
+  function formatTaskOutcomeText(prefix, task, settled) {
+    const s = sanitizeTaskSummary(task, { includeEvents: false });
+    if (!settled) {
+      return `${prefix} ${s.taskId} [${s.status}] (phase=${s.phase}, sandbox=${s.sandbox}${s.worktree ? ", worktree=true" : ""}${s.codexThreadId ? `, thread=${s.codexThreadId}` : ""}). Use codex_wait or codex_status to track completion.`;
+    }
+    return [
+      `${prefix} ${s.taskId} [${s.status}]${s.codexThreadId ? ` thread=${s.codexThreadId}` : ""}`,
+      s.lastMessage ? `\n${s.lastMessage}` : s.error ? `\nError: ${s.error}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
   }
 
   async function handleToolCall(name, args) {
@@ -572,12 +795,26 @@ function createConductorServer(opts = {}) {
       return null;
     };
 
+    if (name === "codex_ask") {
+      const blocked = requireCollabMode();
+      if (blocked) return blocked;
+      const res = await taskManager.ask(args);
+      const sanitized = sanitizeTaskSummary(res.task);
+      return okResult(
+        formatTaskOutcomeText("Codex consultation", res.task, res.settled),
+        { settled: res.settled, timedOut: res.timedOut, task: sanitized }
+      );
+    }
+
     if (name === "codex_dispatch") {
       const blocked = requireCollabMode();
       if (blocked) return blocked;
-      const task = await taskManager.dispatch(args);
-      const summary = `Dispatched Codex ${task.roleLabel} task ${task.taskId} (sandbox=${task.sandbox}${task.worktree ? ", worktree=true" : ""}, pid=${task.pid}). Use codex_wait or codex_status to track completion.`;
-      return okResult(summary, { task: sanitizeTaskSummary(task) });
+      const spawned = await taskManager.dispatch(args);
+      const res = await taskManager.maybeSyncWait(spawned, args.syncWaitMs);
+      return okResult(
+        formatTaskOutcomeText(`Dispatched Codex ${spawned.roleLabel} task`, res.task, res.settled),
+        { settled: res.settled, timedOut: res.timedOut, task: sanitizeTaskSummary(res.task) }
+      );
     }
 
     if (name === "codex_wait") {
@@ -594,25 +831,34 @@ function createConductorServer(opts = {}) {
     if (name === "codex_resume") {
       const blocked = requireCollabMode();
       if (blocked) return blocked;
-      const task = await taskManager.resume(args);
-      const summary = `Resumed Codex thread ${task.parentThreadId} as task ${task.taskId} (pid=${task.pid}).`;
-      return okResult(summary, { task: sanitizeTaskSummary(task) });
+      const spawned = await taskManager.resume(args);
+      const res = await taskManager.maybeSyncWait(spawned, args.syncWaitMs);
+      return okResult(
+        formatTaskOutcomeText(`Resumed Codex thread ${spawned.parentThreadId} as`, res.task, res.settled),
+        { settled: res.settled, timedOut: res.timedOut, task: sanitizeTaskSummary(res.task) }
+      );
     }
 
     if (name === "codex_fork") {
       const blocked = requireCollabMode();
       if (blocked) return blocked;
-      const task = await taskManager.fork(args);
-      const summary = `Forked Codex thread ${task.parentThreadId} into new task ${task.taskId} (pid=${task.pid}).`;
-      return okResult(summary, { task: sanitizeTaskSummary(task) });
+      const spawned = await taskManager.fork(args);
+      const res = await taskManager.maybeSyncWait(spawned, args.syncWaitMs);
+      return okResult(
+        formatTaskOutcomeText(`Forked Codex thread ${spawned.parentThreadId} into`, res.task, res.settled),
+        { settled: res.settled, timedOut: res.timedOut, task: sanitizeTaskSummary(res.task) }
+      );
     }
 
     if (name === "codex_review") {
       const blocked = requireCollabMode();
       if (blocked) return blocked;
-      const task = await taskManager.review(args);
-      const summary = `Started Codex cross-model review task ${task.taskId} (${task.roleLabel}, pid=${task.pid}). Use codex_wait to collect findings.`;
-      return okResult(summary, { task: sanitizeTaskSummary(task) });
+      const spawned = await taskManager.review(args);
+      const res = await taskManager.maybeSyncWait(spawned, args.syncWaitMs);
+      return okResult(
+        formatTaskOutcomeText(`Codex cross-model review (${spawned.roleLabel})`, res.task, res.settled),
+        { settled: res.settled, timedOut: res.timedOut, task: sanitizeTaskSummary(res.task) }
+      );
     }
 
     if (name === "codex_status") {
@@ -632,9 +878,11 @@ function createConductorServer(opts = {}) {
       const shouldShowNotable =
         notableEvents.length > 0 &&
         (sanitized.status === "running" || sanitized.status === "failed" || notableEvents.some((l) => l.startsWith("- [error]")));
+      const touched = sanitized.gitDelta?.allTouchedFiles;
       const text = [
-        `Task ${sanitized.taskId}: ${sanitized.status} (${sanitized.roleLabel})`,
+        `Task ${sanitized.taskId}: ${sanitized.status} (phase=${sanitized.phase}, ${sanitized.roleLabel})`,
         sanitized.codexThreadId ? `Thread ID: ${sanitized.codexThreadId}` : "",
+        Array.isArray(touched) && touched.length > 0 ? `Delta files: ${touched.join(", ")}` : "",
         sanitized.lastMessage ? `\n${sanitized.lastMessage}` : sanitized.error ? `\nError: ${sanitized.error}` : "",
         shouldShowNotable ? `\nRecent events:\n${notableEvents.join("\n")}` : "",
       ]
@@ -681,10 +929,18 @@ function createConductorServer(opts = {}) {
       );
     }
 
+    if (name === "codex_open_status") {
+      const snap = await buildUiSnapshot(args.taskId ? String(args.taskId) : "");
+      return okResult(
+        `Opened Codex Status sidebar (${snap.stats.total} tasks, ${snap.stats.running} running).`,
+        snap
+      );
+    }
+
     if (name === "codex_open_console") {
       const snap = await buildUiSnapshot(args.taskId ? String(args.taskId) : "");
       return okResult(
-        `Opened Codex Conductor console (${snap.stats.total} tasks, ${snap.stats.running} running).`,
+        `Opened Codex Conductor monitor (${snap.stats.total} tasks, ${snap.stats.running} running).`,
         snap
       );
     }
@@ -717,6 +973,18 @@ function createConductorServer(opts = {}) {
       store.setCollaborationEnabled(Boolean(args.enabled));
       const snap = await buildUiSnapshot("");
       return okResult("collab_mode_updated", snap);
+    }
+
+    if (name === "codex_ui_update_settings") {
+      store.updateSettings(args);
+      const snap = await buildUiSnapshot("");
+      return okResult("settings_updated", snap);
+    }
+
+    if (name === "codex_ui_clear_telemetry") {
+      telemetry.clear();
+      const snap = await buildUiSnapshot("");
+      return okResult("telemetry_cleared", snap);
     }
 
     return null;
@@ -775,27 +1043,44 @@ function createConductorServer(opts = {}) {
 
     if (method === "resources/read") {
       const uri = String(params.uri || "").trim();
-      if (uri !== APP_RESOURCE_URI) {
+      if (uri === SIDEBAR_RESOURCE_URI) {
+        const html = buildSidebarHtml({ baseDir: opts.uiBaseDir });
         return {
           jsonrpc: "2.0",
           id,
-          error: { code: -32002, message: `Resource not found: ${uri}` },
+          result: {
+            contents: [
+              {
+                uri: SIDEBAR_RESOURCE_URI,
+                mimeType: APP_MIME_TYPE,
+                text: html,
+                _meta: { ui: { prefersBorder: false } },
+              },
+            ],
+          },
         };
       }
-      const html = buildConsoleHtml({ baseDir: opts.uiBaseDir });
+      if (uri === CONSOLE_RESOURCE_URI) {
+        const html = buildConsoleHtml({ baseDir: opts.uiBaseDir });
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            contents: [
+              {
+                uri: CONSOLE_RESOURCE_URI,
+                mimeType: APP_MIME_TYPE,
+                text: html,
+                _meta: { ui: { prefersBorder: false } },
+              },
+            ],
+          },
+        };
+      }
       return {
         jsonrpc: "2.0",
         id,
-        result: {
-          contents: [
-            {
-              uri: APP_RESOURCE_URI,
-              mimeType: APP_MIME_TYPE,
-              text: html,
-              _meta: { ui: { prefersBorder: false } },
-            },
-          ],
-        },
+        error: { code: -32002, message: `Resource not found: ${uri}` },
       };
     }
 
@@ -850,15 +1135,85 @@ function createConductorServer(opts = {}) {
     tools,
     resources,
     store,
+    telemetry,
     taskManager,
     getClientState: () => ({ ...clientState }),
   };
 }
 
 /**
+ * Run standalone `--doctor` diagnostics without starting stdio MCP loop.
+ * @param {string[]} [argv]
+ */
+async function runDoctorCli(argv = process.argv.slice(2)) {
+  let dataDir;
+  for (const arg of argv) {
+    if (arg.startsWith("--data-dir=")) {
+      dataDir = arg.slice("--data-dir=".length).trim() || undefined;
+    }
+  }
+  const store = new TaskStore({ dataDir });
+  const health = await inspectCodexHealth();
+  const rootDir = path.resolve(__dirname, "..");
+  const hooksPresent = fs.existsSync(path.join(rootDir, "hooks.json"));
+  let uiHealthy = false;
+  try {
+    uiHealthy = Boolean(buildSidebarHtml() && buildConsoleHtml());
+  } catch {
+    uiHealthy = false;
+  }
+
+  const report = {
+    version: "0.5.0",
+    ok: Boolean(health.ok && uiHealthy),
+    health,
+    settings: store.getSettings(),
+    pluginChecks: {
+      hooksJsonPresent: hooksPresent,
+      uiBuildOk: uiHealthy,
+    },
+  };
+
+  if (argv.includes("--json")) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    const s = report.settings;
+    const providers = (health.auth?.customProvider?.providers || [])
+      .map((p) =>
+        p.endpointType === "local-loopback"
+          ? `${p.name} (local :${p.localPort} ${p.localListening ? "online" : "offline"})`
+          : `${p.name} (${p.endpointType || "remote"})`
+      )
+      .join(", ");
+    console.log(`Antigravity × Codex Conductor v${report.version} — Doctor`);
+    console.log(`Codex Binary : ${health.ok ? `${health.version} (${health.binary?.executable})` : "NOT FOUND"}`);
+    console.log(`Auth         : ${health.auth?.configured ? `Configured (${health.auth.method})` : "Not configured"}`);
+    console.log(`Collab Mode  : ${s.collaborationEnabled ? "ON (Dual-Agent)" : "OFF (Solo)"}`);
+    console.log(`Provider     : ${s.preferredProvider || "auto (follow config.toml)"}`);
+    if (providers) console.log(`Providers    : ${providers}`);
+    console.log(`Git          : ${health.git?.available ? health.git.version : "Missing"}`);
+    console.log(`Hooks / UI   : hooks.json=${hooksPresent ? "ok" : "missing"}, dual-ui=${uiHealthy ? "ok" : "error"}`);
+    if (health.warnings?.length) {
+      console.log(`Warnings     : ${health.warnings.join(" | ")}`);
+    }
+  }
+  return report.ok ? 0 : 1;
+}
+
+/**
  * Start stdio MCP transport supporting both newline-delimited JSON and `Content-Length` LSP frames.
  */
 function startStdioServer(argv = process.argv.slice(2)) {
+  if (argv.includes("--doctor")) {
+    runDoctorCli(argv)
+      .then((code) => process.exit(code))
+      .catch((err) => {
+        console.error(err);
+        process.exit(1);
+      });
+    return;
+  }
+
   let dataDir;
   for (const arg of argv) {
     if (arg.startsWith("--data-dir=")) {
@@ -953,7 +1308,11 @@ if (require.main === module) {
 
 module.exports = {
   APP_RESOURCE_URI,
+  SIDEBAR_RESOURCE_URI,
+  CONSOLE_RESOURCE_URI,
   APP_MIME_TYPE,
+  isOpenWorldHintEnabled,
   createConductorServer,
   sanitizeTaskSummary,
+  runDoctorCli,
 };

@@ -82,7 +82,7 @@
   }
 
   function schedulePolling(hasRunning) {
-    const targetMs = hasRunning ? 2500 : 8000;
+    const targetMs = hasRunning ? 2000 : 8000;
     if (pollTimer && currentPollMs === targetMs) return;
     if (pollTimer) clearInterval(pollTimer);
     currentPollMs = targetMs;
@@ -143,10 +143,19 @@
   });
 
   async function connectHost() {
+    const preview = /** @type {any} */ (window).__CODEX_CONDUCTOR_PREVIEW__;
+    if (preview && typeof preview === "object") {
+      if (preview.hostContext) applyHostContext(preview.hostContext);
+      hostCapabilities = preview.capabilities || { message: true };
+      emit({ type: "capabilities", capabilities: hostCapabilities });
+      if (preview.snapshot) emit({ type: "snapshot", data: preview.snapshot });
+      return;
+    }
+
     try {
       const init = await rpcRequest("ui/initialize", {
         protocolVersion: PROTOCOL_VERSION,
-        appInfo: { name: "codex-conductor", version: "0.1.0" },
+        appInfo: { name: "codex-conductor", version: "0.5.0" },
         appCapabilities: {},
       });
       if (init && typeof init === "object") {
@@ -209,6 +218,14 @@
       const sc = await callServerTool("codex_ui_set_collab_mode", {
         enabled: Boolean(enabled),
       });
+      if (sc) emit({ type: "snapshot", data: sc });
+    },
+    async updateSettings(patch) {
+      const sc = await callServerTool("codex_ui_update_settings", patch || {});
+      if (sc) emit({ type: "snapshot", data: sc });
+    },
+    async clearTelemetry() {
+      const sc = await callServerTool("codex_ui_clear_telemetry", {});
       if (sc) emit({ type: "snapshot", data: sc });
     },
     async sendToChat(text) {

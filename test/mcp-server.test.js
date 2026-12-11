@@ -5,9 +5,16 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { execFileSync, spawn } = require("node:child_process");
 
-const { createConductorServer, APP_RESOURCE_URI, APP_MIME_TYPE } = require("../src/server");
+const {
+  createConductorServer,
+  APP_RESOURCE_URI,
+  CONSOLE_RESOURCE_URI,
+  SIDEBAR_RESOURCE_URI,
+  APP_MIME_TYPE,
+  isOpenWorldHintEnabled,
+} = require("../src/server");
 const { TaskStore } = require("../src/store");
 const { TaskManager } = require("../src/task-manager");
 
@@ -59,22 +66,43 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
     assert.equal(server.getClientState().supportsUi, true);
 
     const list = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(list.result.tools.length, 17);
+    assert.equal(list.result.tools.length, 21);
+    for (const tool of list.result.tools) {
+      assert.ok(tool.annotations && typeof tool.annotations === "object", `${tool.name} missing annotations`);
+      assert.equal(tool.annotations.openWorldHint, false, `${tool.name} should default openWorldHint to false`);
+    }
+    assert.equal(isOpenWorldHintEnabled({}), false);
+    assert.equal(isOpenWorldHintEnabled({ CODEX_OPEN_WORLD_HINT: "1" }), true);
+
     const consoleTool = list.result.tools.find((t) => t.name === "codex_open_console");
-    assert.equal(consoleTool._meta.ui.resourceUri, APP_RESOURCE_URI);
+    assert.equal(consoleTool._meta.ui.resourceUri, CONSOLE_RESOURCE_URI);
     assert.equal(consoleTool._meta["com.google.antigravity/ui"].entrypoints.length, 2);
 
-    const htmlRes = await server.handleMessage({
+    const statusTool = list.result.tools.find((t) => t.name === "codex_open_status");
+    assert.equal(statusTool._meta.ui.resourceUri, SIDEBAR_RESOURCE_URI);
+
+    for (const uri of [CONSOLE_RESOURCE_URI, SIDEBAR_RESOURCE_URI]) {
+      const htmlRes = await server.handleMessage({
+        jsonrpc: "2.0",
+        id: uri === CONSOLE_RESOURCE_URI ? 3 : 301,
+        method: "resources/read",
+        params: { uri },
+      });
+      const html = htmlRes.result.contents[0].text;
+      assert.equal(htmlRes.result.contents[0].mimeType, APP_MIME_TYPE);
+      assert.ok(html.length > 500 && html.length < 10 * 1024 * 1024);
+      assert.ok(!/<script[^>]+src=/i.test(html), `${uri} must not load external scripts`);
+      assert.ok(!/<link[^>]+href=/i.test(html), `${uri} must not load external stylesheets`);
+    }
+
+    const openedStatus = await server.handleMessage({
       jsonrpc: "2.0",
-      id: 3,
-      method: "resources/read",
-      params: { uri: APP_RESOURCE_URI },
+      id: 302,
+      method: "tools/call",
+      params: { name: "codex_open_status", arguments: {} },
     });
-    const html = htmlRes.result.contents[0].text;
-    assert.equal(htmlRes.result.contents[0].mimeType, APP_MIME_TYPE);
-    assert.ok(html.length > 500 && html.length < 10 * 1024 * 1024);
-    assert.ok(!/<script[^>]+src=/i.test(html), "Self-contained HTML must not load external scripts");
-    assert.ok(!/<link[^>]+href=/i.test(html), "Self-contained HTML must not load external stylesheets");
+    assert.equal(openedStatus.result.structuredContent.version, "0.5.0");
+    assert.ok(openedStatus.result.structuredContent.telemetry);
 
     const opened = await server.handleMessage({
       jsonrpc: "2.0",
@@ -100,7 +128,19 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
     });
     assert.equal(uiSetProvRes.result.structuredContent.settings.preferredProvider, null);
 
-    // Default collaboration mode is OFF: codex_dispatch must be blocked
+    // Default collaboration mode is OFF: codex_dispatch and codex_ask must be blocked
+    const blockedAsk = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 430,
+      method: "tools/call",
+      params: {
+        name: "codex_ask",
+        arguments: { prompt: "Blocked ask while OFF", cwd: tmpDir },
+      },
+    });
+    assert.equal(blockedAsk.result.isError, true);
+    assert.match(blockedAsk.result.content[0].text, /OFF/);
+
     const blockedDispatch = await server.handleMessage({
       jsonrpc: "2.0",
       id: 43,
@@ -121,6 +161,38 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       params: { name: "codex_ui_set_collab_mode", arguments: { enabled: true } },
     });
     assert.equal(uiCollabOn.result.structuredContent.settings.collaborationEnabled, true);
+
+    const askRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 441,
+      method: "tools/call",
+      params: {
+        name: "codex_ask",
+        arguments: { prompt: "Fast question while ON", cwd: tmpDir, syncWaitMs: 6000 },
+      },
+    });
+    assert.equal(askRes.result.structuredContent.settled, true);
+    assert.equal(askRes.result.structuredContent.task.status, "completed");
+
+    const uiSettingsRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 442,
+      method: "tools/call",
+      params: {
+        name: "codex_ui_update_settings",
+        arguments: { defaultEphemeral: true, hideTelemetryContent: true },
+      },
+    });
+    assert.equal(uiSettingsRes.result.structuredContent.settings.defaultEphemeral, true);
+    assert.equal(uiSettingsRes.result.structuredContent.settings.hideTelemetryContent, true);
+
+    const uiClearTel = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 443,
+      method: "tools/call",
+      params: { name: "codex_ui_clear_telemetry", arguments: {} },
+    });
+    assert.equal(uiClearTel.result.structuredContent.telemetry.totalRuns, 0);
 
     const allowedDispatch = await server.handleMessage({
       jsonrpc: "2.0",
@@ -231,6 +303,38 @@ test("Stdio server supports Content-Length LSP framing", async () => {
     assert.equal(response.result.serverInfo.name, "codex-conductor");
   } finally {
     proc.kill();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI --doctor --json exits cleanly and reports v0.5.0 diagnostics", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-cli-doc-"));
+  const shimPath =
+    process.platform === "win32"
+      ? path.join(tmpDir, "mock-codex.cmd")
+      : path.join(tmpDir, "mock-codex.sh");
+  if (process.platform === "win32") {
+    fs.writeFileSync(shimPath, `@echo off\r\n"${process.execPath}" "${MOCK_CODEX}" %*\r\n`, "utf8");
+  } else {
+    fs.writeFileSync(shimPath, `#!/usr/bin/env sh\nexec "${process.execPath}" "${MOCK_CODEX}" "$@"\n`, "utf8");
+    fs.chmodSync(shimPath, 0o755);
+  }
+
+  try {
+    const out = execFileSync(
+      process.execPath,
+      [SERVER_PATH, "--doctor", "--json", `--data-dir=${path.join(tmpDir, "data")}`],
+      {
+        encoding: "utf8",
+        env: { ...process.env, CODEX_PATH: shimPath },
+        windowsHide: true,
+      }
+    );
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.version, "0.5.0");
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.pluginChecks.uiBuildOk, true);
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
