@@ -42,6 +42,8 @@ class TaskStore {
     this.now = opts.now || Date.now;
     /** @type {Record<string, any>} */
     this.tasks = {};
+    /** @type {{ preferredProvider: string | null }} */
+    this.settings = { preferredProvider: null };
     this._ensureDirs();
     this.load();
   }
@@ -55,6 +57,7 @@ class TaskStore {
   load() {
     if (!fs.existsSync(this.statePath)) {
       this.tasks = {};
+      this.settings = { preferredProvider: null };
       return;
     }
     try {
@@ -65,8 +68,21 @@ class TaskStore {
       } else {
         this.tasks = {};
       }
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        parsed.settings &&
+        typeof parsed.settings === "object" &&
+        typeof parsed.settings.preferredProvider === "string" &&
+        parsed.settings.preferredProvider.trim()
+      ) {
+        this.settings = { preferredProvider: parsed.settings.preferredProvider.trim() };
+      } else {
+        this.settings = { preferredProvider: null };
+      }
     } catch {
       this.tasks = {};
+      this.settings = { preferredProvider: null };
     }
   }
 
@@ -80,6 +96,7 @@ class TaskStore {
       {
         version: 1,
         updatedAt: new Date(this.now()).toISOString(),
+        settings: this.settings,
         tasks: this.tasks,
       },
       null,
@@ -266,6 +283,33 @@ class TaskStore {
     list.sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0));
     const limit = typeof filter.limit === "number" && filter.limit > 0 ? filter.limit : 50;
     return list.slice(0, limit);
+  }
+
+  /** @returns {{ preferredProvider: string | null }} */
+  getSettings() {
+    return {
+      preferredProvider: this.settings?.preferredProvider || null,
+    };
+  }
+
+  /**
+   * Persist or clear the default model_provider override (`null` / `""` / `"auto"` clears).
+   * @param {string | null | undefined} provider
+   * @returns {{ preferredProvider: string | null }}
+   */
+  setPreferredProvider(provider) {
+    const raw = provider === null || provider === undefined ? "" : String(provider).trim();
+    if (!raw || raw.toLowerCase() === "auto") {
+      this.settings = { preferredProvider: null };
+      this.save();
+      return this.getSettings();
+    }
+    if (!/^[A-Za-z0-9_.-]+$/.test(raw)) {
+      throw new Error(`Invalid provider name: ${raw}`);
+    }
+    this.settings = { preferredProvider: raw };
+    this.save();
+    return this.getSettings();
   }
 
   /**

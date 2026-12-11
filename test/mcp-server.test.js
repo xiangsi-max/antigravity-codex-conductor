@@ -59,7 +59,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
     assert.equal(server.getClientState().supportsUi, true);
 
     const list = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(list.result.tools.length, 13);
+    assert.equal(list.result.tools.length, 15);
     const consoleTool = list.result.tools.find((t) => t.name === "codex_open_console");
     assert.equal(consoleTool._meta.ui.resourceUri, APP_RESOURCE_URI);
     assert.equal(consoleTool._meta["com.google.antigravity/ui"].entrypoints.length, 2);
@@ -83,6 +83,22 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       params: { name: "codex_open_console", arguments: {} },
     });
     assert.ok(opened.result.structuredContent.health.ok);
+
+    const setProvRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 40,
+      method: "tools/call",
+      params: { name: "codex_set_provider", arguments: { provider: "magpie" } },
+    });
+    assert.equal(setProvRes.result.structuredContent.settings.preferredProvider, "magpie");
+
+    const uiSetProvRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 42,
+      method: "tools/call",
+      params: { name: "codex_ui_set_provider", arguments: { provider: "auto" } },
+    });
+    assert.equal(uiSetProvRes.result.structuredContent.settings.preferredProvider, null);
 
     store.putTask({
       taskId: "t_err_preview",

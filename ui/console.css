@@ -161,6 +161,23 @@ body {
   cursor: not-allowed;
 }
 
+.cc-select {
+  appearance: auto;
+  border: 1px solid var(--cc-border);
+  background: var(--cc-bg-3);
+  color: var(--cc-text);
+  border-radius: 6px;
+  padding: 4px 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  max-width: 210px;
+}
+
+.cc-select:hover {
+  border-color: var(--cc-accent);
+}
+
 .cc-btn-primary {
   border-color: rgba(56, 189, 248, 0.45);
   background: rgba(56, 189, 248, 0.14);

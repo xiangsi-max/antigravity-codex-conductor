@@ -2,9 +2,49 @@
 "use strict";
 
 const fs = require("fs");
+const net = require("net");
 const os = require("os");
 const path = require("path");
 const { execFile } = require("child_process");
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+/**
+ * Non-invasively probe whether a local TCP port is listening.
+ * Never sends HTTP traffic or touches credentials.
+ * @param {string} host
+ * @param {number} port
+ * @param {number} [timeoutMs]
+ * @returns {Promise<boolean>}
+ */
+function probeLocalTcpPort(host, port, timeoutMs = 250) {
+  return new Promise((resolve) => {
+    if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) {
+      resolve(false);
+      return;
+    }
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    const socket = net.createConnection({ host, port });
+    socket.setTimeout(timeoutMs);
+    socket.once("connect", () => {
+      socket.destroy();
+      finish(true);
+    });
+    socket.once("timeout", () => {
+      socket.destroy();
+      finish(false);
+    });
+    socket.once("error", () => {
+      socket.destroy();
+      finish(false);
+    });
+  });
+}
 
 /**
  * Extract `CODEX_CLI_PATH = '...'` (or double-quoted) from `~/.codex/config.toml`
@@ -55,7 +95,7 @@ function stripTomlQuotesAndComment(rawVal) {
  * }}
  */
 function parseConfigTomlAuthSummary(tomlText) {
-  /** @type {Record<string, { hasBaseUrl: boolean, hasBearerToken: boolean, envKeyName: string, hasAuthHeaders: boolean }>} */
+  /** @type {Record<string, { hasBaseUrl: boolean, hasBearerToken: boolean, envKeyName: string, hasAuthHeaders: boolean, endpointType: "unknown" | "local-loopback" | "remote", localHost: string | null, localPort: number | null }>} */
   const providers = {};
   let activeProvider = "";
   let hasCustomBaseUrl = false;
@@ -72,6 +112,9 @@ function parseConfigTomlAuthSummary(tomlText) {
         hasBearerToken: false,
         envKeyName: "",
         hasAuthHeaders: false,
+        endpointType: "unknown",
+        localHost: null,
+        localPort: null,
       };
     }
     return providers[name];
@@ -116,6 +159,21 @@ function parseConfigTomlAuthSummary(tomlText) {
 
     if (key === "base_url" && val) {
       entry.hasBaseUrl = true;
+      try {
+        const u = new URL(val);
+        const host = u.hostname.toLowerCase();
+        if (LOOPBACK_HOSTS.has(host)) {
+          entry.endpointType = "local-loopback";
+          entry.localHost = host === "[::1]" ? "::1" : host;
+          entry.localPort = u.port ? Number(u.port) : (u.protocol === "https:" ? 443 : 80);
+        } else {
+          entry.endpointType = "remote";
+          entry.localHost = null;
+          entry.localPort = null;
+        }
+      } catch {
+        entry.endpointType = "unknown";
+      }
     } else if (key === "experimental_bearer_token" && val) {
       entry.hasBearerToken = true;
     } else if (key === "env_key" && val) {
@@ -549,10 +607,39 @@ async function inspectCodexHealth(opts = {}) {
         (activeSection.hasBaseUrl && (hasOpenAiApiKey || authJson.configured)))
   );
 
+  const tcpProbeFn = opts.tcpProbeFn || probeLocalTcpPort;
+  const providerProfiles = await Promise.all(
+    Object.entries(configAuth.providers).map(async ([name, sec]) => {
+      const secEnvPresent = Boolean(
+        sec.envKeyName && env[sec.envKeyName] && String(env[sec.envKeyName]).trim().length > 0
+      );
+      const secConfigured = Boolean(
+        sec.hasBearerToken ||
+          sec.hasAuthHeaders ||
+          secEnvPresent ||
+          (sec.hasBaseUrl && (hasOpenAiApiKey || authJson.configured))
+      );
+      const localListening =
+        sec.endpointType === "local-loopback" && sec.localHost && sec.localPort
+          ? await tcpProbeFn(sec.localHost, sec.localPort, 250)
+          : null;
+      return {
+        name,
+        isActiveInConfig: name === activeName,
+        configured: secConfigured,
+        endpointType: sec.endpointType || "unknown",
+        localPort: sec.localPort || null,
+        localListening,
+      };
+    })
+  );
+  const activeProfile = providerProfiles.find((p) => p.name === activeName) || null;
+
   const customProvider = {
     activeProvider: activeName || null,
     configured: customProviderConfigured,
     availableProviders: Object.keys(configAuth.providers),
+    providers: providerProfiles,
     hasBaseUrl: Boolean(activeSection?.hasBaseUrl || configAuth.hasCustomBaseUrl),
     hasBearerToken: Boolean(activeSection?.hasBearerToken),
     hasAuthHeaders: Boolean(activeSection?.hasAuthHeaders),
@@ -658,6 +745,15 @@ async function inspectCodexHealth(opts = {}) {
       "No Codex authentication detected. Configure a custom model_provider in ~/.codex/config.toml (e.g. via CC Switch), set OPENAI_API_KEY / ~/.codex/auth.json, or run codex login."
     );
   }
+  if (
+    activeProfile &&
+    activeProfile.endpointType === "local-loopback" &&
+    activeProfile.localListening === false
+  ) {
+    warnings.push(
+      `Local provider "${activeName}" (127.0.0.1:${activeProfile.localPort}) is not listening right now. Start that local service (e.g. Magpie) or switch provider via codex_set_provider / Codex Conductor console.`
+    );
+  }
   if (!git.available) {
     warnings.push("Git CLI not detected on PATH; --worktree and diff tools require Git.");
   }
@@ -689,6 +785,7 @@ module.exports = {
   parseConfigTomlCodexPath,
   parseConfigTomlAuthSummary,
   inspectAuthJsonSummary,
+  probeLocalTcpPort,
   findWindowsAppsCodex,
   buildSpawnSpec,
 };

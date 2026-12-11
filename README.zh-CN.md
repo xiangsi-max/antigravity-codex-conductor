@@ -73,10 +73,11 @@ node scripts/install.mjs --print-mcp-config
 
 ## MCP 工具与控制台一览
 
-### 模型可调用工具（10 个）
+### 模型可调用工具（11 个）
 | 工具名 | 作用 |
 | :--- | :--- |
-| `codex_doctor` | 检查本地 Codex 二进制/shim 解析、子命令能力、Git 与登录认证状态 |
+| `codex_doctor` | 检查本地 Codex 二进制/shim 解析、子命令能力、Git、鉴权与本地中转端口连通状态 |
+| `codex_set_provider` | 切换持久化的默认 `model_provider`（如 `magpie`、`custom` 或 `auto` 跟随 CC Switch / `config.toml`） |
 | `codex_dispatch` | 异步派发 `codex exec` 任务，内置角色预设（`implementer` / `refactorer` / `reviewer` / `debugger` / `second_opinion` / `custom`） |
 | `codex_wait` | 事件驱动等待一个或多个 `taskIds`（支持 `all` 或 `any`） |
 | `codex_resume` | 续跑已有 Codex 线程（`codex exec resume`），适合“验证 -> 反馈报错 -> 修复”闭环 |
@@ -87,8 +88,8 @@ node scripts/install.mjs --print-mcp-config
 | `codex_cancel` | 终止正在运行的 Codex Worker 进程树 |
 | `codex_open_console` | 打开实时交互式侧边栏 / 全屏控制台 |
 
-### 控制台专用工具（3 个，`visibility: ["app"]`）
-- `codex_ui_snapshot`、`codex_ui_cancel_task`、`codex_ui_clear_finished`
+### 控制台专用工具（4 个，`visibility: ["app"]`）
+- `codex_ui_snapshot`、`codex_ui_cancel_task`、`codex_ui_clear_finished`、`codex_ui_set_provider`
 
 ---
 
@@ -109,12 +110,12 @@ node scripts/install.mjs --print-mcp-config
 
 ---
 
-## 第三方中转与 CC Switch 支持
+## 第三方中转、Magpie 与 CC Switch 共存支持
 
-无需官方 Codex 账号，**Codex Conductor** 原生兼容第三方 API 中转及 **CC Switch**：
+无需官方 Codex 账号，**Codex Conductor** 支持 **Magpie**、**CC Switch** 与其他自定义中转**同时配置、随时切换**：
 - 每个 Codex 子进程都会直接加载 `~/.codex/config.toml` 中的自定义 `model_provider`（如 `base_url`、`experimental_bearer_token`、`http_headers`）以及 `~/.codex/auth.json`。
-- 在 CC Switch 中切换通道后，**无需重启 Antigravity**，下一次派单即自动生效。
-- `codex_doctor` 会直接识别自定义 `model_provider` 与 `auth.json`（返回 `auth.method: "custom-provider:<name>"`），即使 `codex login status` 显示 `Not logged in` 也不会误报未登录。
+- **无需改配置文件即可秒切通道**：直接在侧边栏控制台顶部的**通道下拉框**切换，或让 Antigravity 调用 `codex_set_provider`（传入 `"magpie"`、`"custom"` 或 `"auto"` 跟随 `config.toml` / CC Switch）。
+- **本地端口在线探测 & 防代理劫持**：`codex_doctor` 与控制台会自动探测本机回环中转端口（如 `127.0.0.1:3425`）是否正在监听并给出提示，同时自动为回环地址配置 `NO_PROXY`，避免系统代理劫持本地中转。
 - **中转兼容提示**：若你的中转通道不支持 Responses API 的 `--output-schema`，请将 `codex_review` 切为 `mode: "uncommitted"` 或改用 `codex_dispatch(role="reviewer")`。
 
 ---

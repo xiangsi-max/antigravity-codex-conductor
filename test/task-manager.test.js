@@ -152,3 +152,34 @@ test("TaskManager dispatch passes -c model_provider when provider is specified",
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("TaskManager uses store preferredProvider unless overridden explicitly", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-pref-prov-"));
+  try {
+    const { store, manager, logFile } = createTestManager(tmpDir);
+    store.setPreferredProvider("magpie");
+
+    const t1 = await manager.dispatch({ prompt: "Use default preferred", cwd: tmpDir, role: "reviewer" });
+    await manager.waitForTasks({ taskIds: [t1.taskId], mode: "all", timeoutMs: 5000 });
+    assert.equal(t1.provider, "magpie");
+
+    const t2 = await manager.dispatch({
+      prompt: "Override explicitly",
+      cwd: tmpDir,
+      role: "reviewer",
+      provider: "custom",
+    });
+    await manager.waitForTasks({ taskIds: [t2.taskId], mode: "all", timeoutMs: 5000 });
+    assert.equal(t2.provider, "custom");
+
+    const invocations = fs
+      .readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.ok(invocations[0].args.includes('model_provider="magpie"'));
+    assert.ok(invocations[1].args.includes('model_provider="custom"'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

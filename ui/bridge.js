@@ -199,6 +199,12 @@
       const sc = await callServerTool("codex_ui_clear_finished", {});
       if (sc) emit({ type: "snapshot", data: sc });
     },
+    async setProvider(provider) {
+      const sc = await callServerTool("codex_ui_set_provider", {
+        provider: provider || "auto",
+      });
+      if (sc) emit({ type: "snapshot", data: sc });
+    },
     async sendToChat(text) {
       if (!hostCapabilities.message) return false;
       try {

@@ -158,6 +158,20 @@ class TaskManager extends EventEmitter {
     throw new Error("Either threadId or taskId (with a captured codexThreadId) is required.");
   }
 
+  _resolveEffectiveProvider(explicitProvider) {
+    const raw =
+      explicitProvider === null || explicitProvider === undefined
+        ? ""
+        : String(explicitProvider).trim();
+    if (raw && raw.toLowerCase() !== "auto") {
+      return raw;
+    }
+    if (raw.toLowerCase() === "auto") {
+      return null;
+    }
+    return this.store.getSettings().preferredProvider || null;
+  }
+
   _validateCwd(cwdInput) {
     const cwd = path.resolve(cwdInput || process.cwd());
     if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
@@ -205,9 +219,10 @@ class TaskManager extends EventEmitter {
     }
     if (roleCfg.worktree) cliArgs.push("--worktree");
     if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
+    const effectiveProvider = this._resolveEffectiveProvider(args.provider);
     if (args.model) cliArgs.push("-m", String(args.model));
     if (args.profile) cliArgs.push("-p", String(args.profile));
-    appendProviderOverride(cliArgs, args.provider);
+    appendProviderOverride(cliArgs, effectiveProvider);
     if (args.reasoningEffort) {
       cliArgs.push("-c", `model_reasoning_effort="${String(args.reasoningEffort)}"`);
     }
@@ -237,6 +252,7 @@ class TaskManager extends EventEmitter {
       autoApprove: roleCfg.autoApprove,
       worktree: roleCfg.worktree,
       model: args.model || null,
+      provider: effectiveProvider || null,
       parentTaskId: null,
       parentThreadId: null,
       lastMessagePath,
@@ -264,9 +280,10 @@ class TaskManager extends EventEmitter {
     const taskDir = this.store.ensureTaskDir(taskId);
     const lastMessagePath = path.join(taskDir, "last-message.txt");
 
+    const effectiveProvider = this._resolveEffectiveProvider(args.provider);
     const cliArgs = ["exec", "resume", "--json", "-o", lastMessagePath];
     if (args.model) cliArgs.push("-m", String(args.model));
-    appendProviderOverride(cliArgs, args.provider);
+    appendProviderOverride(cliArgs, effectiveProvider);
     if (args.reasoningEffort) {
       cliArgs.push("-c", `model_reasoning_effort="${String(args.reasoningEffort)}"`);
     }
@@ -297,6 +314,7 @@ class TaskManager extends EventEmitter {
       autoApprove: Boolean(parentTask?.autoApprove),
       worktree: Boolean(args.worktree),
       model: args.model || parentTask?.model || null,
+      provider: effectiveProvider || null,
       parentTaskId: parentTask?.taskId || null,
       parentThreadId: threadId,
       lastMessagePath,
@@ -324,9 +342,10 @@ class TaskManager extends EventEmitter {
     const taskDir = this.store.ensureTaskDir(taskId);
     const lastMessagePath = path.join(taskDir, "last-message.txt");
 
+    const effectiveProvider = this._resolveEffectiveProvider(args.provider);
     const cliArgs = ["exec", "fork", "--json", "-o", lastMessagePath];
     if (args.model) cliArgs.push("-m", String(args.model));
-    appendProviderOverride(cliArgs, args.provider);
+    appendProviderOverride(cliArgs, effectiveProvider);
     if (args.reasoningEffort) {
       cliArgs.push("-c", `model_reasoning_effort="${String(args.reasoningEffort)}"`);
     }
@@ -357,6 +376,7 @@ class TaskManager extends EventEmitter {
       autoApprove: Boolean(parentTask?.autoApprove),
       worktree: Boolean(args.worktree),
       model: args.model || parentTask?.model || null,
+      provider: effectiveProvider || null,
       parentTaskId: parentTask?.taskId || null,
       parentThreadId: threadId,
       lastMessagePath,
@@ -378,6 +398,7 @@ class TaskManager extends EventEmitter {
     const taskDir = this.store.ensureTaskDir(taskId);
     const lastMessagePath = path.join(taskDir, "last-message.txt");
 
+    const effectiveProvider = this._resolveEffectiveProvider(args.provider);
     if (mode === "structured") {
       const diffPayload = await this._collectGitDiffForReview(cwd, {
         baseBranch: args.baseBranch,
@@ -411,7 +432,7 @@ class TaskManager extends EventEmitter {
       ];
       if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
       if (args.model) cliArgs.push("-m", String(args.model));
-      appendProviderOverride(cliArgs, args.provider);
+      appendProviderOverride(cliArgs, effectiveProvider);
       if (args.reasoningEffort) {
         cliArgs.push("-c", `model_reasoning_effort="${String(args.reasoningEffort)}"`);
       }
@@ -429,6 +450,7 @@ class TaskManager extends EventEmitter {
         autoApprove: false,
         worktree: false,
         model: args.model || null,
+        provider: effectiveProvider || null,
         parentTaskId: null,
         parentThreadId: null,
         lastMessagePath,
@@ -452,7 +474,7 @@ class TaskManager extends EventEmitter {
     }
 
     if (args.model) cliArgs.push("-m", String(args.model));
-    appendProviderOverride(cliArgs, args.provider);
+    appendProviderOverride(cliArgs, effectiveProvider);
     if (args.title) cliArgs.push("--title", String(args.title));
     if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
 
@@ -471,6 +493,7 @@ class TaskManager extends EventEmitter {
       autoApprove: false,
       worktree: false,
       model: args.model || null,
+      provider: effectiveProvider || null,
       parentTaskId: null,
       parentThreadId: null,
       lastMessagePath,
@@ -544,6 +567,7 @@ class TaskManager extends EventEmitter {
       autoApprove: cfg.autoApprove,
       worktree: cfg.worktree,
       model: cfg.model,
+      provider: cfg.provider || null,
       codexThreadId: null,
       parentTaskId: cfg.parentTaskId,
       parentThreadId: cfg.parentThreadId,

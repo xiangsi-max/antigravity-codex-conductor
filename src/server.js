@@ -38,6 +38,7 @@ function sanitizeTaskSummary(task, opts = {}) {
     autoApprove: task.autoApprove,
     worktree: task.worktree,
     model: task.model,
+    provider: task.provider || null,
     codexThreadId: task.codexThreadId,
     parentTaskId: task.parentTaskId,
     parentThreadId: task.parentThreadId,
@@ -335,6 +336,22 @@ function createConductorServer(opts = {}) {
       },
     },
     {
+      name: "codex_set_provider",
+      title: "Set Preferred Codex Provider",
+      description:
+        "Select or clear the persistent default custom model_provider used by Codex Conductor (e.g. 'magpie', 'custom', or 'auto' to follow ~/.codex/config.toml / CC Switch). Does not modify ~/.codex/config.toml.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          provider: {
+            type: "string",
+            description: "Provider name from ~/.codex/config.toml, or 'auto' / empty string to follow config.toml.",
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
       name: "codex_open_console",
       title: "Codex Conductor",
       description:
@@ -401,6 +418,21 @@ function createConductorServer(opts = {}) {
         ui: { visibility: ["app"] },
       },
     },
+    {
+      name: "codex_ui_set_provider",
+      title: "UI Set Preferred Provider",
+      description: "App-only tool to switch the preferred model_provider from the console header.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          provider: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      _meta: {
+        ui: { visibility: ["app"] },
+      },
+    },
   ];
 
   const resources = [
@@ -437,6 +469,7 @@ function createConductorServer(opts = {}) {
     }
     return {
       health,
+      settings: store.getSettings(),
       stats: { total: allTasks.length, running },
       tasks: allTasks.map((t) => sanitizeTaskSummary(t, { includeEvents: false })),
       selectedTaskId: chosenId,
@@ -468,18 +501,32 @@ function createConductorServer(opts = {}) {
       const authMethod =
         health.auth?.method || (health.auth?.cliLoggedIn ? "codex-login" : "OPENAI_API_KEY");
       const providersList = health.auth?.customProvider?.availableProviders;
+      const profiles = health.auth?.customProvider?.providers;
+      const settings = store.getSettings();
+      const providerDetails = Array.isArray(profiles) && profiles.length > 0
+        ? profiles
+            .map((p) => {
+              if (p.endpointType === "local-loopback") {
+                const state = p.localListening === true ? "online" : "offline";
+                return `${p.name} (local :${p.localPort} ${state})`;
+              }
+              return `${p.name} (${p.endpointType || "remote"})`;
+            })
+            .join(", ")
+        : Array.isArray(providersList) && providersList.length > 0
+          ? providersList.join(", ")
+          : "";
       const summary = [
         `Codex Binary: ${health.ok ? `${health.version || "detected"} (${health.binary?.executable})` : "NOT FOUND"}`,
         `Auth: ${authed ? `Configured (${authMethod})` : "Not configured"}`,
-        Array.isArray(providersList) && providersList.length > 0
-          ? `Providers: ${providersList.join(", ")}`
-          : "",
+        `Preferred Provider: ${settings.preferredProvider || "auto (follow config.toml)"}`,
+        providerDetails ? `Providers: ${providerDetails}` : "",
         `Git: ${health.git?.available ? health.git.version : "Missing"}`,
         health.warnings?.length ? `Warnings: ${health.warnings.join(" | ")}` : "",
       ]
         .filter(Boolean)
         .join("\n");
-      return okResult(summary, health);
+      return okResult(summary, { ...health, settings });
     }
 
     if (name === "codex_dispatch") {
@@ -563,6 +610,16 @@ function createConductorServer(opts = {}) {
       );
     }
 
+    if (name === "codex_set_provider") {
+      const settings = store.setPreferredProvider(args.provider);
+      const health = await getHealth(true);
+      const label = settings.preferredProvider || "auto (follow ~/.codex/config.toml)";
+      return okResult(`Preferred Codex provider set to: ${label}`, {
+        settings,
+        providers: health.auth?.customProvider?.providers || [],
+      });
+    }
+
     if (name === "codex_open_console") {
       const snap = await buildUiSnapshot(args.taskId ? String(args.taskId) : "");
       return okResult(
@@ -586,6 +643,13 @@ function createConductorServer(opts = {}) {
       const removed = store.clearFinished();
       const snap = await buildUiSnapshot("");
       return okResult(`cleared ${removed}`, snap);
+    }
+
+    if (name === "codex_ui_set_provider") {
+      store.setPreferredProvider(args.provider);
+      await getHealth(true);
+      const snap = await buildUiSnapshot("");
+      return okResult("provider_updated", snap);
     }
 
     return null;

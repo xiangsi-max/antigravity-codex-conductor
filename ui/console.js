@@ -32,6 +32,11 @@
       finding: "Finding",
       suggestion: "Suggestion",
       authWarn: "No Codex auth detected — configure a custom model_provider (e.g. CC Switch), set OPENAI_API_KEY, or run `codex login`.",
+      localOfflineBanner: "Local provider \"{provider}\" (127.0.0.1:{port}) is offline. Start that local relay (e.g. Magpie) or pick another provider above.",
+      provider: "Provider",
+      providerAuto: "Auto (config.toml / CC Switch)",
+      localOnline: "local :{port} online",
+      localOffline: "local :{port} offline",
       missingBin: "Codex CLI binary not detected.",
       okBin: "Codex Ready",
     },
@@ -64,6 +69,11 @@
       finding: "问题",
       suggestion: "建议",
       authWarn: "未检测到 Codex 鉴权配置 — 请通过 CC Switch 配置自定义 model_provider、设置 OPENAI_API_KEY 或运行 `codex login`。",
+      localOfflineBanner: "本地通道 \"{provider}\" (127.0.0.1:{port}) 当前未启动。请开启本地服务（如 Magpie），或在上方切换其他通道。",
+      provider: "通道",
+      providerAuto: "跟随 config.toml / CC Switch",
+      localOnline: "本地 :{port} 在线",
+      localOffline: "本地 :{port} 未启动",
       missingBin: "未检测到本地 Codex CLI。",
       okBin: "Codex 就绪",
     },
@@ -261,6 +271,7 @@
           <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("role"))}</span><span class="cc-meta-v">${esc(task.roleLabel || task.role)}</span></div>
           <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("status"))}</span><span class="cc-meta-v">${esc(task.status)}</span></div>
           <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("sandbox"))}</span><span class="cc-meta-v">${esc(task.sandbox)}${task.worktree ? " + worktree" : ""}</span></div>
+          <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("provider"))}</span><span class="cc-meta-v">${esc(task.provider || "auto")}</span></div>
           <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("duration"))}</span><span class="cc-meta-v">${esc(fmtDuration(task))}</span></div>
           <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("threadId"))}</span><span class="cc-meta-v">${esc(task.codexThreadId || "—")}</span></div>
           <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("tokens"))}</span><span class="cc-meta-v">${esc(usage)}</span></div>
@@ -279,11 +290,33 @@
     `;
   }
 
+  function renderProviderSelect(health, settings) {
+    const preferred = (settings && settings.preferredProvider) || "";
+    const profiles = (health && health.auth && health.auth.customProvider && health.auth.customProvider.providers) || [];
+    const seen = new Set();
+    const options = [`<option value="" ${preferred === "" ? "selected" : ""}>${esc(t("providerAuto"))}</option>`];
+
+    for (const p of profiles) {
+      seen.add(p.name);
+      let tag = p.endpointType || "remote";
+      if (p.endpointType === "local-loopback" && p.localPort) {
+        tag = (p.localListening ? t("localOnline") : t("localOffline")).replace("{port}", String(p.localPort));
+      }
+      const sel = preferred === p.name ? "selected" : "";
+      options.push(`<option value="${esc(p.name)}" ${sel}>${esc(p.name)} (${esc(tag)})</option>`);
+    }
+    if (preferred && !seen.has(preferred)) {
+      options.push(`<option value="${esc(preferred)}" selected>${esc(preferred)}</option>`);
+    }
+    return `<select class="cc-select" id="cc-provider-select" aria-label="${esc(t("provider"))}">${options.join("")}</select>`;
+  }
+
   function render() {
     const root = document.getElementById("app");
     if (!root) return;
 
     const health = snapshot && snapshot.health;
+    const settings = (snapshot && snapshot.settings) || {};
     const tasks = (snapshot && snapshot.tasks) || [];
     const stats = (snapshot && snapshot.stats) || { total: tasks.length, running: 0 };
 
@@ -307,6 +340,22 @@
         !health.auth.hasOpenAiApiKey
     );
 
+    const profiles = (health && health.auth && health.auth.customProvider && health.auth.customProvider.providers) || [];
+    const effectiveProviderName =
+      settings.preferredProvider ||
+      (health && health.auth && health.auth.customProvider && health.auth.customProvider.activeProvider) ||
+      "";
+    const effectiveProfile = profiles.find((p) => p.name === effectiveProviderName) || null;
+    const offlineWarning =
+      !showAuthWarn &&
+      effectiveProfile &&
+      effectiveProfile.endpointType === "local-loopback" &&
+      effectiveProfile.localListening === false
+        ? t("localOfflineBanner")
+            .replace("{provider}", effectiveProfile.name)
+            .replace("{port}", String(effectiveProfile.localPort || ""))
+        : "";
+
     root.innerHTML = `
       <div class="cc-shell">
         <header class="cc-header">
@@ -318,6 +367,7 @@
           </div>
           <div class="cc-header-controls">
             ${renderHealthPill(health)}
+            ${renderProviderSelect(health, settings)}
             <span class="cc-pill"><span class="cc-dot ${stats.running > 0 ? "pulse" : ""}"></span>${stats.running} ${esc(t("running"))}</span>
             <button class="cc-btn" id="cc-refresh">${esc(t("refresh"))}</button>
             <button class="cc-btn" id="cc-clear">${esc(t("clearFinished"))}</button>
@@ -325,6 +375,7 @@
           </div>
         </header>
         ${showAuthWarn ? `<div class="cc-banner">${esc(t("authWarn"))}</div>` : ""}
+        ${offlineWarning ? `<div class="cc-banner">${esc(offlineWarning)}</div>` : ""}
         <div class="cc-workspace">
           <aside class="cc-sidebar">
             <div class="cc-pane-head">
@@ -336,6 +387,13 @@
         </div>
       </div>
     `;
+
+    const providerSelect = document.getElementById("cc-provider-select");
+    if (providerSelect) {
+      providerSelect.onchange = () => {
+        void bridge.setProvider(/** @type {HTMLSelectElement} */ (providerSelect).value);
+      };
+    }
 
     const refreshBtn = document.getElementById("cc-refresh");
     if (refreshBtn) refreshBtn.onclick = () => void bridge.refresh();

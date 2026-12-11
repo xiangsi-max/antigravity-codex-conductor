@@ -204,6 +204,82 @@ test("inspectCodexHealth recognizes custom model_provider even when codex login 
   }
 });
 
+test("parseConfigTomlAuthSummary distinguishes local-loopback vs remote endpoints", () => {
+  const toml = [
+    'model_provider = "magpie"',
+    "[model_providers.magpie]",
+    'base_url = "http://127.0.0.1:3425/v1"',
+    'experimental_bearer_token = "tok1"',
+    "[model_providers.custom]",
+    'base_url = "https://relay.example.com/v1"',
+    'experimental_bearer_token = "tok2"',
+  ].join("\n");
+  const summary = parseConfigTomlAuthSummary(toml);
+  assert.equal(summary.providers.magpie.endpointType, "local-loopback");
+  assert.equal(summary.providers.magpie.localPort, 3425);
+  assert.equal(summary.providers.custom.endpointType, "remote");
+  assert.equal(summary.providers.custom.localPort, null);
+});
+
+test("inspectCodexHealth probes local loopback readiness and warns only when offline", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-local-probe-"));
+  try {
+    const fakeExe = path.join(tmpDir, "codex.exe");
+    fs.writeFileSync(fakeExe, "mock", "utf8");
+    const codexHome = path.join(tmpDir, ".codex");
+    fs.mkdirSync(codexHome, { recursive: true });
+    fs.writeFileSync(
+      path.join(codexHome, "config.toml"),
+      [
+        'model_provider = "magpie"',
+        "[model_providers.magpie]",
+        'base_url = "http://127.0.0.1:3425/v1"',
+        'experimental_bearer_token = "tok1"',
+      ].join("\n"),
+      "utf8"
+    );
+
+    const mockExecFile = (cmd, args, _opts, cb) => {
+      if (cmd === "git") return cb(null, "git version 2.40.0", "");
+      if (args.includes("--version")) return cb(null, "codex-cli 0.174.0-mock", "");
+      if (args.includes("login") && args.includes("status")) {
+        return cb(Object.assign(new Error("Not logged in"), { code: 1 }), "", "Not logged in");
+      }
+      return cb(null, "Commands: exec review resume fork --worktree --output-schema --json", "");
+    };
+    const resolver = () => ({
+      ok: true,
+      executable: fakeExe,
+      spawnCommand: fakeExe,
+      spawnPrefixArgs: [],
+      needsShellFallback: false,
+      source: "test",
+    });
+
+    const offline = await inspectCodexHealth({
+      codexHome,
+      env: {},
+      execFileFn: mockExecFile,
+      resolver,
+      tcpProbeFn: async () => false,
+    });
+    assert.equal(offline.auth.customProvider.providers[0].localListening, false);
+    assert.ok(offline.warnings.some((w) => w.includes("not listening")));
+
+    const online = await inspectCodexHealth({
+      codexHome,
+      env: {},
+      execFileFn: mockExecFile,
+      resolver,
+      tcpProbeFn: async () => true,
+    });
+    assert.equal(online.auth.customProvider.providers[0].localListening, true);
+    assert.equal(online.warnings.length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("inspectCodexHealth probes local machine codex if installed without throwing", async () => {
   const realBin = resolveCodexBinary();
   if (!realBin.ok) return;

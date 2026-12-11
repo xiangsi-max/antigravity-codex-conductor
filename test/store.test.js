@@ -46,3 +46,18 @@ test("TaskStore clearFinished removes terminal tasks and preserves running ones"
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("TaskStore persists preferredProvider and resets on 'auto'", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-prov-"));
+  try {
+    const store1 = new TaskStore({ dataDir: tmpDir });
+    assert.equal(store1.getSettings().preferredProvider, null);
+    assert.equal(store1.setPreferredProvider("magpie").preferredProvider, "magpie");
+
+    const store2 = new TaskStore({ dataDir: tmpDir });
+    assert.equal(store2.getSettings().preferredProvider, "magpie");
+    assert.equal(store2.setPreferredProvider("auto").preferredProvider, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

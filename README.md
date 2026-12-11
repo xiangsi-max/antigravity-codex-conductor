@@ -73,10 +73,11 @@ Paste the printed snippet into your `mcp_config.json`.
 
 ## MCP Tools & Sidecar Reference
 
-### Model-Visible Tools (10)
+### Model-Visible Tools (11)
 | Tool | Purpose |
 | :--- | :--- |
-| `codex_doctor` | Inspect local Codex binary/shim resolution, capabilities, Git, and auth status |
+| `codex_doctor` | Inspect local Codex binary/shim resolution, capabilities, Git, auth, and local relay port readiness |
+| `codex_set_provider` | Switch persistent default `model_provider` (e.g. `magpie`, `custom`, or `auto` for CC Switch / `config.toml`) |
 | `codex_dispatch` | Launch an async `codex exec` worker with role preset (`implementer`, `refactorer`, `reviewer`, `debugger`, `second_opinion`, `custom`) |
 | `codex_wait` | Event-driven wait on `taskIds` (`mode: "all" \| "any"`) |
 | `codex_resume` | Continue a previous worker thread (`codex exec resume`) with new feedback/logs |
@@ -87,8 +88,8 @@ Paste the printed snippet into your `mcp_config.json`.
 | `codex_cancel` | Terminate a running Codex worker process tree |
 | `codex_open_console` | Open the interactive Sidecar / Full-Page MCP App Console |
 
-### App-Only Console Tools (3)
-- `codex_ui_snapshot`, `codex_ui_cancel_task`, `codex_ui_clear_finished` (scoped with `visibility: ["app"]`).
+### App-Only Console Tools (4)
+- `codex_ui_snapshot`, `codex_ui_cancel_task`, `codex_ui_clear_finished`, `codex_ui_set_provider` (scoped with `visibility: ["app"]`).
 
 ---
 
@@ -109,12 +110,12 @@ Paste the printed snippet into your `mcp_config.json`.
 
 ---
 
-## Custom Relay & CC Switch Support
+## Custom Relay, Magpie & CC Switch Support
 
-No official OpenAI Codex account is required — **Codex Conductor** works out of the box with third-party API relays and **CC Switch**:
+No official OpenAI Codex account is required — **Codex Conductor** supports **Magpie**, **CC Switch**, and custom API relays side-by-side:
 - Every worker process naturally loads `~/.codex/config.toml` (custom `model_provider`, `base_url`, `experimental_bearer_token`, `http_headers`) and `~/.codex/auth.json`.
-- Switching channels in CC Switch takes effect on the very next `codex_dispatch` / `codex_review` without restarting Antigravity.
-- `codex_doctor` recognizes custom `model_provider` and `auth.json` configurations directly (reporting `auth.method: "custom-provider:<name>"`) even when `codex login status` says `Not logged in`.
+- **Switch freely without touching `config.toml`**: use the **Provider Switcher dropdown** in the Sidecar Console header or call `codex_set_provider` (`"magpie"`, `"custom"`, or `"auto"` to follow CC Switch / `config.toml`).
+- **Local relay readiness**: `codex_doctor` and the Console automatically probe loopback relay ports (`127.0.0.1:*` / `localhost:*`) and warn if a local provider (such as Magpie) is offline, while setting `NO_PROXY` for loopback hosts so system proxies don't hijack local relays.
 - **Fallback for relays without JSON Schema support**: If your relay rejects `--output-schema` during `codex_review(mode="structured")`, use `mode="uncommitted"` or `codex_dispatch(role="reviewer")`.
 
 ---

@@ -13,8 +13,9 @@ Use this skill whenever Antigravity delegates implementation, refactoring, or de
 
 ## Preflight
 If this is the first Codex call in a session or an invocation fails:
-1. Call `codex_doctor` to verify local binary resolution, Git availability, and authentication (`codex login` or `OPENAI_API_KEY`).
-2. Optionally call `codex_open_console` so the user can watch live Codex worker events in Antigravity's side pane.
+1. Call `codex_doctor` to verify local binary resolution, Git availability, and authentication (`custom` / `magpie` provider, `OPENAI_API_KEY`, or `codex login`), plus whether any local loopback relay port is listening.
+2. To switch between providers side-by-side (e.g. Magpie vs CC Switch channels) without editing `~/.codex/config.toml`, call `codex_set_provider(provider="<name>")` (or `"auto"` to follow `config.toml`), or pass `provider` per call.
+3. Optionally call `codex_open_console` so the user can watch live Codex worker events and switch providers in Antigravity's side pane.
 
 ## Core Workflows
 

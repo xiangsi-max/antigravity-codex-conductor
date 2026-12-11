@@ -103,7 +103,7 @@ async function main() {
     client.notify("notifications/initialized", {});
 
     const toolList = await client.request("tools/list");
-    assert.equal(toolList.tools.length, 13);
+    assert.equal(toolList.tools.length, 15);
 
     const resList = await client.request("resources/list");
     assert.equal(resList.resources[0].uri, "ui://codex-conductor/console.html");
@@ -173,6 +173,18 @@ async function main() {
       arguments: {},
     });
     assert.ok(opened.structuredContent.stats.total >= 4);
+
+    const setProv = await client.request("tools/call", {
+      name: "codex_set_provider",
+      arguments: { provider: "custom" },
+    });
+    assert.equal(setProv.structuredContent.settings.preferredProvider, "custom");
+
+    const resetProv = await client.request("tools/call", {
+      name: "codex_set_provider",
+      arguments: { provider: "auto" },
+    });
+    assert.equal(resetProv.structuredContent.settings.preferredProvider, null);
 
     const snap = await client.request("tools/call", {
       name: "codex_ui_snapshot",
