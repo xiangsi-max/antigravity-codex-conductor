@@ -105,7 +105,17 @@ node scripts/install.mjs --print-mcp-config
 
 - **最小权限原则**：`reviewer`、`debugger`、`second_opinion` 默认采用 `sandbox: "read-only"`（不传 `--approve-for-me`）；只有 `workspace-write` 配合显式 `autoApprove: true` 时才启用自动审批。
 - **防并发踩踏**：内置 `rules/AGENTS.md` 与 `codex-orchestration` 技能规范，要求并发开发必须开启 `worktree: true`。
-- **零密钥泄露**：`codex_doctor` 绝不读取或输出任何 Token/API Key 内容，仅从 `~/.codex/config.toml` 提取 `CODEX_CLI_PATH` 一行。
+- **零密钥泄露**：`codex_doctor` 绝不读取或输出任何 Token、API Key 或私有请求头，仅检查 `~/.codex/config.toml` 与 `~/.codex/auth.json` 中的结构化就绪状态。
+
+---
+
+## 第三方中转与 CC Switch 支持
+
+无需官方 Codex 账号，**Codex Conductor** 原生兼容第三方 API 中转及 **CC Switch**：
+- 每个 Codex 子进程都会直接加载 `~/.codex/config.toml` 中的自定义 `model_provider`（如 `base_url`、`experimental_bearer_token`、`http_headers`）以及 `~/.codex/auth.json`。
+- 在 CC Switch 中切换通道后，**无需重启 Antigravity**，下一次派单即自动生效。
+- `codex_doctor` 会直接识别自定义 `model_provider` 与 `auth.json`（返回 `auth.method: "custom-provider:<name>"`），即使 `codex login status` 显示 `Not logged in` 也不会误报未登录。
+- **中转兼容提示**：若你的中转通道不支持 Responses API 的 `--output-schema`，请将 `codex_review` 切为 `mode: "uncommitted"` 或改用 `codex_dispatch(role="reviewer")`。
 
 ---
 
@@ -116,7 +126,7 @@ npm test
 npm run smoke
 ```
 
-- **提示 `Codex is not logged in`**：在终端执行 `codex login`（或配置 `OPENAI_API_KEY`）后再次运行 `codex_doctor`。
+- **提示未检测到鉴权配置**：通过 CC Switch 配置自定义 `model_provider`、设置 `OPENAI_API_KEY` / `~/.codex/auth.json`，或执行 `codex login` 后再次运行 `codex_doctor`。
 - **手动指定 Codex 路径**：可设置环境变量 `CODEX_PATH` 指向具体的 `codex.exe` 或 `codex` 可执行文件。
 
 ---

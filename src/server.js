@@ -138,6 +138,10 @@ function createConductorServer(opts = {}) {
             description: "Run Codex in a new managed Git worktree to prevent concurrent edit conflicts.",
           },
           model: { type: "string", description: "Optional Codex model override (e.g. o3, gpt-5-codex)." },
+          provider: {
+            type: "string",
+            description: "Optional custom model_provider name from ~/.codex/config.toml (e.g. CC Switch provider).",
+          },
           profile: { type: "string", description: "Optional ~/.codex profile name (-p)." },
           reasoningEffort: {
             type: "string",
@@ -213,6 +217,10 @@ function createConductorServer(opts = {}) {
           cwd: { type: "string", description: "Optional working directory override." },
           title: { type: "string" },
           model: { type: "string" },
+          provider: {
+            type: "string",
+            description: "Optional custom model_provider name from ~/.codex/config.toml (e.g. CC Switch provider).",
+          },
           reasoningEffort: { type: "string", enum: ["low", "medium", "high"] },
           worktree: { type: "boolean" },
           skipGitRepoCheck: { type: "boolean" },
@@ -237,6 +245,10 @@ function createConductorServer(opts = {}) {
           cwd: { type: "string" },
           title: { type: "string" },
           model: { type: "string" },
+          provider: {
+            type: "string",
+            description: "Optional custom model_provider name from ~/.codex/config.toml (e.g. CC Switch provider).",
+          },
           reasoningEffort: { type: "string", enum: ["low", "medium", "high"] },
           worktree: { type: "boolean" },
           skipGitRepoCheck: { type: "boolean" },
@@ -266,6 +278,10 @@ function createConductorServer(opts = {}) {
           prompt: { type: "string", description: "Optional focus areas or review criteria." },
           title: { type: "string" },
           model: { type: "string" },
+          provider: {
+            type: "string",
+            description: "Optional custom model_provider name from ~/.codex/config.toml (e.g. CC Switch provider).",
+          },
           reasoningEffort: { type: "string", enum: ["low", "medium", "high"] },
           skipGitRepoCheck: { type: "boolean" },
         },
@@ -446,9 +462,18 @@ function createConductorServer(opts = {}) {
   async function handleToolCall(name, args) {
     if (name === "codex_doctor") {
       const health = await getHealth(Boolean(args.refresh));
+      const authed = Boolean(
+        health.auth?.configured || health.auth?.cliLoggedIn || health.auth?.hasOpenAiApiKey
+      );
+      const authMethod =
+        health.auth?.method || (health.auth?.cliLoggedIn ? "codex-login" : "OPENAI_API_KEY");
+      const providersList = health.auth?.customProvider?.availableProviders;
       const summary = [
         `Codex Binary: ${health.ok ? `${health.version || "detected"} (${health.binary?.executable})` : "NOT FOUND"}`,
-        `Auth: ${health.auth?.cliLoggedIn ? "Logged in via codex login" : health.auth?.hasOpenAiApiKey ? "OPENAI_API_KEY present" : "Not authenticated"}`,
+        `Auth: ${authed ? `Configured (${authMethod})` : "Not configured"}`,
+        Array.isArray(providersList) && providersList.length > 0
+          ? `Providers: ${providersList.join(", ")}`
+          : "",
         `Git: ${health.git?.available ? health.git.version : "Missing"}`,
         health.warnings?.length ? `Warnings: ${health.warnings.join(" | ")}` : "",
       ]
@@ -499,10 +524,21 @@ function createConductorServer(opts = {}) {
       const includeDiff = Boolean(args.includeDiff);
       const diff = includeDiff ? await taskManager.getTaskDiff(task.taskId) : null;
       const sanitized = sanitizeTaskSummary(task, { includeEvents });
+      const notableEvents = (Array.isArray(task.recentEvents) ? task.recentEvents : [])
+        .filter((e) => e && (e.kind === "error" || e.kind === "command_execution" || e.kind === "agent_message"))
+        .slice(-3)
+        .map((e) => {
+          const detail = e.command ? `$ ${e.command}` : (e.text || "");
+          return `- [${e.kind}] ${truncateText(detail, 240)}`;
+        });
+      const shouldShowNotable =
+        notableEvents.length > 0 &&
+        (sanitized.status === "running" || sanitized.status === "failed" || notableEvents.some((l) => l.startsWith("- [error]")));
       const text = [
         `Task ${sanitized.taskId}: ${sanitized.status} (${sanitized.roleLabel})`,
         sanitized.codexThreadId ? `Thread ID: ${sanitized.codexThreadId}` : "",
         sanitized.lastMessage ? `\n${sanitized.lastMessage}` : sanitized.error ? `\nError: ${sanitized.error}` : "",
+        shouldShowNotable ? `\nRecent events:\n${notableEvents.join("\n")}` : "",
       ]
         .filter(Boolean)
         .join("\n");

@@ -27,6 +27,139 @@ function parseConfigTomlCodexPath(tomlText) {
 }
 
 /**
+ * Strip inline TOML comments outside quotes and unquote a scalar value.
+ * @param {string} rawVal
+ * @returns {string}
+ */
+function stripTomlQuotesAndComment(rawVal) {
+  const s = String(rawVal || "").trim();
+  if (!s) return "";
+  const quoted = s.match(/^(['"])(.*?)\1(?:\s*#.*)?$/);
+  if (quoted) return quoted[2].trim();
+  return s.replace(/\s+#.*$/, "").trim();
+}
+
+/**
+ * Inspect structural auth/provider metadata in `~/.codex/config.toml`
+ * (e.g. CC Switch custom `model_provider` entries) without ever returning secrets.
+ * @param {string} tomlText
+ * @returns {{
+ *   activeProvider: string,
+ *   hasCustomBaseUrl: boolean,
+ *   providers: Record<string, {
+ *     hasBaseUrl: boolean,
+ *     hasBearerToken: boolean,
+ *     envKeyName: string,
+ *     hasAuthHeaders: boolean,
+ *   }>
+ * }}
+ */
+function parseConfigTomlAuthSummary(tomlText) {
+  /** @type {Record<string, { hasBaseUrl: boolean, hasBearerToken: boolean, envKeyName: string, hasAuthHeaders: boolean }>} */
+  const providers = {};
+  let activeProvider = "";
+  let hasCustomBaseUrl = false;
+
+  if (!tomlText || typeof tomlText !== "string") {
+    return { activeProvider, hasCustomBaseUrl, providers };
+  }
+
+  let section = "";
+  const ensureProvider = (name) => {
+    if (!providers[name]) {
+      providers[name] = {
+        hasBaseUrl: false,
+        hasBearerToken: false,
+        envKeyName: "",
+        hasAuthHeaders: false,
+      };
+    }
+    return providers[name];
+  };
+
+  for (const rawLine of tomlText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+
+    const secMatch = line.match(/^\[(.+)\]$/);
+    if (secMatch) {
+      section = secMatch[1].trim();
+      continue;
+    }
+
+    const kvMatch = line.match(/^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/);
+    if (!kvMatch) continue;
+    const key = kvMatch[1].trim();
+    const val = stripTomlQuotesAndComment(kvMatch[2]);
+
+    if (!section) {
+      if (key === "model_provider" && val) {
+        activeProvider = val;
+      } else if (key === "openai_base_url" && val) {
+        hasCustomBaseUrl = true;
+      }
+      continue;
+    }
+
+    const providerMatch = section.match(
+      /^model_providers\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))(?:\.(http_headers|env_http_headers))?$/
+    );
+    if (!providerMatch) continue;
+    const providerName = providerMatch[1] || providerMatch[2] || providerMatch[3];
+    const subTable = providerMatch[4] || "";
+    const entry = ensureProvider(providerName);
+
+    if (subTable === "http_headers" || subTable === "env_http_headers") {
+      if (val) entry.hasAuthHeaders = true;
+      continue;
+    }
+
+    if (key === "base_url" && val) {
+      entry.hasBaseUrl = true;
+    } else if (key === "experimental_bearer_token" && val) {
+      entry.hasBearerToken = true;
+    } else if (key === "env_key" && val) {
+      entry.envKeyName = val;
+    }
+  }
+
+  return { activeProvider, hasCustomBaseUrl, providers };
+}
+
+/**
+ * Inspect `~/.codex/auth.json` presence and readiness without ever exposing token or key values.
+ * @param {string} authJsonPath
+ * @param {{ existsSync?: (p: string) => boolean, readFileSync?: (p: string, enc: BufferEncoding) => string }} [opts]
+ * @returns {{ exists: boolean, configured: boolean }}
+ */
+function inspectAuthJsonSummary(authJsonPath, opts = {}) {
+  const existsSync = opts.existsSync || fs.existsSync;
+  const readFileSync = opts.readFileSync || ((p, enc) => fs.readFileSync(p, enc));
+  if (!authJsonPath || !existsSync(authJsonPath)) {
+    return { exists: false, configured: false };
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(authJsonPath, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { exists: true, configured: false };
+    }
+    const hasOpenAiKey =
+      typeof parsed.OPENAI_API_KEY === "string" && parsed.OPENAI_API_KEY.trim().length > 0;
+    const hasApiKey = typeof parsed.api_key === "string" && parsed.api_key.trim().length > 0;
+    const hasTokens =
+      Boolean(parsed.tokens) &&
+      typeof parsed.tokens === "object" &&
+      Object.keys(parsed.tokens).length > 0;
+    return {
+      exists: true,
+      configured: Boolean(hasOpenAiKey || hasApiKey || hasTokens),
+    };
+  } catch {
+    return { exists: true, configured: false };
+  }
+}
+
+/**
  * Parse candidate `.exe` paths referenced inside a Windows `.cmd` / `.bat` shim.
  * @param {string} cmdText
  * @param {Record<string, string | undefined>} [env]
@@ -378,9 +511,54 @@ function runShortCommand(command, args, opts = {}) {
 async function inspectCodexHealth(opts = {}) {
   const env = opts.env || process.env;
   const platform = opts.platform || process.platform;
+  const homeDir = opts.homeDir || os.homedir();
+  const existsSync = opts.existsSync || fs.existsSync;
+  const readFileSync = opts.readFileSync || ((p, enc) => fs.readFileSync(p, enc));
   const binary = opts.resolver ? opts.resolver(opts) : resolveCodexBinary(opts);
   const execFn = opts.execFileFn || execFile;
   const hasOpenAiApiKey = Boolean(env.OPENAI_API_KEY && String(env.OPENAI_API_KEY).trim().length > 0);
+
+  const codexHome = opts.codexHome || env.CODEX_HOME || path.join(homeDir, ".codex");
+  const configTomlPath = path.join(codexHome, "config.toml");
+  const authJsonPath = path.join(codexHome, "auth.json");
+
+  let configAuth = { activeProvider: "", hasCustomBaseUrl: false, providers: /** @type {Record<string, any>} */ ({}) };
+  try {
+    if (existsSync(configTomlPath)) {
+      configAuth = parseConfigTomlAuthSummary(readFileSync(configTomlPath, "utf8"));
+    }
+  } catch {
+    // Ignore unreadable config.toml
+  }
+  const authJson = inspectAuthJsonSummary(authJsonPath, { existsSync, readFileSync });
+
+  const activeName = configAuth.activeProvider;
+  const activeSection = activeName ? configAuth.providers[activeName] || null : null;
+  const envKeyPresent = Boolean(
+    activeSection &&
+      activeSection.envKeyName &&
+      env[activeSection.envKeyName] &&
+      String(env[activeSection.envKeyName]).trim().length > 0
+  );
+  const customProviderConfigured = Boolean(
+    activeName &&
+      activeSection &&
+      (activeSection.hasBearerToken ||
+        activeSection.hasAuthHeaders ||
+        envKeyPresent ||
+        (activeSection.hasBaseUrl && (hasOpenAiApiKey || authJson.configured)))
+  );
+
+  const customProvider = {
+    activeProvider: activeName || null,
+    configured: customProviderConfigured,
+    availableProviders: Object.keys(configAuth.providers),
+    hasBaseUrl: Boolean(activeSection?.hasBaseUrl || configAuth.hasCustomBaseUrl),
+    hasBearerToken: Boolean(activeSection?.hasBearerToken),
+    hasAuthHeaders: Boolean(activeSection?.hasAuthHeaders),
+    envKeyName: activeSection?.envKeyName || null,
+    envKeyPresent,
+  };
 
   const gitRes = await runShortCommand("git", ["--version"], { execFileFn: execFn, timeoutMs: 4000 });
   const git = {
@@ -389,15 +567,27 @@ async function inspectCodexHealth(opts = {}) {
   };
 
   if (!binary.ok) {
+    const configured = Boolean(customProviderConfigured || authJson.configured || hasOpenAiApiKey);
+    const method = customProviderConfigured
+      ? `custom-provider:${activeName}`
+      : authJson.configured
+        ? "auth-json"
+        : hasOpenAiApiKey
+          ? "env:OPENAI_API_KEY"
+          : "none";
     return {
       ok: false,
       platform,
       binary,
       version: "",
       auth: {
+        configured,
+        method,
         cliLoggedIn: false,
         statusText: "codex binary missing",
         hasOpenAiApiKey,
+        authJsonConfigured: authJson.configured,
+        customProvider,
       },
       git,
       capabilities: {
@@ -434,6 +624,19 @@ async function inspectCodexHealth(opts = {}) {
   const loginCombined = `${loginRes.stdout} ${loginRes.stderr}`.trim();
   const cliLoggedIn = loginRes.exitCode === 0 && !/not logged in/i.test(loginCombined);
 
+  const configured = Boolean(
+    cliLoggedIn || customProviderConfigured || authJson.configured || hasOpenAiApiKey
+  );
+  const method = cliLoggedIn
+    ? "codex-login"
+    : customProviderConfigured
+      ? `custom-provider:${activeName}`
+      : authJson.configured
+        ? "auth-json"
+        : hasOpenAiApiKey
+          ? "env:OPENAI_API_KEY"
+          : "none";
+
   const capabilities = {
     exec: /\bexec\b/.test(rootHelp) || execHelpRes.exitCode === 0,
     execReview: /\breview\b/.test(execHelp) || /\breview\b/.test(rootHelp),
@@ -450,8 +653,10 @@ async function inspectCodexHealth(opts = {}) {
   if (binary.needsShellFallback) {
     warnings.push("Resolved Codex via .cmd shim fallback; set CODEX_PATH to codex.exe for fastest startup.");
   }
-  if (!cliLoggedIn && !hasOpenAiApiKey) {
-    warnings.push("Codex is not logged in and OPENAI_API_KEY is unset. Run `codex login` before dispatching tasks.");
+  if (!configured) {
+    warnings.push(
+      "No Codex authentication detected. Configure a custom model_provider in ~/.codex/config.toml (e.g. via CC Switch), set OPENAI_API_KEY / ~/.codex/auth.json, or run codex login."
+    );
   }
   if (!git.available) {
     warnings.push("Git CLI not detected on PATH; --worktree and diff tools require Git.");
@@ -463,9 +668,13 @@ async function inspectCodexHealth(opts = {}) {
     binary,
     version,
     auth: {
+      configured,
+      method,
       cliLoggedIn,
       statusText: loginCombined || (cliLoggedIn ? "Logged in" : "Unknown"),
       hasOpenAiApiKey,
+      authJsonConfigured: authJson.configured,
+      customProvider,
     },
     git,
     capabilities,
@@ -478,6 +687,8 @@ module.exports = {
   inspectCodexHealth,
   parseWindowsCmdShim,
   parseConfigTomlCodexPath,
+  parseConfigTomlAuthSummary,
+  inspectAuthJsonSummary,
   findWindowsAppsCodex,
   buildSpawnSpec,
 };

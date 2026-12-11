@@ -83,9 +83,7 @@ function main() {
     return;
   }
 
-  if (fs.existsSync(targetDir)) {
-    fs.rmSync(targetDir, { recursive: true, force: true });
-  }
+  // Overwrite in place so Windows processes holding targetDir as cwd do not fail with EPERM.
   fs.mkdirSync(targetDir, { recursive: true });
 
   for (const item of COPY_ITEMS) {
@@ -98,7 +96,7 @@ function main() {
   console.log(`Installed codex-conductor Antigravity plugin to: ${targetDir}`);
   console.log("");
   console.log("Next steps:");
-  console.log("  1. Ensure OpenAI Codex CLI is installed and authenticated (`codex login` or OPENAI_API_KEY).");
+  console.log("  1. Ensure OpenAI Codex CLI is authenticated (custom model_provider / CC Switch, OPENAI_API_KEY, or `codex login`).");
   console.log("  2. Antigravity auto-discovers plugins under ~/.gemini/config/plugins/ without editing config.json.");
   console.log("  3. Ask Antigravity: \"Run codex_doctor and open the Codex Conductor console.\"");
 }

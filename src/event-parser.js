@@ -174,6 +174,14 @@ function parseCodexJsonlLine(rawLine) {
         text: truncateText(item.text || item.summary || "", 600),
       };
     }
+
+    if (itemType === "error") {
+      return {
+        kind: "error",
+        rawType: `${rawType}:${itemType}`,
+        text: truncateText(item.message || item.text || JSON.stringify(item)),
+      };
+    }
   }
 
   // Direct message fallback

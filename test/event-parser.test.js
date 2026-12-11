@@ -56,3 +56,14 @@ test("createStreamParser handles fragmented CRLF chunks and malformed lines", ()
   assert.equal(events[1].text, "not json line");
   assert.equal(events[2].kind, "turn_started");
 });
+
+test("parseCodexJsonlLine normalizes item.completed with item.type === 'error'", () => {
+  const evt = parseCodexJsonlLine(
+    JSON.stringify({
+      type: "item.completed",
+      item: { id: "item_0", type: "error", message: "Unrecognized setting ignored" },
+    })
+  );
+  assert.equal(evt.kind, "error");
+  assert.equal(evt.text, "Unrecognized setting ignored");
+});

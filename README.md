@@ -105,13 +105,23 @@ Paste the printed snippet into your `mcp_config.json`.
 
 - **Least Privilege by Default**: `reviewer`, `debugger`, and `second_opinion` roles default to `sandbox: "read-only"` (`autoApprove: false`). `--approve-for-me` is only passed when `sandbox === "workspace-write"` and `autoApprove === true`.
 - **Conflict Prevention**: Built-in `rules/AGENTS.md` and `codex-orchestration` skill enforce `--worktree` isolation whenever Antigravity and Codex operate concurrently.
-- **Zero Secret Leakage**: `codex_doctor` never exposes API keys or unrelated config values; `CODEX_CLI_PATH` is the only field parsed from `~/.codex/config.toml`.
+- **Zero Secret Leakage**: `codex_doctor` never exposes API keys, bearer tokens, or private headers; it only reads structural readiness flags from `~/.codex/config.toml` and `~/.codex/auth.json`.
+
+---
+
+## Custom Relay & CC Switch Support
+
+No official OpenAI Codex account is required — **Codex Conductor** works out of the box with third-party API relays and **CC Switch**:
+- Every worker process naturally loads `~/.codex/config.toml` (custom `model_provider`, `base_url`, `experimental_bearer_token`, `http_headers`) and `~/.codex/auth.json`.
+- Switching channels in CC Switch takes effect on the very next `codex_dispatch` / `codex_review` without restarting Antigravity.
+- `codex_doctor` recognizes custom `model_provider` and `auth.json` configurations directly (reporting `auth.method: "custom-provider:<name>"`) even when `codex login status` says `Not logged in`.
+- **Fallback for relays without JSON Schema support**: If your relay rejects `--output-schema` during `codex_review(mode="structured")`, use `mode="uncommitted"` or `codex_dispatch(role="reviewer")`.
 
 ---
 
 ## Troubleshooting
 
-- **`Codex is not logged in`**: Run `codex login` in your terminal (or set `OPENAI_API_KEY`), then re-run `codex_doctor`.
+- **`No Codex authentication detected`**: Configure a custom `model_provider` in `~/.codex/config.toml` (e.g. via CC Switch), set `OPENAI_API_KEY` / `~/.codex/auth.json`, or run `codex login`, then re-run `codex_doctor`.
 - **Windows `.cmd` shim `EINVAL`**: Codex Conductor automatically resolves the underlying `codex.exe` from `.cmd` shims and `CODEX_CLI_PATH`. You can also set `CODEX_PATH=C:\path\to\codex.exe` explicitly.
 - **Verify locally**:
   ```bash

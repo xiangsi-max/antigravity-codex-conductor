@@ -10,6 +10,8 @@ const {
   resolveCodexBinary,
   parseWindowsCmdShim,
   parseConfigTomlCodexPath,
+  parseConfigTomlAuthSummary,
+  inspectAuthJsonSummary,
   inspectCodexHealth,
 } = require("../src/codex-resolver");
 
@@ -102,6 +104,104 @@ test("resolveCodexBinary falls back to cmd.exe when only .cmd exists on Windows"
   assert.equal(res.executable, fakeCmd);
   assert.equal(res.needsShellFallback, true);
   assert.deepEqual(res.spawnPrefixArgs, ["/d", "/s", "/c", fakeCmd]);
+});
+
+test("parseConfigTomlAuthSummary detects CC Switch provider without leaking secrets", () => {
+  const secretToken = "relay-bearer-secret-token-value";
+  const toml = [
+    'model_provider = "custom"',
+    'openai_base_url = "https://relay.example.com/v1"',
+    "",
+    "[model_providers.custom]",
+    'name = "My Relay"',
+    'base_url = "https://relay.example.com/v1"',
+    `experimental_bearer_token = "${secretToken}"`,
+    "",
+    "[model_providers.custom.http_headers]",
+    'x-relay-auth = "header-secret-value"',
+  ].join("\n");
+
+  const summary = parseConfigTomlAuthSummary(toml);
+  assert.equal(summary.activeProvider, "custom");
+  assert.equal(summary.hasCustomBaseUrl, true);
+  assert.equal(summary.providers.custom.hasBaseUrl, true);
+  assert.equal(summary.providers.custom.hasBearerToken, true);
+  assert.equal(summary.providers.custom.hasAuthHeaders, true);
+  assert.ok(!JSON.stringify(summary).includes(secretToken));
+  assert.ok(!JSON.stringify(summary).includes("header-secret-value"));
+});
+
+test("inspectAuthJsonSummary detects credentials without exposing secret values", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-authjson-"));
+  try {
+    const authPath = path.join(tmpDir, "auth.json");
+    assert.deepEqual(inspectAuthJsonSummary(authPath), { exists: false, configured: false });
+
+    const dummySecret = "dummy-auth-json-key-123456";
+    fs.writeFileSync(authPath, JSON.stringify({ OPENAI_API_KEY: dummySecret }), "utf8");
+    const res = inspectAuthJsonSummary(authPath);
+    assert.deepEqual(res, { exists: true, configured: true });
+    assert.ok(!JSON.stringify(res).includes(dummySecret));
+
+    fs.writeFileSync(authPath, JSON.stringify({ OPENAI_API_KEY: "" }), "utf8");
+    assert.deepEqual(inspectAuthJsonSummary(authPath), { exists: true, configured: false });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("inspectCodexHealth recognizes custom model_provider even when codex login status is Not logged in", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-health-relay-"));
+  try {
+    const fakeExe = path.join(tmpDir, "codex.exe");
+    fs.writeFileSync(fakeExe, "mock", "utf8");
+    const codexHome = path.join(tmpDir, ".codex");
+    fs.mkdirSync(codexHome, { recursive: true });
+    fs.writeFileSync(
+      path.join(codexHome, "config.toml"),
+      [
+        'model_provider = "custom"',
+        "[model_providers.custom]",
+        'base_url = "https://relay.example.com/v1"',
+        'experimental_bearer_token = "dummy-relay-token"',
+      ].join("\n"),
+      "utf8"
+    );
+
+    const mockExecFile = (cmd, args, _opts, cb) => {
+      if (cmd === "git") return cb(null, "git version 2.40.0", "");
+      if (args.includes("--version")) return cb(null, "codex-cli 0.174.0-mock", "");
+      if (args.includes("login") && args.includes("status")) {
+        const err = Object.assign(new Error("Not logged in"), { code: 1 });
+        return cb(err, "", "Not logged in");
+      }
+      return cb(null, "Commands: exec review resume fork --worktree --output-schema --json", "");
+    };
+
+    const health = await inspectCodexHealth({
+      codexHome,
+      env: {},
+      execFileFn: mockExecFile,
+      resolver: () => ({
+        ok: true,
+        executable: fakeExe,
+        spawnCommand: fakeExe,
+        spawnPrefixArgs: [],
+        needsShellFallback: false,
+        source: "test",
+      }),
+    });
+
+    assert.equal(health.ok, true);
+    assert.equal(health.auth.cliLoggedIn, false);
+    assert.equal(health.auth.configured, true);
+    assert.equal(health.auth.method, "custom-provider:custom");
+    assert.equal(health.auth.customProvider.configured, true);
+    assert.equal(health.auth.customProvider.activeProvider, "custom");
+    assert.equal(health.warnings.length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("inspectCodexHealth probes local machine codex if installed without throwing", async () => {

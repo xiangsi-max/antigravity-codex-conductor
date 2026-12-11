@@ -84,6 +84,28 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
     });
     assert.ok(opened.result.structuredContent.health.ok);
 
+    store.putTask({
+      taskId: "t_err_preview",
+      role: "custom",
+      roleLabel: "Custom",
+      title: "Test Error Task",
+      status: "running",
+      cwd: tmpDir,
+      sandbox: "read-only",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      recentEvents: [
+        { kind: "error", text: "Reconnecting... 1/5 (unexpected status 502 Bad Gateway)" },
+      ],
+    });
+    const statusWithErr = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 41,
+      method: "tools/call",
+      params: { name: "codex_status", arguments: { taskId: "t_err_preview" } },
+    });
+    assert.match(statusWithErr.result.content[0].text, /502 Bad Gateway/);
+
     const unknownTool = await server.handleMessage({
       jsonrpc: "2.0",
       id: 5,

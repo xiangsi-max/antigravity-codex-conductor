@@ -31,7 +31,7 @@
       file: "File",
       finding: "Finding",
       suggestion: "Suggestion",
-      authWarn: "Codex CLI not authenticated — run `codex login` or set OPENAI_API_KEY.",
+      authWarn: "No Codex auth detected — configure a custom model_provider (e.g. CC Switch), set OPENAI_API_KEY, or run `codex login`.",
       missingBin: "Codex CLI binary not detected.",
       okBin: "Codex Ready",
     },
@@ -63,7 +63,7 @@
       file: "文件",
       finding: "问题",
       suggestion: "建议",
-      authWarn: "Codex CLI 尚未登录 — 请运行 `codex login` 或配置 OPENAI_API_KEY。",
+      authWarn: "未检测到 Codex 鉴权配置 — 请通过 CC Switch 配置自定义 model_provider、设置 OPENAI_API_KEY 或运行 `codex login`。",
       missingBin: "未检测到本地 Codex CLI。",
       okBin: "Codex 就绪",
     },
@@ -105,10 +105,19 @@
     if (!health.ok) {
       return `<span class="cc-pill" title="${esc(health.binary?.error || "")}"><span class="cc-dot err"></span>${esc(t("missingBin"))}</span>`;
     }
-    const authed = health.auth && (health.auth.cliLoggedIn || health.auth.hasOpenAiApiKey);
+    const authed = Boolean(
+      health.auth && (health.auth.configured || health.auth.cliLoggedIn || health.auth.hasOpenAiApiKey)
+    );
     const dotClass = authed ? "ok" : "warn";
     const ver = health.version ? health.version.replace(/^codex-cli\s+/i, "") : t("okBin");
-    return `<span class="cc-pill"><span class="cc-dot ${dotClass}"></span>Codex ${esc(ver)}</span>`;
+    const provider =
+      health.auth &&
+      health.auth.customProvider &&
+      health.auth.customProvider.configured &&
+      health.auth.customProvider.activeProvider
+        ? ` · ${health.auth.customProvider.activeProvider}`
+        : "";
+    return `<span class="cc-pill"><span class="cc-dot ${dotClass}"></span>Codex ${esc(ver)}${esc(provider)}</span>`;
   }
 
   function renderTaskList(tasks) {
@@ -289,8 +298,14 @@
         : tasks.find((x) => x.taskId === selectedTaskId)) || null;
     const selectedDiff = snapshot && snapshot.selectedDiff;
 
-    const showAuthWarn =
-      health && health.ok && health.auth && !health.auth.cliLoggedIn && !health.auth.hasOpenAiApiKey;
+    const showAuthWarn = Boolean(
+      health &&
+        health.ok &&
+        health.auth &&
+        !health.auth.configured &&
+        !health.auth.cliLoggedIn &&
+        !health.auth.hasOpenAiApiKey
+    );
 
     root.innerHTML = `
       <div class="cc-shell">

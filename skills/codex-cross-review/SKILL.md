@@ -19,6 +19,8 @@ Pair Antigravity's design & runtime verification with Codex's independent model 
    - `riskLevel`: `"low" | "medium" | "high" | "critical"`
    - `findings[]`: each item cites `severity`, `file`, `line`, `title`, `detail`, and `suggestion`.
 
+> **Third-Party Relay Note**: If you are using a third-party API relay (such as CC Switch custom providers) that does not support `--output-schema`, fall back to `codex_review(mode="uncommitted")` or `codex_dispatch(role="reviewer")`.
+
 ## Workflow 2: Native Codex CLI Review
 When you want Codex CLI's native `codex exec review` flow (let Codex inspect repo files beyond the diff):
 - `codex_review(cwd="<repo>", mode="uncommitted")`

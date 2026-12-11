@@ -48,6 +48,46 @@ function runGit(cwd, args, execFileFn = execFile, timeoutMs = 8000) {
 }
 
 /**
+ * Return a copy of `env` ensuring `NO_PROXY` / `no_proxy` bypass localhost/loopback
+ * so local relays (e.g. CC Switch / 127.0.0.1) are never hijacked by HTTP_PROXY.
+ * @param {Record<string, string | undefined>} [baseEnv]
+ * @returns {Record<string, string | undefined>}
+ */
+function mergeLocalNoProxy(baseEnv = process.env) {
+  const out = Object.assign({}, baseEnv);
+  const existing = String(out.NO_PROXY || out.no_proxy || "").trim();
+  const entries = existing
+    ? existing.split(",").map((s) => s.trim()).filter(Boolean)
+    : [];
+  const seen = new Set(entries.map((s) => s.toLowerCase()));
+  for (const host of ["127.0.0.1", "localhost", "::1"]) {
+    if (!seen.has(host)) {
+      seen.add(host);
+      entries.push(host);
+    }
+  }
+  const merged = entries.join(",");
+  out.NO_PROXY = merged;
+  out.no_proxy = merged;
+  return out;
+}
+
+/**
+ * Validate and append `-c model_provider="..."` when a provider override is requested.
+ * @param {string[]} cliArgs
+ * @param {unknown} provider
+ */
+function appendProviderOverride(cliArgs, provider) {
+  if (!provider) return;
+  const name = String(provider).trim();
+  if (!name) return;
+  if (!/^[A-Za-z0-9_.-]+$/.test(name)) {
+    throw new Error(`Invalid provider name: ${name}`);
+  }
+  cliArgs.push("-c", `model_provider="${name}"`);
+}
+
+/**
  * Truncate UTF-8 text cleanly by byte budget.
  * @param {string} text
  * @param {number} maxBytes
@@ -167,6 +207,7 @@ class TaskManager extends EventEmitter {
     if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
     if (args.model) cliArgs.push("-m", String(args.model));
     if (args.profile) cliArgs.push("-p", String(args.profile));
+    appendProviderOverride(cliArgs, args.provider);
     if (args.reasoningEffort) {
       cliArgs.push("-c", `model_reasoning_effort="${String(args.reasoningEffort)}"`);
     }
@@ -225,6 +266,7 @@ class TaskManager extends EventEmitter {
 
     const cliArgs = ["exec", "resume", "--json", "-o", lastMessagePath];
     if (args.model) cliArgs.push("-m", String(args.model));
+    appendProviderOverride(cliArgs, args.provider);
     if (args.reasoningEffort) {
       cliArgs.push("-c", `model_reasoning_effort="${String(args.reasoningEffort)}"`);
     }
@@ -284,6 +326,7 @@ class TaskManager extends EventEmitter {
 
     const cliArgs = ["exec", "fork", "--json", "-o", lastMessagePath];
     if (args.model) cliArgs.push("-m", String(args.model));
+    appendProviderOverride(cliArgs, args.provider);
     if (args.reasoningEffort) {
       cliArgs.push("-c", `model_reasoning_effort="${String(args.reasoningEffort)}"`);
     }
@@ -368,6 +411,7 @@ class TaskManager extends EventEmitter {
       ];
       if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
       if (args.model) cliArgs.push("-m", String(args.model));
+      appendProviderOverride(cliArgs, args.provider);
       if (args.reasoningEffort) {
         cliArgs.push("-c", `model_reasoning_effort="${String(args.reasoningEffort)}"`);
       }
@@ -408,6 +452,7 @@ class TaskManager extends EventEmitter {
     }
 
     if (args.model) cliArgs.push("-m", String(args.model));
+    appendProviderOverride(cliArgs, args.provider);
     if (args.title) cliArgs.push("--title", String(args.title));
     if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
 
@@ -525,6 +570,7 @@ class TaskManager extends EventEmitter {
     const fullArgs = [...(binary.spawnPrefixArgs || []), ...cfg.cliArgs];
     const child = this.spawnFn(binary.spawnCommand, fullArgs, {
       cwd: cfg.cwd,
+      env: mergeLocalNoProxy(process.env),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -812,4 +858,5 @@ module.exports = {
   TaskManager,
   runGit,
   capUtf8Bytes,
+  mergeLocalNoProxy,
 };

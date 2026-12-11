@@ -8,7 +8,7 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 
 const { TaskStore } = require("../src/store");
-const { TaskManager } = require("../src/task-manager");
+const { TaskManager, mergeLocalNoProxy } = require("../src/task-manager");
 const { resolveRoleOptions } = require("../src/roles");
 
 const MOCK_CODEX = path.resolve(__dirname, "fixtures", "mock-codex.mjs");
@@ -118,6 +118,36 @@ test("TaskManager cancelTask terminates slow worker cleanly", async () => {
     const res = await manager.cancelTask(slow.taskId, "test abort");
     assert.equal(res.cancelled, true);
     assert.equal(res.task.status, "cancelled");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("mergeLocalNoProxy preserves existing entries and adds loopback bypasses", () => {
+  const merged = mergeLocalNoProxy({ NO_PROXY: "internal.corp,127.0.0.1", HTTP_PROXY: "http://127.0.0.1:57921" });
+  assert.equal(merged.HTTP_PROXY, "http://127.0.0.1:57921");
+  assert.equal(merged.NO_PROXY, "internal.corp,127.0.0.1,localhost,::1");
+  assert.equal(merged.no_proxy, merged.NO_PROXY);
+});
+
+test("TaskManager dispatch passes -c model_provider when provider is specified", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-prov-"));
+  try {
+    const { manager, logFile } = createTestManager(tmpDir);
+    const t = await manager.dispatch({
+      prompt: "Check provider arg",
+      cwd: tmpDir,
+      role: "reviewer",
+      provider: "custom",
+    });
+    await manager.waitForTasks({ taskIds: [t.taskId], mode: "all", timeoutMs: 5000 });
+    const invocations = fs
+      .readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    const idx = invocations[0].args.indexOf('model_provider="custom"');
+    assert.ok(idx > 0 && invocations[0].args[idx - 1] === "-c");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
