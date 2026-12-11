@@ -1,11 +1,30 @@
 {
   "name": "antigravity-codex-conductor",
+  "mcpName": "io.github.xiangsi-max/antigravity-codex-conductor",
   "version": "0.7.0",
   "description": "Deep Antigravity + OpenAI Codex orchestration plugin: shared session sync, 1-click model switcher, Quota-Saver cache reuse, official CLI safety, parallel worktree workers & MCP App console.",
   "main": "src/server.js",
   "bin": {
     "codex-conductor-mcp": "./src/server.js"
   },
+  "files": [
+    "src/",
+    "scripts/install.mjs",
+    "skills/",
+    "rules/",
+    "hooks/",
+    "ui/",
+    "assets/",
+    "plugin.json",
+    "mcp_config.json",
+    "hooks.json",
+    "server.json",
+    "glama.json",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
   "scripts": {
     "test": "node -e \"const fs=require('fs'),p=require('path'),{spawnSync}=require('child_process');const files=fs.readdirSync('test').filter(f=>f.endsWith('.test.js')).map(f=>p.join('test',f));process.exit(spawnSync(process.execPath,['--test',...files],{stdio:'inherit'}).status??1);\"",
     "smoke": "node scripts/smoke-test.mjs",

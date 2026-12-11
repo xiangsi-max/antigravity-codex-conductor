@@ -119,7 +119,26 @@ cd antigravity-codex-conductor
 node scripts/install.mjs
 ```
 
-### 方式二：导出独立 `mcp_config.json` 与终端体检
+### 方式二：通过 `npx` 直接运行（独立 MCP Server）
+如果不想克隆仓库，可以直接通过 npm 的 `npx` 启动独立 MCP Server 或执行终端体检：
+```bash
+npx -y antigravity-codex-conductor --doctor
+```
+
+在你的 MCP 客户端配置文件中加入：
+```json
+{
+  "mcpServers": {
+    "codex_conductor": {
+      "command": "npx",
+      "args": ["-y", "antigravity-codex-conductor"]
+    }
+  }
+}
+```
+如果 Windows 下的 MCP 客户端不经由 Shell 启动命令，请改用 `"command": "cmd.exe"` 搭配 `"args": ["/d", "/c", "npx", "-y", "antigravity-codex-conductor"]`。
+
+### 方式三：本地克隆导出 `mcp_config.json` 与终端体检
 ```bash
 node scripts/install.mjs --print-mcp-config
 node src/server.js --doctor

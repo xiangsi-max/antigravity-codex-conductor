@@ -119,7 +119,26 @@ cd antigravity-codex-conductor
 node scripts/install.mjs
 ```
 
-### Option B: Standalone MCP Registration & Terminal Diagnostics
+### Option B: Run Directly via `npx` (Standalone MCP Server)
+If you want to run the MCP server directly from npm without cloning the repository (for standalone MCP clients or quick diagnostics):
+```bash
+npx -y antigravity-codex-conductor --doctor
+```
+
+Add this to your MCP client configuration:
+```json
+{
+  "mcpServers": {
+    "codex_conductor": {
+      "command": "npx",
+      "args": ["-y", "antigravity-codex-conductor"]
+    }
+  }
+}
+```
+On Windows clients that launch commands without a shell, use `"command": "cmd.exe"` with `"args": ["/d", "/c", "npx", "-y", "antigravity-codex-conductor"]`.
+
+### Option C: Local Clone MCP Registration & Terminal Diagnostics
 ```bash
 node scripts/install.mjs --print-mcp-config
 node src/server.js --doctor
