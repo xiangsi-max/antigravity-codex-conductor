@@ -34,7 +34,7 @@ test("git-audit excludes pre-existing dirty files and captures modified, untrack
     fs.writeFileSync(path.join(repoDir, "dirty-before.js"), "const pre = 2;\n", "utf8");
 
     const root = await getGitRoot(repoDir);
-    assert.equal(path.resolve(root), path.resolve(repoDir));
+    assert.equal(fs.realpathSync.native(root), fs.realpathSync.native(repoDir));
 
     const beforeSnap = await snapshotGitWorkspace(repoDir);
     assert.ok(beforeSnap && beforeSnap.head);
