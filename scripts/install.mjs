@@ -12,10 +12,12 @@ const REPO_ROOT = path.resolve(__dirname, "..");
 const COPY_ITEMS = [
   "plugin.json",
   "mcp_config.json",
+  "hooks.json",
   "LICENSE",
   "README.md",
   "README.zh-CN.md",
   "assets",
+  "hooks",
   "rules",
   "skills",
   "src",

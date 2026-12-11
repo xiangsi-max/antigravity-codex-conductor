@@ -196,6 +196,82 @@ body {
   color: var(--cc-warning);
 }
 
+.cc-collab-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--cc-bg-2);
+  border-bottom: 1px solid var(--cc-border);
+}
+
+.cc-collab-bar.is-on {
+  background: rgba(16, 185, 129, 0.1);
+  border-bottom-color: rgba(16, 185, 129, 0.32);
+}
+
+.cc-switch-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  border: 1px solid var(--cc-border);
+  background: var(--cc-bg-3);
+  color: var(--cc-text);
+  border-radius: 999px;
+  padding: 4px 11px 4px 5px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.cc-switch-btn:hover {
+  border-color: var(--cc-accent);
+}
+
+.cc-switch-btn.is-on {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.16);
+}
+
+.cc-switch-track {
+  position: relative;
+  width: 34px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.38);
+  transition: background 0.15s ease;
+  flex-shrink: 0;
+}
+
+.cc-switch-btn.is-on .cc-switch-track {
+  background: #10b981;
+}
+
+.cc-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s ease;
+}
+
+.cc-switch-btn.is-on .cc-switch-thumb {
+  transform: translateX(16px);
+}
+
+.cc-collab-desc {
+  font-size: 11.5px;
+  color: var(--cc-text-muted);
+}
+
 .cc-workspace {
   flex: 1;
   min-height: 0;

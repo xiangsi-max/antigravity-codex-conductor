@@ -1,6 +1,8 @@
 # Antigravity × Codex Collaboration Doctrine
 
-When the `codex_conductor` MCP tools are available, treat OpenAI Codex as a complementary specialist rather than a duplicate assistant:
+Codex Conductor includes a persistent **Collaboration Mode** toggle (`OFF` by default = Antigravity Solo Mode; `ON` = default Antigravity × Codex dual-agent collaboration). Always respect the active mode:
+- When **Collaboration Mode is OFF**, work solo as Antigravity and do **not** call `codex_dispatch`, `codex_resume`, `codex_fork`, or `codex_review` unless the user asks to turn Collaboration Mode ON via `codex_set_collab_mode` or the Console toggle.
+- When **Collaboration Mode is ON**, default to Antigravity × Codex complementary collaboration:
 
 ## Division of Labor
 - **Antigravity (Conductor & Verifier)**: Owns planning, broad docs/web/MCP research, multimodal & live browser/E2E verification, diff acceptance, and final integration.

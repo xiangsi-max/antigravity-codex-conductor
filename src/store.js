@@ -42,8 +42,8 @@ class TaskStore {
     this.now = opts.now || Date.now;
     /** @type {Record<string, any>} */
     this.tasks = {};
-    /** @type {{ preferredProvider: string | null }} */
-    this.settings = { preferredProvider: null };
+    /** @type {{ preferredProvider: string | null, collaborationEnabled: boolean }} */
+    this.settings = { preferredProvider: null, collaborationEnabled: false };
     this._ensureDirs();
     this.load();
   }
@@ -57,7 +57,7 @@ class TaskStore {
   load() {
     if (!fs.existsSync(this.statePath)) {
       this.tasks = {};
-      this.settings = { preferredProvider: null };
+      this.settings = { preferredProvider: null, collaborationEnabled: false };
       return;
     }
     try {
@@ -68,21 +68,29 @@ class TaskStore {
       } else {
         this.tasks = {};
       }
-      if (
+      const savedProvider =
         parsed &&
         typeof parsed === "object" &&
         parsed.settings &&
         typeof parsed.settings === "object" &&
         typeof parsed.settings.preferredProvider === "string" &&
         parsed.settings.preferredProvider.trim()
-      ) {
-        this.settings = { preferredProvider: parsed.settings.preferredProvider.trim() };
-      } else {
-        this.settings = { preferredProvider: null };
-      }
+          ? parsed.settings.preferredProvider.trim()
+          : null;
+      const savedCollab = Boolean(
+        parsed &&
+          typeof parsed === "object" &&
+          parsed.settings &&
+          typeof parsed.settings === "object" &&
+          parsed.settings.collaborationEnabled
+      );
+      this.settings = {
+        preferredProvider: savedProvider,
+        collaborationEnabled: savedCollab,
+      };
     } catch {
       this.tasks = {};
-      this.settings = { preferredProvider: null };
+      this.settings = { preferredProvider: null, collaborationEnabled: false };
     }
   }
 
@@ -285,29 +293,43 @@ class TaskStore {
     return list.slice(0, limit);
   }
 
-  /** @returns {{ preferredProvider: string | null }} */
+  /** @returns {{ preferredProvider: string | null, collaborationEnabled: boolean }} */
   getSettings() {
     return {
       preferredProvider: this.settings?.preferredProvider || null,
+      collaborationEnabled: Boolean(this.settings?.collaborationEnabled),
     };
   }
 
   /**
    * Persist or clear the default model_provider override (`null` / `""` / `"auto"` clears).
    * @param {string | null | undefined} provider
-   * @returns {{ preferredProvider: string | null }}
+   * @returns {{ preferredProvider: string | null, collaborationEnabled: boolean }}
    */
   setPreferredProvider(provider) {
     const raw = provider === null || provider === undefined ? "" : String(provider).trim();
+    const current = this.getSettings();
     if (!raw || raw.toLowerCase() === "auto") {
-      this.settings = { preferredProvider: null };
+      this.settings = { ...current, preferredProvider: null };
       this.save();
       return this.getSettings();
     }
     if (!/^[A-Za-z0-9_.-]+$/.test(raw)) {
       throw new Error(`Invalid provider name: ${raw}`);
     }
-    this.settings = { preferredProvider: raw };
+    this.settings = { ...current, preferredProvider: raw };
+    this.save();
+    return this.getSettings();
+  }
+
+  /**
+   * Persist whether Antigravity × Codex dual-agent collaboration mode is enabled.
+   * @param {boolean} enabled
+   * @returns {{ preferredProvider: string | null, collaborationEnabled: boolean }}
+   */
+  setCollaborationEnabled(enabled) {
+    const current = this.getSettings();
+    this.settings = { ...current, collaborationEnabled: Boolean(enabled) };
     this.save();
     return this.getSettings();
   }

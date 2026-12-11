@@ -1,0 +1,11 @@
+{
+  "codex-collab-mode": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node hooks/collab-mode-hook.js",
+        "timeout": 5
+      }
+    ]
+  }
+}

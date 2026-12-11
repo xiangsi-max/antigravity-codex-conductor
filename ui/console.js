@@ -37,6 +37,10 @@
       providerAuto: "Auto (config.toml / CC Switch)",
       localOnline: "local :{port} online",
       localOffline: "local :{port} offline",
+      collabOnTitle: "Collaboration ON",
+      collabOffTitle: "Solo Mode (Antigravity Only)",
+      collabOnHint: "Defaulting to Antigravity × Codex collaboration",
+      collabOffHint: "Antigravity works solo; Codex dispatch paused",
       missingBin: "Codex CLI binary not detected.",
       okBin: "Codex Ready",
     },
@@ -74,6 +78,10 @@
       providerAuto: "跟随 config.toml / CC Switch",
       localOnline: "本地 :{port} 在线",
       localOffline: "本地 :{port} 未启动",
+      collabOnTitle: "双 Agent 协作：已开启",
+      collabOffTitle: "单兵模式：仅 Antigravity",
+      collabOnHint: "默认由 Antigravity 与 Codex 协同工作",
+      collabOffHint: "当前仅 Antigravity 独立工作，不调用 Codex",
       missingBin: "未检测到本地 Codex CLI。",
       okBin: "Codex 就绪",
     },
@@ -356,6 +364,8 @@
             .replace("{port}", String(effectiveProfile.localPort || ""))
         : "";
 
+    const collabEnabled = Boolean(settings.collaborationEnabled);
+
     root.innerHTML = `
       <div class="cc-shell">
         <header class="cc-header">
@@ -374,6 +384,18 @@
             <button class="cc-btn" id="cc-lang">${lang === "zh" ? "EN" : "中文"}</button>
           </div>
         </header>
+        <div class="cc-collab-bar ${collabEnabled ? "is-on" : ""}">
+          <button
+            class="cc-switch-btn ${collabEnabled ? "is-on" : ""}"
+            id="cc-collab-toggle"
+            role="switch"
+            aria-checked="${collabEnabled ? "true" : "false"}"
+          >
+            <span class="cc-switch-track"><span class="cc-switch-thumb"></span></span>
+            <span>${esc(collabEnabled ? t("collabOnTitle") : t("collabOffTitle"))}</span>
+          </button>
+          <span class="cc-collab-desc">${esc(collabEnabled ? t("collabOnHint") : t("collabOffHint"))}</span>
+        </div>
         ${showAuthWarn ? `<div class="cc-banner">${esc(t("authWarn"))}</div>` : ""}
         ${offlineWarning ? `<div class="cc-banner">${esc(offlineWarning)}</div>` : ""}
         <div class="cc-workspace">
@@ -387,6 +409,13 @@
         </div>
       </div>
     `;
+
+    const collabToggle = document.getElementById("cc-collab-toggle");
+    if (collabToggle) {
+      collabToggle.onclick = () => {
+        void bridge.setCollabMode(!collabEnabled);
+      };
+    }
 
     const providerSelect = document.getElementById("cc-provider-select");
     if (providerSelect) {

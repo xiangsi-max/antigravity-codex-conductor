@@ -73,10 +73,11 @@ Paste the printed snippet into your `mcp_config.json`.
 
 ## MCP Tools & Sidecar Reference
 
-### Model-Visible Tools (11)
+### Model-Visible Tools (12)
 | Tool | Purpose |
 | :--- | :--- |
-| `codex_doctor` | Inspect local Codex binary/shim resolution, capabilities, Git, auth, and local relay port readiness |
+| `codex_doctor` | Inspect local Codex binary/shim resolution, capabilities, Git, auth, collaboration mode, and local relay port readiness |
+| `codex_set_collab_mode` | Turn Antigravity × Codex Collaboration Mode `ON` or `OFF` (persisted; `OFF` = Antigravity Solo Mode) |
 | `codex_set_provider` | Switch persistent default `model_provider` (e.g. `magpie`, `custom`, or `auto` for CC Switch / `config.toml`) |
 | `codex_dispatch` | Launch an async `codex exec` worker with role preset (`implementer`, `refactorer`, `reviewer`, `debugger`, `second_opinion`, `custom`) |
 | `codex_wait` | Event-driven wait on `taskIds` (`mode: "all" \| "any"`) |
@@ -88,8 +89,16 @@ Paste the printed snippet into your `mcp_config.json`.
 | `codex_cancel` | Terminate a running Codex worker process tree |
 | `codex_open_console` | Open the interactive Sidecar / Full-Page MCP App Console |
 
-### App-Only Console Tools (4)
-- `codex_ui_snapshot`, `codex_ui_cancel_task`, `codex_ui_clear_finished`, `codex_ui_set_provider` (scoped with `visibility: ["app"]`).
+### App-Only Console Tools (5)
+- `codex_ui_snapshot`, `codex_ui_cancel_task`, `codex_ui_clear_finished`, `codex_ui_set_provider`, `codex_ui_set_collab_mode` (scoped with `visibility: ["app"]`).
+
+---
+
+## Collaboration Mode Toggle (Solo vs. Dual-Agent)
+
+- **One-click Console Switch & MCP Tool**: Toggle between **Solo Mode (Antigravity Only)** (`OFF`, default) and **Collaboration ON (Antigravity × Codex)** from the switch bar in the Sidecar Console or via `codex_set_collab_mode`.
+- **Automatic `PreInvocation` Hook Sync**: `hooks.json` + `hooks/collab-mode-hook.js` automatically informs Antigravity whenever the mode changes — no repeated prompt reminders needed.
+- **Hard Server Guard**: When `OFF`, `codex_dispatch`, `codex_resume`, `codex_fork`, and `codex_review` are blocked cleanly at the MCP server layer.
 
 ---
 

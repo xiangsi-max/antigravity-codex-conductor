@@ -103,7 +103,7 @@ async function main() {
     client.notify("notifications/initialized", {});
 
     const toolList = await client.request("tools/list");
-    assert.equal(toolList.tools.length, 15);
+    assert.equal(toolList.tools.length, 17);
 
     const resList = await client.request("resources/list");
     assert.equal(resList.resources[0].uri, "ui://codex-conductor/console.html");
@@ -118,6 +118,19 @@ async function main() {
       arguments: { refresh: true },
     });
     assert.equal(doc.structuredContent.ok, true);
+    assert.equal(doc.structuredContent.settings.collaborationEnabled, false);
+
+    const blocked = await client.request("tools/call", {
+      name: "codex_dispatch",
+      arguments: { prompt: "Should be blocked", cwd: REPO_ROOT, role: "reviewer" },
+    });
+    assert.equal(blocked.isError, true);
+
+    const collabOn = await client.request("tools/call", {
+      name: "codex_set_collab_mode",
+      arguments: { enabled: true },
+    });
+    assert.equal(collabOn.structuredContent.settings.collaborationEnabled, true);
 
     const dispatched = await client.request("tools/call", {
       name: "codex_dispatch",
@@ -192,7 +205,13 @@ async function main() {
     });
     assert.ok(snap.structuredContent.selectedTask);
 
-    console.log("Smoke test passed: all 13 tools, MCP App resource, and Codex lifecycle verified.");
+    const collabOff = await client.request("tools/call", {
+      name: "codex_set_collab_mode",
+      arguments: { enabled: false },
+    });
+    assert.equal(collabOff.structuredContent.settings.collaborationEnabled, false);
+
+    console.log("Smoke test passed: all 17 tools, collaboration toggle, MCP App resource, and Codex lifecycle verified.");
   } finally {
     proc.kill();
     fs.rmSync(tmpDir, { recursive: true, force: true });

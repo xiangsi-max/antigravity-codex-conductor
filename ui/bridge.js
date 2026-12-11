@@ -205,6 +205,12 @@
       });
       if (sc) emit({ type: "snapshot", data: sc });
     },
+    async setCollabMode(enabled) {
+      const sc = await callServerTool("codex_ui_set_collab_mode", {
+        enabled: Boolean(enabled),
+      });
+      if (sc) emit({ type: "snapshot", data: sc });
+    },
     async sendToChat(text) {
       if (!hostCapabilities.message) return false;
       try {

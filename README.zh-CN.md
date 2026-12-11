@@ -73,10 +73,11 @@ node scripts/install.mjs --print-mcp-config
 
 ## MCP 工具与控制台一览
 
-### 模型可调用工具（11 个）
+### 模型可调用工具（12 个）
 | 工具名 | 作用 |
 | :--- | :--- |
-| `codex_doctor` | 检查本地 Codex 二进制/shim 解析、子命令能力、Git、鉴权与本地中转端口连通状态 |
+| `codex_doctor` | 检查本地 Codex 二进制/shim 解析、子命令能力、Git、鉴权、协作模式与本地中转端口连通状态 |
+| `codex_set_collab_mode` | 开启或关闭「双 Agent 协作模式」（持久化保存；关闭时 Antigravity 单兵工作） |
 | `codex_set_provider` | 切换持久化的默认 `model_provider`（如 `magpie`、`custom` 或 `auto` 跟随 CC Switch / `config.toml`） |
 | `codex_dispatch` | 异步派发 `codex exec` 任务，内置角色预设（`implementer` / `refactorer` / `reviewer` / `debugger` / `second_opinion` / `custom`） |
 | `codex_wait` | 事件驱动等待一个或多个 `taskIds`（支持 `all` 或 `any`） |
@@ -88,8 +89,16 @@ node scripts/install.mjs --print-mcp-config
 | `codex_cancel` | 终止正在运行的 Codex Worker 进程树 |
 | `codex_open_console` | 打开实时交互式侧边栏 / 全屏控制台 |
 
-### 控制台专用工具（4 个，`visibility: ["app"]`）
-- `codex_ui_snapshot`、`codex_ui_cancel_task`、`codex_ui_clear_finished`、`codex_ui_set_provider`
+### 控制台专用工具（5 个，`visibility: ["app"]`）
+- `codex_ui_snapshot`、`codex_ui_cancel_task`、`codex_ui_clear_finished`、`codex_ui_set_provider`、`codex_ui_set_collab_mode`
+
+---
+
+## 协同开关（单兵模式 vs. 双 Agent 默认协作）
+
+- **控制台一键开关 & 对话工具**：在侧边栏控制台顶部开关（或通过 `codex_set_collab_mode`）一键切换 **单兵模式（默认关闭）** 与 **双 Agent 协作（开启）**。
+- **原生 `PreInvocation` Hook 自动同步**：插件内置 `hooks.json` + `hooks/collab-mode-hook.js`，开关状态变化后会在下一轮自动通知 Antigravity，开启后默认协同干活、无需每次重复叮嘱。
+- **服务端硬拦截保护**：关闭状态下，服务端会直接拦截 `codex_dispatch` / `codex_resume` / `codex_fork` / `codex_review`，确保 Antigravity 完全独立工作。
 
 ---
 

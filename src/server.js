@@ -352,6 +352,23 @@ function createConductorServer(opts = {}) {
       },
     },
     {
+      name: "codex_set_collab_mode",
+      title: "Toggle Collaboration Mode",
+      description:
+        "Turn Antigravity × Codex Collaboration Mode ON or OFF (persisted across sessions). When OFF, Antigravity works solo and Codex dispatch/review tools are blocked. When ON, Antigravity defaults to dual-agent collaboration with Codex.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          enabled: {
+            type: "boolean",
+            description: "true = Antigravity × Codex collaboration ON; false = Antigravity Solo mode.",
+          },
+        },
+        required: ["enabled"],
+        additionalProperties: false,
+      },
+    },
+    {
       name: "codex_open_console",
       title: "Codex Conductor",
       description:
@@ -427,6 +444,22 @@ function createConductorServer(opts = {}) {
         properties: {
           provider: { type: "string" },
         },
+        additionalProperties: false,
+      },
+      _meta: {
+        ui: { visibility: ["app"] },
+      },
+    },
+    {
+      name: "codex_ui_set_collab_mode",
+      title: "UI Toggle Collaboration Mode",
+      description: "App-only tool to turn Antigravity × Codex collaboration mode ON or OFF from the console switch.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          enabled: { type: "boolean" },
+        },
+        required: ["enabled"],
         additionalProperties: false,
       },
       _meta: {
@@ -518,6 +551,7 @@ function createConductorServer(opts = {}) {
           : "";
       const summary = [
         `Codex Binary: ${health.ok ? `${health.version || "detected"} (${health.binary?.executable})` : "NOT FOUND"}`,
+        `Collaboration Mode: ${settings.collaborationEnabled ? "ON (Antigravity × Codex)" : "OFF (Antigravity Solo)"}`,
         `Auth: ${authed ? `Configured (${authMethod})` : "Not configured"}`,
         `Preferred Provider: ${settings.preferredProvider || "auto (follow config.toml)"}`,
         providerDetails ? `Providers: ${providerDetails}` : "",
@@ -529,7 +563,18 @@ function createConductorServer(opts = {}) {
       return okResult(summary, { ...health, settings });
     }
 
+    const requireCollabMode = () => {
+      if (!store.getSettings().collaborationEnabled) {
+        return errResult(
+          "Codex collaboration mode is currently OFF (Antigravity Solo mode). Turn ON the Collaboration switch in the Codex Conductor console or call codex_set_collab_mode({ enabled: true }) first."
+        );
+      }
+      return null;
+    };
+
     if (name === "codex_dispatch") {
+      const blocked = requireCollabMode();
+      if (blocked) return blocked;
       const task = await taskManager.dispatch(args);
       const summary = `Dispatched Codex ${task.roleLabel} task ${task.taskId} (sandbox=${task.sandbox}${task.worktree ? ", worktree=true" : ""}, pid=${task.pid}). Use codex_wait or codex_status to track completion.`;
       return okResult(summary, { task: sanitizeTaskSummary(task) });
@@ -547,18 +592,24 @@ function createConductorServer(opts = {}) {
     }
 
     if (name === "codex_resume") {
+      const blocked = requireCollabMode();
+      if (blocked) return blocked;
       const task = await taskManager.resume(args);
       const summary = `Resumed Codex thread ${task.parentThreadId} as task ${task.taskId} (pid=${task.pid}).`;
       return okResult(summary, { task: sanitizeTaskSummary(task) });
     }
 
     if (name === "codex_fork") {
+      const blocked = requireCollabMode();
+      if (blocked) return blocked;
       const task = await taskManager.fork(args);
       const summary = `Forked Codex thread ${task.parentThreadId} into new task ${task.taskId} (pid=${task.pid}).`;
       return okResult(summary, { task: sanitizeTaskSummary(task) });
     }
 
     if (name === "codex_review") {
+      const blocked = requireCollabMode();
+      if (blocked) return blocked;
       const task = await taskManager.review(args);
       const summary = `Started Codex cross-model review task ${task.taskId} (${task.roleLabel}, pid=${task.pid}). Use codex_wait to collect findings.`;
       return okResult(summary, { task: sanitizeTaskSummary(task) });
@@ -620,6 +671,16 @@ function createConductorServer(opts = {}) {
       });
     }
 
+    if (name === "codex_set_collab_mode") {
+      const settings = store.setCollaborationEnabled(Boolean(args.enabled));
+      return okResult(
+        settings.collaborationEnabled
+          ? "Collaboration Mode is now ON (Antigravity × Codex dual-agent collaboration)."
+          : "Collaboration Mode is now OFF (Antigravity Solo mode).",
+        { settings }
+      );
+    }
+
     if (name === "codex_open_console") {
       const snap = await buildUiSnapshot(args.taskId ? String(args.taskId) : "");
       return okResult(
@@ -650,6 +711,12 @@ function createConductorServer(opts = {}) {
       await getHealth(true);
       const snap = await buildUiSnapshot("");
       return okResult("provider_updated", snap);
+    }
+
+    if (name === "codex_ui_set_collab_mode") {
+      store.setCollaborationEnabled(Boolean(args.enabled));
+      const snap = await buildUiSnapshot("");
+      return okResult("collab_mode_updated", snap);
     }
 
     return null;

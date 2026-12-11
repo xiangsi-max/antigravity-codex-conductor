@@ -59,7 +59,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
     assert.equal(server.getClientState().supportsUi, true);
 
     const list = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(list.result.tools.length, 15);
+    assert.equal(list.result.tools.length, 17);
     const consoleTool = list.result.tools.find((t) => t.name === "codex_open_console");
     assert.equal(consoleTool._meta.ui.resourceUri, APP_RESOURCE_URI);
     assert.equal(consoleTool._meta["com.google.antigravity/ui"].entrypoints.length, 2);
@@ -99,6 +99,57 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       params: { name: "codex_ui_set_provider", arguments: { provider: "auto" } },
     });
     assert.equal(uiSetProvRes.result.structuredContent.settings.preferredProvider, null);
+
+    // Default collaboration mode is OFF: codex_dispatch must be blocked
+    const blockedDispatch = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 43,
+      method: "tools/call",
+      params: {
+        name: "codex_dispatch",
+        arguments: { prompt: "Blocked while OFF", cwd: tmpDir, role: "reviewer" },
+      },
+    });
+    assert.equal(blockedDispatch.result.isError, true);
+    assert.match(blockedDispatch.result.content[0].text, /OFF/);
+
+    // Turn ON via codex_ui_set_collab_mode
+    const uiCollabOn = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 44,
+      method: "tools/call",
+      params: { name: "codex_ui_set_collab_mode", arguments: { enabled: true } },
+    });
+    assert.equal(uiCollabOn.result.structuredContent.settings.collaborationEnabled, true);
+
+    const allowedDispatch = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 45,
+      method: "tools/call",
+      params: {
+        name: "codex_dispatch",
+        arguments: { prompt: "Allowed while ON", cwd: tmpDir, role: "reviewer" },
+      },
+    });
+    assert.ok(allowedDispatch.result.structuredContent.task.taskId);
+    await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 46,
+      method: "tools/call",
+      params: {
+        name: "codex_wait",
+        arguments: { taskIds: [allowedDispatch.result.structuredContent.task.taskId], mode: "all", timeoutMs: 8000 },
+      },
+    });
+
+    // Turn OFF via codex_set_collab_mode
+    const collabOff = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 47,
+      method: "tools/call",
+      params: { name: "codex_set_collab_mode", arguments: { enabled: false } },
+    });
+    assert.equal(collabOff.result.structuredContent.settings.collaborationEnabled, false);
 
     store.putTask({
       taskId: "t_err_preview",

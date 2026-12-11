@@ -47,16 +47,21 @@ test("TaskStore clearFinished removes terminal tasks and preserves running ones"
   }
 });
 
-test("TaskStore persists preferredProvider and resets on 'auto'", () => {
+test("TaskStore persists preferredProvider and collaborationEnabled independently", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-prov-"));
   try {
     const store1 = new TaskStore({ dataDir: tmpDir });
     assert.equal(store1.getSettings().preferredProvider, null);
+    assert.equal(store1.getSettings().collaborationEnabled, false);
     assert.equal(store1.setPreferredProvider("magpie").preferredProvider, "magpie");
+    assert.equal(store1.setCollaborationEnabled(true).collaborationEnabled, true);
+    assert.equal(store1.setPreferredProvider("auto").preferredProvider, null);
+    assert.equal(store1.getSettings().collaborationEnabled, true);
 
     const store2 = new TaskStore({ dataDir: tmpDir });
-    assert.equal(store2.getSettings().preferredProvider, "magpie");
-    assert.equal(store2.setPreferredProvider("auto").preferredProvider, null);
+    assert.equal(store2.getSettings().preferredProvider, null);
+    assert.equal(store2.getSettings().collaborationEnabled, true);
+    assert.equal(store2.setCollaborationEnabled(false).collaborationEnabled, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
