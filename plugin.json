@@ -1,0 +1,18 @@
+{
+  "name": "codex-conductor",
+  "displayName": "Codex Conductor",
+  "version": "0.1.0",
+  "description": "Deep Antigravity + OpenAI Codex orchestration: async worktree workers, persistent multi-turn thread resume/fork, independent cross-model code review, and a live sidecar console.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "xiangsi-max",
+    "url": "https://github.com/xiangsi-max"
+  },
+  "homepage": "https://github.com/xiangsi-max/antigravity-codex-conductor#readme",
+  "repository": "https://github.com/xiangsi-max/antigravity-codex-conductor",
+  "suggestedPrompts": [
+    "Open the Codex Conductor console and run a Codex environment doctor check",
+    "Ask Codex to perform an independent cross-model code review of our uncommitted changes",
+    "Delegate the refactoring task to Codex in an isolated git worktree while we prepare E2E verification"
+  ]
+}

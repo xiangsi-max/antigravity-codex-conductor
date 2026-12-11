@@ -1,0 +1,37 @@
+{
+  "name": "antigravity-codex-conductor",
+  "version": "0.1.0",
+  "description": "Deep Antigravity + OpenAI Codex orchestration plugin: async worktree workers, persistent thread resume/fork, cross-model code review, and a live MCP App sidecar console.",
+  "main": "src/server.js",
+  "bin": {
+    "codex-conductor-mcp": "./src/server.js"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "smoke": "node scripts/smoke-test.mjs",
+    "install:plugin": "node scripts/install.mjs",
+    "start": "node src/server.js"
+  },
+  "keywords": [
+    "antigravity",
+    "openai-codex",
+    "codex",
+    "mcp",
+    "mcp-app",
+    "multi-agent",
+    "code-review"
+  ],
+  "author": "xiangsi-max",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xiangsi-max/antigravity-codex-conductor.git"
+  },
+  "homepage": "https://github.com/xiangsi-max/antigravity-codex-conductor#readme",
+  "bugs": {
+    "url": "https://github.com/xiangsi-max/antigravity-codex-conductor/issues"
+  }
+}

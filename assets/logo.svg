@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="cc-orbit" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="55%" stop-color="#6366F1" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+    <linearGradient id="cc-baton" x1="38" y1="90" x2="94" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818CF8" />
+      <stop offset="100%" stop-color="#34D399" />
+    </linearGradient>
+  </defs>
+  <!-- Dual interlocking orbits representing Antigravity + Codex -->
+  <ellipse cx="64" cy="64" rx="44" ry="22" transform="rotate(-35 64 64)" stroke="url(#cc-orbit)" stroke-width="6.5" stroke-linecap="round" />
+  <ellipse cx="64" cy="64" rx="44" ry="22" transform="rotate(35 64 64)" stroke="url(#cc-orbit)" stroke-width="6.5" stroke-linecap="round" opacity="0.82" />
+  <!-- Conductor baton diagonal -->
+  <line x1="40" y1="88" x2="88" y2="40" stroke="url(#cc-baton)" stroke-width="7.5" stroke-linecap="round" />
+  <!-- Core convergence node -->
+  <circle cx="64" cy="64" r="10" fill="#0F172A" stroke="#38BDF8" stroke-width="4" />
+  <circle cx="64" cy="64" r="4" fill="#34D399" />
+  <!-- Tip spark -->
+  <circle cx="91" cy="37" r="5" fill="#10B981" />
+</svg>

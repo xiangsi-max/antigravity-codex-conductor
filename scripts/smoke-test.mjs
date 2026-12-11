@@ -1,0 +1,193 @@
+#!/usr/bin/env node
+// @ts-check
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, "..");
+
+function createMcpClient(proc) {
+  let buf = "";
+  let nextId = 1;
+  const pending = new Map();
+
+  proc.stdout.on("data", (chunk) => {
+    buf += chunk.toString("utf8");
+    let nl;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        const p = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) p.reject(new Error(msg.error.message || "RPC error"));
+        else p.resolve(msg.result);
+      }
+    }
+  });
+
+  function request(method, params = {}) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`Timeout waiting for ${method}`));
+      }, 10000);
+      pending.set(id, {
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
+      proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
+  }
+
+  function notify(method, params = {}) {
+    proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+  }
+
+  return { request, notify };
+}
+
+async function main() {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-smoke-"));
+  const dataDir = path.join(tmpDir, "data");
+  const mockFixture = path.join(REPO_ROOT, "test", "fixtures", "mock-codex.mjs");
+  const shimPath =
+    process.platform === "win32"
+      ? path.join(tmpDir, "mock-codex.cmd")
+      : path.join(tmpDir, "mock-codex.sh");
+
+  if (process.platform === "win32") {
+    fs.writeFileSync(shimPath, `@echo off\r\n"${process.execPath}" "${mockFixture}" %*\r\n`, "utf8");
+  } else {
+    fs.writeFileSync(shimPath, `#!/usr/bin/env sh\nexec "${process.execPath}" "${mockFixture}" "$@"\n`, "utf8");
+    fs.chmodSync(shimPath, 0o755);
+  }
+
+  const serverPath = path.join(REPO_ROOT, "src", "server.js");
+  const proc = spawn(process.execPath, [serverPath, `--data-dir=${dataDir}`], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      CODEX_PATH: shimPath,
+    },
+    windowsHide: true,
+  });
+
+  const client = createMcpClient(proc);
+  try {
+    const init = await client.request("initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {
+        extensions: {
+          "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] },
+          "com.google.antigravity/ui": { entrypoints: [{ type: "aux_pane" }, { type: "global" }] },
+        },
+      },
+      clientInfo: { name: "smoke-test", version: "0.1.0" },
+    });
+    assert.equal(init.serverInfo.name, "codex-conductor");
+    client.notify("notifications/initialized", {});
+
+    const toolList = await client.request("tools/list");
+    assert.equal(toolList.tools.length, 13);
+
+    const resList = await client.request("resources/list");
+    assert.equal(resList.resources[0].uri, "ui://codex-conductor/console.html");
+
+    const htmlRes = await client.request("resources/read", {
+      uri: "ui://codex-conductor/console.html",
+    });
+    assert.ok(htmlRes.contents[0].text.includes("CodexConductorBridge"));
+
+    const doc = await client.request("tools/call", {
+      name: "codex_doctor",
+      arguments: { refresh: true },
+    });
+    assert.equal(doc.structuredContent.ok, true);
+
+    const dispatched = await client.request("tools/call", {
+      name: "codex_dispatch",
+      arguments: {
+        prompt: "Implement helper",
+        cwd: REPO_ROOT,
+        role: "implementer",
+      },
+    });
+    const taskId = dispatched.structuredContent.task.taskId;
+    assert.ok(taskId);
+
+    const waited = await client.request("tools/call", {
+      name: "codex_wait",
+      arguments: { taskIds: [taskId], mode: "all", timeoutMs: 10000 },
+    });
+    assert.equal(waited.structuredContent.settled, true);
+    assert.equal(waited.structuredContent.tasks[0].status, "completed");
+
+    const resumed = await client.request("tools/call", {
+      name: "codex_resume",
+      arguments: { taskId, prompt: "Follow-up fix" },
+    });
+    const resumeId = resumed.structuredContent.task.taskId;
+    await client.request("tools/call", {
+      name: "codex_wait",
+      arguments: { taskIds: [resumeId], mode: "all", timeoutMs: 10000 },
+    });
+
+    const forked = await client.request("tools/call", {
+      name: "codex_fork",
+      arguments: { taskId, prompt: "Alternative approach" },
+    });
+    const forkId = forked.structuredContent.task.taskId;
+    await client.request("tools/call", {
+      name: "codex_wait",
+      arguments: { taskIds: [forkId], mode: "all", timeoutMs: 10000 },
+    });
+
+    const rev = await client.request("tools/call", {
+      name: "codex_review",
+      arguments: { cwd: REPO_ROOT, mode: "structured" },
+    });
+    const revId = rev.structuredContent.task.taskId;
+    const revWait = await client.request("tools/call", {
+      name: "codex_wait",
+      arguments: { taskIds: [revId], mode: "all", timeoutMs: 10000 },
+    });
+    assert.equal(revWait.structuredContent.tasks[0].reviewResult.verdict, "approve");
+
+    const opened = await client.request("tools/call", {
+      name: "codex_open_console",
+      arguments: {},
+    });
+    assert.ok(opened.structuredContent.stats.total >= 4);
+
+    const snap = await client.request("tools/call", {
+      name: "codex_ui_snapshot",
+      arguments: {},
+    });
+    assert.ok(snap.structuredContent.selectedTask);
+
+    console.log("Smoke test passed: all 13 tools, MCP App resource, and Codex lifecycle verified.");
+  } finally {
+    proc.kill();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+main().catch((err) => {
+  console.error("Smoke test failed:", err);
+  process.exit(1);
+});

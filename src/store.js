@@ -1,0 +1,297 @@
+// @ts-check
+"use strict";
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const crypto = require("crypto");
+
+const MAX_STORED_TASKS = 200;
+const TERMINAL_STATES = new Set(["completed", "failed", "cancelled", "interrupted"]);
+
+/**
+ * Check whether an OS PID is currently alive.
+ * @param {number | null | undefined} pid
+ * @returns {boolean}
+ */
+function isPidAlive(pid) {
+  if (!pid || typeof pid !== "number" || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM means process exists but belongs to another user/context
+    return Boolean(err && /** @type {any} */ (err).code === "EPERM");
+  }
+}
+
+/**
+ * Persistent task and artifact store backed by JSON + per-task directories.
+ */
+class TaskStore {
+  /**
+   * @param {{ dataDir?: string, maxTasks?: number, now?: () => number }} [opts]
+   */
+  constructor(opts = {}) {
+    this.dataDir = path.resolve(
+      opts.dataDir || path.join(os.homedir(), ".gemini", "codex-conductor-data")
+    );
+    this.tasksDir = path.join(this.dataDir, "tasks");
+    this.statePath = path.join(this.dataDir, "state.json");
+    this.maxTasks = opts.maxTasks || MAX_STORED_TASKS;
+    this.now = opts.now || Date.now;
+    /** @type {Record<string, any>} */
+    this.tasks = {};
+    this._ensureDirs();
+    this.load();
+  }
+
+  _ensureDirs() {
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    fs.mkdirSync(this.tasksDir, { recursive: true });
+  }
+
+  /** @returns {void} */
+  load() {
+    if (!fs.existsSync(this.statePath)) {
+      this.tasks = {};
+      return;
+    }
+    try {
+      const raw = fs.readFileSync(this.statePath, "utf8");
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && parsed.tasks && typeof parsed.tasks === "object") {
+        this.tasks = parsed.tasks;
+      } else {
+        this.tasks = {};
+      }
+    } catch {
+      this.tasks = {};
+    }
+  }
+
+  /**
+   * Atomically persist state.json using a temp file + rename (with Windows EPERM/EBUSY fallback).
+   */
+  save() {
+    this._ensureDirs();
+    this._pruneIfNeeded();
+    const payload = JSON.stringify(
+      {
+        version: 1,
+        updatedAt: new Date(this.now()).toISOString(),
+        tasks: this.tasks,
+      },
+      null,
+      2
+    );
+    const tmpPath = path.join(
+      this.dataDir,
+      `state.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`
+    );
+    fs.writeFileSync(tmpPath, payload, "utf8");
+    try {
+      fs.renameSync(tmpPath, this.statePath);
+    } catch (err) {
+      const code = err && /** @type {any} */ (err).code;
+      if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
+        fs.copyFileSync(tmpPath, this.statePath);
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // Ignore temp cleanup failure
+        }
+      } else {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // Ignore temp cleanup failure
+        }
+        throw err;
+      }
+    }
+  }
+
+  _pruneIfNeeded() {
+    const keys = Object.keys(this.tasks);
+    if (keys.length <= this.maxTasks) return;
+
+    const finished = keys
+      .map((id) => this.tasks[id])
+      .filter((t) => t && TERMINAL_STATES.has(t.status))
+      .sort((a, b) => Date.parse(a.updatedAt || a.createdAt || 0) - Date.parse(b.updatedAt || b.createdAt || 0));
+
+    let excess = keys.length - this.maxTasks;
+    for (const task of finished) {
+      if (excess <= 0) break;
+      delete this.tasks[task.taskId];
+      try {
+        fs.rmSync(this.getTaskDir(task.taskId), { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup failure
+      }
+      excess -= 1;
+    }
+  }
+
+  /**
+   * Mark leftover running/queued tasks from dead processes as `interrupted`.
+   * @param {number} [currentServerPid]
+   * @returns {string[]} IDs reconciled
+   */
+  reconcileStaleTasks(currentServerPid = process.pid) {
+    const changed = [];
+    const nowIso = new Date(this.now()).toISOString();
+    for (const task of Object.values(this.tasks)) {
+      if (!task) continue;
+      if (task.status === "running" || task.status === "queued") {
+        const staleOwner = task.serverPid && task.serverPid !== currentServerPid;
+        const deadChild = !task.pid || !isPidAlive(task.pid);
+        if (staleOwner || deadChild) {
+          task.status = "interrupted";
+          task.finishedAt = task.finishedAt || nowIso;
+          task.updatedAt = nowIso;
+          task.error = task.error || "Previous conductor server exited before task finished.";
+          changed.push(task.taskId);
+        }
+      }
+    }
+    if (changed.length > 0) this.save();
+    return changed;
+  }
+
+  /** @param {string} taskId */
+  getTaskDir(taskId) {
+    return path.join(this.tasksDir, String(taskId).replace(/[^A-Za-z0-9_-]/g, "_"));
+  }
+
+  /** @param {string} taskId */
+  ensureTaskDir(taskId) {
+    const dir = this.getTaskDir(taskId);
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  /**
+   * @param {string} taskId
+   * @param {Record<string, any>} event
+   */
+  appendEvent(taskId, event) {
+    const dir = this.ensureTaskDir(taskId);
+    const eventsPath = path.join(dir, "events.jsonl");
+    fs.appendFileSync(eventsPath, `${JSON.stringify(event)}\n`, "utf8");
+  }
+
+  /**
+   * @param {string} taskId
+   * @param {string} text
+   */
+  appendStderr(taskId, text) {
+    if (!text) return;
+    const dir = this.ensureTaskDir(taskId);
+    const stderrPath = path.join(dir, "stderr.log");
+    fs.appendFileSync(stderrPath, text, "utf8");
+  }
+
+  /**
+   * @param {string} taskId
+   * @returns {any[]}
+   */
+  readEvents(taskId) {
+    const eventsPath = path.join(this.getTaskDir(taskId), "events.jsonl");
+    if (!fs.existsSync(eventsPath)) return [];
+    try {
+      return fs
+        .readFileSync(eventsPath, "utf8")
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((line) => {
+          try {
+            return JSON.parse(line);
+          } catch {
+            return { kind: "raw_log", text: line };
+          }
+        });
+    } catch {
+      return [];
+    }
+  }
+
+  /** @param {string} taskId */
+  readLastMessage(taskId) {
+    const task = this.tasks[taskId];
+    const msgPath = task?.lastMessagePath || path.join(this.getTaskDir(taskId), "last-message.txt");
+    if (!fs.existsSync(msgPath)) return "";
+    try {
+      return fs.readFileSync(msgPath, "utf8").trim();
+    } catch {
+      return "";
+    }
+  }
+
+  /** @param {string} taskId */
+  readStderr(taskId, maxChars = 4000) {
+    const stderrPath = path.join(this.getTaskDir(taskId), "stderr.log");
+    if (!fs.existsSync(stderrPath)) return "";
+    try {
+      const content = fs.readFileSync(stderrPath, "utf8");
+      if (content.length <= maxChars) return content;
+      return `… [truncated ${content.length - maxChars} chars]\n${content.slice(-maxChars)}`;
+    } catch {
+      return "";
+    }
+  }
+
+  /** @param {Record<string, any>} task */
+  putTask(task) {
+    this.tasks[task.taskId] = task;
+    this.save();
+    return task;
+  }
+
+  /** @param {string} taskId */
+  getTask(taskId) {
+    return this.tasks[taskId] || null;
+  }
+
+  /**
+   * @param {{ status?: string, limit?: number }} [filter]
+   * @returns {any[]}
+   */
+  listTasks(filter = {}) {
+    let list = Object.values(this.tasks).filter(Boolean);
+    if (filter.status && filter.status !== "all") {
+      list = list.filter((t) => t.status === filter.status);
+    }
+    list.sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0));
+    const limit = typeof filter.limit === "number" && filter.limit > 0 ? filter.limit : 50;
+    return list.slice(0, limit);
+  }
+
+  /**
+   * Remove all finished tasks from the store.
+   * @returns {number} count removed
+   */
+  clearFinished() {
+    let removed = 0;
+    for (const [id, task] of Object.entries(this.tasks)) {
+      if (task && TERMINAL_STATES.has(task.status)) {
+        delete this.tasks[id];
+        try {
+          fs.rmSync(this.getTaskDir(id), { recursive: true, force: true });
+        } catch {
+          // Ignore cleanup failure
+        }
+        removed += 1;
+      }
+    }
+    if (removed > 0) this.save();
+    return removed;
+  }
+}
+
+module.exports = {
+  TaskStore,
+  TERMINAL_STATES,
+  isPidAlive,
+};

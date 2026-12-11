@@ -1,0 +1,48 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const { TaskStore } = require("../src/store");
+
+test("TaskStore persists tasks atomically, appends events, and reconciles stale running tasks", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-"));
+  try {
+    const store1 = new TaskStore({ dataDir: tmpDir });
+    store1.putTask({
+      taskId: "t1",
+      status: "running",
+      pid: 99999999,
+      serverPid: 88888888,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    store1.appendEvent("t1", { kind: "thread_started", threadId: "th_1" });
+
+    const store2 = new TaskStore({ dataDir: tmpDir });
+    const reconciled = store2.reconcileStaleTasks(process.pid);
+    assert.deepEqual(reconciled, ["t1"]);
+    assert.equal(store2.getTask("t1").status, "interrupted");
+    assert.equal(store2.readEvents("t1").length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("TaskStore clearFinished removes terminal tasks and preserves running ones", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-clear-"));
+  try {
+    const store = new TaskStore({ dataDir: tmpDir });
+    store.putTask({ taskId: "run1", status: "running", createdAt: "2026-01-01T00:00:00.000Z" });
+    store.putTask({ taskId: "done1", status: "completed", createdAt: "2026-01-01T00:00:01.000Z" });
+    const removed = store.clearFinished();
+    assert.equal(removed, 1);
+    assert.ok(store.getTask("run1"));
+    assert.equal(store.getTask("done1"), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

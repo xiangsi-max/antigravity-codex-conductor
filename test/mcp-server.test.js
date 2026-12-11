@@ -1,0 +1,147 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+
+const { createConductorServer, APP_RESOURCE_URI, APP_MIME_TYPE } = require("../src/server");
+const { TaskStore } = require("../src/store");
+const { TaskManager } = require("../src/task-manager");
+
+const MOCK_CODEX = path.resolve(__dirname, "fixtures", "mock-codex.mjs");
+const SERVER_PATH = path.resolve(__dirname, "..", "src", "server.js");
+
+test("MCP server handles initialize, tools/list, resources/read, and error codes", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-mcp-"));
+  try {
+    const store = new TaskStore({ dataDir: tmpDir });
+    const manager = new TaskManager({
+      store,
+      resolver: () => ({
+        ok: true,
+        executable: process.execPath,
+        spawnCommand: process.execPath,
+        spawnPrefixArgs: [MOCK_CODEX],
+        needsShellFallback: false,
+        source: "test",
+      }),
+    });
+    const server = createConductorServer({
+      store,
+      taskManager: manager,
+      healthInspector: async () => ({
+        ok: true,
+        version: "codex-cli 0.174.0-mock",
+        auth: { cliLoggedIn: true, hasOpenAiApiKey: false },
+        git: { available: true, version: "git 2.x" },
+        warnings: [],
+      }),
+    });
+
+    const init = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-11-25",
+        capabilities: {
+          extensions: {
+            "io.modelcontextprotocol/ui": {},
+            "com.google.antigravity/ui": { entrypoints: [{ type: "aux_pane" }] },
+          },
+        },
+      },
+    });
+    assert.equal(init.result.serverInfo.name, "codex-conductor");
+    assert.equal(server.getClientState().supportsUi, true);
+
+    const list = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    assert.equal(list.result.tools.length, 13);
+    const consoleTool = list.result.tools.find((t) => t.name === "codex_open_console");
+    assert.equal(consoleTool._meta.ui.resourceUri, APP_RESOURCE_URI);
+    assert.equal(consoleTool._meta["com.google.antigravity/ui"].entrypoints.length, 2);
+
+    const htmlRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "resources/read",
+      params: { uri: APP_RESOURCE_URI },
+    });
+    const html = htmlRes.result.contents[0].text;
+    assert.equal(htmlRes.result.contents[0].mimeType, APP_MIME_TYPE);
+    assert.ok(html.length > 500 && html.length < 10 * 1024 * 1024);
+    assert.ok(!/<script[^>]+src=/i.test(html), "Self-contained HTML must not load external scripts");
+    assert.ok(!/<link[^>]+href=/i.test(html), "Self-contained HTML must not load external stylesheets");
+
+    const opened = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "codex_open_console", arguments: {} },
+    });
+    assert.ok(opened.result.structuredContent.health.ok);
+
+    const unknownTool = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "nonexistent", arguments: {} },
+    });
+    assert.equal(unknownTool.error.code, -32602);
+
+    const unknownMethod = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "unknown/method",
+      params: {},
+    });
+    assert.equal(unknownMethod.error.code, -32601);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Stdio server supports Content-Length LSP framing", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-lsp-"));
+  const proc = spawn(process.execPath, [SERVER_PATH, `--data-dir=${tmpDir}`], {
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+
+  try {
+    const reqBody = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 99,
+      method: "initialize",
+      params: { protocolVersion: "2025-03-26" },
+    });
+    const frame = `Content-Length: ${Buffer.byteLength(reqBody, "utf8")}\r\n\r\n${reqBody}`;
+
+    const response = await new Promise((resolve, reject) => {
+      let buf = Buffer.alloc(0);
+      const timer = setTimeout(() => reject(new Error("LSP framing timeout")), 5000);
+      proc.stdout.on("data", (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        const sep = buf.indexOf("\r\n\r\n");
+        if (sep < 0) return;
+        const header = buf.subarray(0, sep).toString("utf8");
+        const m = header.match(/Content-Length:\s*(\d+)/i);
+        if (!m) return;
+        const total = sep + 4 + Number(m[1]);
+        if (buf.length < total) return;
+        clearTimeout(timer);
+        resolve(JSON.parse(buf.subarray(sep + 4, total).toString("utf8")));
+      });
+      proc.stdin.write(frame);
+    });
+
+    assert.equal(response.id, 99);
+    assert.equal(response.result.serverInfo.name, "codex-conductor");
+  } finally {
+    proc.kill();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,228 @@
+// @ts-check
+/**
+ * SEP-1865 MCP App iframe bridge for Codex Conductor.
+ * Runs inside an isolated iframe with strict CSP (no external network / storage).
+ */
+(function () {
+  "use strict";
+
+  const PROTOCOL_VERSION = "2026-01-26";
+  const MAX_IN_FLIGHT = 4;
+  let nextRpcId = 1;
+  /** @type {Map<number, { resolve: (v: any) => void, reject: (e: any) => void }>} */
+  const pending = new Map();
+  /** @type {((msg: any) => void)[]} */
+  const listeners = [];
+  let inFlight = 0;
+  let hostCapabilities = {};
+  let selectedTaskId = "";
+  let pollTimer = 0;
+  let currentPollMs = 8000;
+
+  function emit(evt) {
+    for (const fn of listeners) {
+      try {
+        fn(evt);
+      } catch {
+        // Ignore subscriber error
+      }
+    }
+  }
+
+  function sendRaw(payload) {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(payload, "*");
+    }
+  }
+
+  function rpcRequest(method, params) {
+    const id = nextRpcId++;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      sendRaw({ jsonrpc: "2.0", id, method, params: params || {} });
+      setTimeout(() => {
+        if (!pending.has(id)) return;
+        pending.delete(id);
+        reject(new Error("RPC timeout: " + method));
+      }, 15000);
+    });
+  }
+
+  function rpcNotify(method, params) {
+    sendRaw({ jsonrpc: "2.0", method, params: params || {} });
+  }
+
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== "object") return;
+    if (ctx.theme === "dark" || ctx.theme === "light") {
+      document.documentElement.dataset.theme = ctx.theme;
+    }
+    const vars = ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === "object") {
+      for (const [k, v] of Object.entries(vars)) {
+        if (typeof k === "string" && k.startsWith("--") && typeof v === "string") {
+          document.documentElement.style.setProperty(k, v);
+        }
+      }
+    }
+    if (ctx.locale) {
+      emit({ type: "locale", locale: String(ctx.locale) });
+    }
+  }
+
+  async function callServerTool(name, args) {
+    if (inFlight >= MAX_IN_FLIGHT) return null;
+    inFlight += 1;
+    try {
+      const res = await rpcRequest("tools/call", { name, arguments: args || {} });
+      return res && res.structuredContent ? res.structuredContent : res;
+    } finally {
+      inFlight = Math.max(0, inFlight - 1);
+    }
+  }
+
+  function schedulePolling(hasRunning) {
+    const targetMs = hasRunning ? 2500 : 8000;
+    if (pollTimer && currentPollMs === targetMs) return;
+    if (pollTimer) clearInterval(pollTimer);
+    currentPollMs = targetMs;
+    pollTimer = setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      void refreshSnapshot();
+    }, currentPollMs);
+  }
+
+  async function refreshSnapshot() {
+    try {
+      const sc = await callServerTool("codex_ui_snapshot", {
+        taskId: selectedTaskId || undefined,
+      });
+      if (sc) {
+        const hasRunning = Boolean(sc.stats && sc.stats.running > 0);
+        schedulePolling(hasRunning);
+        emit({ type: "snapshot", data: sc });
+      }
+    } catch {
+      // Keep last snapshot on transient error
+    }
+  }
+
+  window.addEventListener("message", (event) => {
+    const msg = event.data;
+    if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+
+    if (msg.id !== undefined && pending.has(msg.id)) {
+      const entry = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) entry.reject(new Error(msg.error.message || "RPC error"));
+      else entry.resolve(msg.result);
+      return;
+    }
+
+    const method = String(msg.method || "");
+    const params = msg.params || {};
+    if (method === "ui/notifications/host-context-changed") {
+      applyHostContext(params);
+    } else if (method === "ui/notifications/tool-input") {
+      const args = params.arguments || {};
+      if (args.taskId) selectedTaskId = String(args.taskId);
+    } else if (method === "ui/notifications/tool-result") {
+      if (params.structuredContent) {
+        if (params.structuredContent.selectedTaskId) {
+          selectedTaskId = String(params.structuredContent.selectedTaskId);
+        }
+        const hasRunning = Boolean(
+          params.structuredContent.stats && params.structuredContent.stats.running > 0
+        );
+        schedulePolling(hasRunning);
+        emit({ type: "snapshot", data: params.structuredContent });
+      }
+    } else if (method === "ping" && msg.id !== undefined) {
+      sendRaw({ jsonrpc: "2.0", id: msg.id, result: {} });
+    }
+  });
+
+  async function connectHost() {
+    try {
+      const init = await rpcRequest("ui/initialize", {
+        protocolVersion: PROTOCOL_VERSION,
+        appInfo: { name: "codex-conductor", version: "0.1.0" },
+        appCapabilities: {},
+      });
+      if (init && typeof init === "object") {
+        hostCapabilities = init.hostCapabilities || {};
+        if (init.hostContext) applyHostContext(init.hostContext);
+      }
+      rpcNotify("ui/notifications/initialized", {});
+      emit({ type: "capabilities", capabilities: hostCapabilities });
+      schedulePolling(false);
+      await refreshSnapshot();
+    } catch {
+      emit({ type: "standalone" });
+    }
+  }
+
+  function toFileUri(filePath, cwd) {
+    let abs = String(filePath || "").trim();
+    if (!abs) return "";
+    if (!abs.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(abs) && cwd) {
+      const sep = cwd.includes("\\") ? "\\" : "/";
+      abs = cwd.replace(/[\\/]+$/, "") + sep + abs.replace(/^[\\/]+/, "");
+    }
+    const normalized = abs.replace(/\\/g, "/");
+    if (/^[A-Za-z]:\//.test(normalized)) {
+      return "file:///" + encodeURI(normalized);
+    }
+    if (normalized.startsWith("/")) {
+      return "file://" + encodeURI(normalized);
+    }
+    return "";
+  }
+
+  /** @type {any} */ (window).CodexConductorBridge = {
+    onEvent(fn) {
+      listeners.push(fn);
+    },
+    connect: connectHost,
+    refresh: refreshSnapshot,
+    setSelectedTaskId(id) {
+      selectedTaskId = String(id || "");
+    },
+    getCapabilities() {
+      return hostCapabilities;
+    },
+    async cancelTask(taskId) {
+      const sc = await callServerTool("codex_ui_cancel_task", { taskId });
+      if (sc) emit({ type: "snapshot", data: sc });
+    },
+    async clearFinished() {
+      const sc = await callServerTool("codex_ui_clear_finished", {});
+      if (sc) emit({ type: "snapshot", data: sc });
+    },
+    async sendToChat(text) {
+      if (!hostCapabilities.message) return false;
+      try {
+        await rpcRequest("ui/message", {
+          role: "user",
+          content: [{ type: "text", text }],
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    async openFileInAntigravity(filePath, cwd) {
+      const uri = toFileUri(filePath, cwd);
+      if (!uri) return false;
+      try {
+        const res = await rpcRequest("com.google.antigravity/toggle-aux-pane", {
+          tabType: "fileView",
+          uri,
+        });
+        return !(res && res.isError);
+      } catch {
+        return false;
+      }
+    },
+  };
+})();
