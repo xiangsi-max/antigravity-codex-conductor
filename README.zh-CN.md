@@ -166,6 +166,38 @@ node src/server.js --doctor
 
 ---
 
+## 常见问题（FAQ）
+
+**和直接用 Codex CLI 有什么区别？**
+
+Codex Conductor 是原生 Antigravity MCP 插件，提供 31 个工具、`hooks.json` 中的协作开关，以及 MCP App 侧栏和五标签页控制台。在此基础上，它通过 `SharedSessionStore` 和热线程自动恢复提供按工作区共享的目标、决策与约束简报，支持并行 `--worktree` worker 和按仓库写锁，执行 Git Delta 前后审计，提供结构化跨模型 `codex_review`、界面一键切换模型与 provider，以及省额模式（Quota-Saver），包括 `fastModel`、热缓存复用、4,000 字符精简交接和零 Token 的 `visibility: ["app"]` 界面轮询。
+
+**需要什么账号或订阅？**
+
+支持以下三种路径。
+
+- 使用官方 `codex login` 登录 OpenAI/ChatGPT Codex 账号。通过 `codex app-server` 可读取官方 5 小时与每周额度。
+- 使用 `OPENAI_API_KEY` 或 `~/.codex/auth.json` 中的 OpenAI API Key 直接调用。
+- 在 `~/.codex/config.toml` 中配置第三方 relay 或自定义 `model_provider`，例如 Magpie、CC Switch 或其他 OpenAI 兼容 relay。这条路径不需要官方 Codex 账号。官方额度仪表盘需要官方认证。如果 relay 不支持 `--output-schema`，请使用 `codex_review(mode="uncommitted")` 或 `codex_dispatch(role="reviewer")`。此外，也可以在界面中为 `codex_ask` 配置 DeepSeek、OpenRouter、Ollama 等可选的 OpenAI 兼容外部端点。
+
+**Windows 支持情况如何？**
+
+Windows 是一等 CI 测试目标，与 `ubuntu-latest`、`macos-latest` 一起覆盖 Node 20 和 22。内置处理会在 `PATH`、npm `.cmd` shim、WindowsApps Store 安装以及 `~/.codex/.sandbox-bin/codex.exe` 中解析 Codex，并在可能时解包 `.exe` 目标以避免 shell 回退。它使用 `taskkill /PID ... /T /F` 取消进程树，在 `win32` 上对项目路径执行不区分大小写的规范化，为本地 relay 自动加入回环 `NO_PROXY`，并支持在 Antigravity 运行期间通过 `node scripts/install.mjs` 安全地原地升级插件。Windows 沙箱中的 Codex worker 执行仍受 Codex CLI 自身的操作系统沙箱规则约束。
+
+**数据会不会离开本机？API Key 怎么存？**
+
+插件没有运行时依赖，没有自有云后端，也不会向作者或任何第三方服务器发送遥测。任务、设置、共享简报和可选的本地遥测（`telemetry.jsonl`，可用 `CODEX_TELEMETRY=0` 禁用）都保存在本地 `PLUGIN_DATA`，默认目录为 `~/.gemini/codex-conductor-data`。
+
+模型流量，包括提示词、diff 和代码片段，只会发送到你配置的 Codex CLI 后端、relay 或外部 provider。本地 Ollama 的请求留在本机，云端端点会收到发送给它们的模型请求。Codex CLI 凭据保留在 `~/.codex/auth.json`、`~/.codex/config.toml` 或环境变量中，不会回显到提示词。通过 Conductor 界面填写的可选外部 provider API Key 保存在本地 `<dataDir>/providers.json`，在 POSIX 上以 `0o600` 写入，在 Windows 上受用户账号 ACL 保护。它们在界面和工具输出中始终以 `sk-***xxxx` 掩码显示，也不会发送到 LLM 提示词。
+
+**适合谁用，不适合谁用？**
+
+适合同时使用 Antigravity 和 OpenAI Codex CLI 的开发者，无论使用官方账号、API Key，还是 Magpie、CC Switch 等 relay，并且需要共享工作区上下文、多 worker `--worktree` 委派、独立的跨模型审查和 IDE 内状态与控制台界面。
+
+如果你只想单独使用 Antigravity 或保持协作模式为 `OFF`，偏好在终端直接运行独立 Codex CLI 而不使用 MCP 编排，或者环境无法安装 Node.js `>= 18` 或 Codex CLI，就不适合使用本插件。
+
+---
+
 ## 本地测试与项目文档
 
 ```bash

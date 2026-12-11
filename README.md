@@ -166,6 +166,38 @@ node src/server.js --doctor
 
 ---
 
+## FAQ
+
+**How is this different from using Codex CLI directly?**
+
+Codex Conductor is a native Antigravity MCP plugin with 31 tools, a collaboration toggle in `hooks.json`, and an MCP App Sidebar plus a five-tab Console. It adds a shared per-workspace goal, decisions, and constraints brief through `SharedSessionStore` with warm-thread auto-resume, parallel `--worktree` workers with per-repository write locks, pre/post Git Delta audits, structured cross-model `codex_review`, one-click UI model/provider switching, and Quota-Saver mode with `fastModel`, warm-cache reuse, 4,000-character compact handoffs, and zero-token `visibility: ["app"]` UI polling.
+
+**What account or subscription do I need?**
+
+You can use any of these supported paths.
+
+- Official `codex login` with an OpenAI/ChatGPT Codex account. This supports the official five-hour and weekly quota readout through `codex app-server`.
+- `OPENAI_API_KEY` or `~/.codex/auth.json` with a direct OpenAI API key.
+- A third-party relay or custom `model_provider` in `~/.codex/config.toml`, such as Magpie, CC Switch, or another OpenAI-compatible relay. These do not require an official Codex account. Official quota gauges require official authentication. If a relay does not support `--output-schema`, use `codex_review(mode="uncommitted")` or `codex_dispatch(role="reviewer")`. Optional external OpenAI-compatible endpoints such as DeepSeek, OpenRouter, and Ollama can also be configured in the UI for `codex_ask`.
+
+**How well is Windows supported?**
+
+Windows is a first-class CI-tested target alongside `ubuntu-latest` and `macos-latest`, across Node 20 and 22. Built-in handling resolves Codex across `PATH`, npm `.cmd` shims, and WindowsApps Store installs, unwraps `.exe` targets when possible to avoid shell fallback, and recognizes `~/.codex/.sandbox-bin/codex.exe`. It cancels process trees with `taskkill /PID ... /T /F`, normalizes project paths case-insensitively on `win32`, adds automatic loopback `NO_PROXY` entries for local relays, and supports safe in-place plugin upgrades with `node scripts/install.mjs` while Antigravity is running. Codex worker execution inside Windows sandboxes remains subject to Codex CLI's own OS sandbox rules.
+
+**Does my data leave my machine? How are API keys stored?**
+
+The plugin has zero runtime dependencies, no cloud backend of its own, and sends no telemetry to the author or any third-party server. Tasks, settings, shared briefs, and optional local telemetry (`telemetry.jsonl`, disabled with `CODEX_TELEMETRY=0`) stay locally in `PLUGIN_DATA`, which defaults to `~/.gemini/codex-conductor-data`.
+
+Model traffic, including prompts, diffs, and code snippets, is sent only to the Codex CLI backend, relay, or external provider you configure. Local Ollama stays local, while cloud endpoints receive the model requests sent to them. Codex CLI credentials remain in `~/.codex/auth.json`, `~/.codex/config.toml`, or environment variables and are never echoed into prompts. Optional external provider API keys entered in the Conductor UI are stored locally in `<dataDir>/providers.json`, written with `0o600` on POSIX and protected by the user account ACLs on Windows. They are masked as `sk-***xxxx` in UI and tool outputs and are never sent to LLM prompts.
+
+**Who is this for — and who should skip it?**
+
+This is for developers using both Antigravity and OpenAI Codex CLI through an official account, an API key, or relays such as Magpie and CC Switch who want shared workspace context, multi-worker `--worktree` delegation, independent cross-model reviews, and an in-IDE status and console UI.
+
+Skip it if you only want Antigravity solo or prefer to keep Collaboration Mode `OFF`, if you prefer running standalone Codex CLI directly in a terminal without MCP orchestration, or if your environment cannot install Node.js `>= 18` or Codex CLI.
+
+---
+
 ## Verification & Project Docs
 
 ```bash
