@@ -1,0 +1,51 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.xiangsi-max/antigravity-codex-conductor",
+  "title": "Antigravity × Codex Conductor",
+  "description": "Orchestrate OpenAI Codex CLI from Antigravity with worktree workers, session sync, and reviews.",
+  "version": "0.7.0",
+  "websiteUrl": "https://github.com/xiangsi-max/antigravity-codex-conductor#readme",
+  "repository": {
+    "url": "https://github.com/xiangsi-max/antigravity-codex-conductor",
+    "source": "github",
+    "id": "1492542011"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "antigravity-codex-conductor",
+      "version": "0.7.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "CODEX_PATH",
+          "description": "Optional path to the Codex CLI executable or command shim.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "CODEX_IDLE_TIMEOUT_MS",
+          "description": "Optional worker idle timeout in milliseconds. Set to 0 to disable the timeout.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "CODEX_EPHEMERAL",
+          "description": "Set to 1 to use ephemeral Codex CLI runs by default.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "CODEX_TELEMETRY",
+          "description": "Set to 0 to disable local usage telemetry.",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

@@ -9,6 +9,7 @@
 [![Official CLI Safe](https://img.shields.io/badge/安全合规-官方协议零封号风险-10b981.svg)](#官方协议支持与零封号保障)
 [![GitHub Stars](https://img.shields.io/github/stars/xiangsi-max/antigravity-codex-conductor?style=flat&color=38bdf8)](https://github.com/xiangsi-max/antigravity-codex-conductor/stargazers)
 [![CI](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml/badge.svg)](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml)
+[![Glama MCP Server](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor/badges/score.svg)](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor)
 
 **Antigravity 总控验收，Codex 沙箱干活（Antigravity conducts, Codex works）—— 支持双方会话需求自动共享、插件内一键切换模型与省额缓存复用。** 零运行时依赖的 Antigravity 原生插件、双引擎 MCP 编排器（`codex app-server --stdio` + `codex exec`）、多模型源路由器（Magpie / CC Switch / DeepSeek / OpenRouter / Ollama）、官方额度监控以及全新 `v0.7.0` 舒适双端控制台。  
 **一行命令安装**：`git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git ~/.gemini/config/plugins/codex-conductor`  
@@ -109,6 +110,8 @@ flowchart LR
 git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git ~/.gemini/config/plugins/codex-conductor
 ```
 
+在 Windows 命令提示符（`cmd.exe`）中，请将 `~` 替换为 `%USERPROFILE%`，或使用下方的 `node scripts/install.mjs` 命令。
+
 或克隆到任意目录后运行安装脚本（Windows 下即使 Antigravity 正在运行也能安全原地覆盖升级）：
 ```bash
 git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git
@@ -121,6 +124,8 @@ node scripts/install.mjs
 node scripts/install.mjs --print-mcp-config
 node src/server.js --doctor
 ```
+
+请在克隆后的仓库根目录运行这些命令。可以将 `--print-mcp-config` 输出的 JSON 合并到 MCP 客户端的配置文件中。
 
 ---
 
@@ -159,9 +164,9 @@ node src/server.js --doctor
 | :--- | :--- | :--- |
 | `CODEX_PATH` | 自动探测 | 显式指定 `codex` / `codex.exe` / `.cmd` shim 路径 |
 | `CODEX_IDLE_TIMEOUT_MS` | `300000` (5 分钟) | 基于活跃度的空闲超时；收到任何输出即重置计时（`0` 不超时） |
-| `CODEX_EPHEMERAL` | `0` | 设为 `1` / `true` 时默认传递 `--ephemeral` |
-| `CODEX_TELEMETRY` | `1` | 设为 `0` / `false` 时关闭 `<dataDir>/telemetry.jsonl`（`PLUGIN_DATA/telemetry.jsonl`）本地统计 |
-| `CODEX_TELEMETRY_CONTENT` | `1` | 设为 `0` / `false` 时从本地统计日志中脱敏任务标题 |
+| `CODEX_EPHEMERAL` | `0` | 设为 `1` 时默认传递 `--ephemeral` |
+| `CODEX_TELEMETRY` | `1` | 设为 `0` 时关闭 `<dataDir>/telemetry.jsonl`（`PLUGIN_DATA/telemetry.jsonl`）本地统计 |
+| `CODEX_TELEMETRY_CONTENT` | `1` | 设为 `0` 时从本地统计日志中脱敏任务标题 |
 | `CODEX_OPEN_WORLD_HINT` | `0` | 设为 `1` / `true` 时在 MCP tool annotations 中声明 `openWorldHint: true`（默认 `false`） |
 
 ---
@@ -170,7 +175,7 @@ node src/server.js --doctor
 
 **和直接用 Codex CLI 有什么区别？**
 
-Codex Conductor 是原生 Antigravity MCP 插件，提供 31 个工具、`hooks.json` 中的协作开关，以及 MCP App 侧栏和五标签页控制台。在此基础上，它通过 `SharedSessionStore` 和热线程自动恢复提供按工作区共享的目标、决策与约束简报，支持并行 `--worktree` worker 和按仓库写锁，执行 Git Delta 前后审计，提供结构化跨模型 `codex_review`、界面一键切换模型与 provider，以及省额模式（Quota-Saver），包括 `fastModel`、热缓存复用、4,000 字符精简交接和零 Token 的 `visibility: ["app"]` 界面轮询。
+Codex Conductor 是原生 Antigravity MCP 插件，提供 31 个工具、`hooks.json` 中的协作开关，以及 MCP App 侧栏和五标签页控制台。在此基础上，它通过 `SharedSessionStore` 和热线程自动恢复提供按工作区共享的目标、决策与约束简报，支持并行 `--worktree` worker 与同仓原地写任务的写锁串行化，执行 Git Delta 前后审计，提供结构化跨模型 `codex_review`、界面一键切换模型与 provider，以及省额模式（Quota-Saver），包括 `fastModel`、热缓存复用、4,000 字符精简交接和零 Token 的 `visibility: ["app"]` 界面轮询。
 
 **需要什么账号或订阅？**
 
@@ -188,7 +193,7 @@ Windows 是一等 CI 测试目标，与 `ubuntu-latest`、`macos-latest` 一起�
 
 插件没有运行时依赖，没有自有云后端，也不会向作者或任何第三方服务器发送遥测。任务、设置、共享简报和可选的本地遥测（`telemetry.jsonl`，可用 `CODEX_TELEMETRY=0` 禁用）都保存在本地 `PLUGIN_DATA`，默认目录为 `~/.gemini/codex-conductor-data`。
 
-模型流量，包括提示词、diff 和代码片段，只会发送到你配置的 Codex CLI 后端、relay 或外部 provider。本地 Ollama 的请求留在本机，云端端点会收到发送给它们的模型请求。Codex CLI 凭据保留在 `~/.codex/auth.json`、`~/.codex/config.toml` 或环境变量中，不会回显到提示词。通过 Conductor 界面填写的可选外部 provider API Key 保存在本地 `<dataDir>/providers.json`，在 POSIX 上以 `0o600` 写入，在 Windows 上受用户账号 ACL 保护。它们在界面和工具输出中始终以 `sk-***xxxx` 掩码显示，也不会发送到 LLM 提示词。
+模型流量，包括提示词、diff 和代码片段，只会发送到你配置的 Codex CLI 后端、relay 或外部 provider。本地 Ollama 的请求留在本机，云端端点会收到发送给它们的模型请求。Codex CLI 凭据保留在 `~/.codex/auth.json`、`~/.codex/config.toml` 或环境变量中，不会回显到提示词。通过 Conductor 界面填写的可选外部 provider API Key 保存在本地 `<dataDir>/providers.json`，在 POSIX 上以 `0o600` 写入（在 Windows 上继承用户目录的默认文件系统权限）。它们在界面和工具输出中始终以 `sk-***xxxx` 掩码显示，也不会发送到 LLM 提示词。
 
 **适合谁用，不适合谁用？**
 

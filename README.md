@@ -9,6 +9,7 @@
 [![Official CLI Safe](https://img.shields.io/badge/Safety-Official%20CLI%20Only-10b981.svg)](#official-protocol--account-safety-guarantee)
 [![GitHub Stars](https://img.shields.io/github/stars/xiangsi-max/antigravity-codex-conductor?style=flat&color=38bdf8)](https://github.com/xiangsi-max/antigravity-codex-conductor/stargazers)
 [![CI](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml/badge.svg)](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml)
+[![Glama MCP Server](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor/badges/score.svg)](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor)
 
 **Antigravity conducts, Codex works — with shared session memory, 1-click model switching, and Quota-Saver prompt caching.** Zero-dependency native Antigravity plugin, dual-engine MCP orchestrator (`codex app-server --stdio` + `codex exec`), multi-provider router (Magpie / CC Switch / DeepSeek / OpenRouter / Ollama), official quota monitor, and comfortable `v0.7.0` 5-tab console + 7-state particle orb sidebar.  
 **Install in 1 command**: `git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git ~/.gemini/config/plugins/codex-conductor`  
@@ -109,6 +110,8 @@ flowchart LR
 git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git ~/.gemini/config/plugins/codex-conductor
 ```
 
+In Windows Command Prompt (`cmd.exe`), replace `~` with `%USERPROFILE%`, or use the `node scripts/install.mjs` command below.
+
 Or clone anywhere and run the installer (copies in-place safely on Windows even while Antigravity is running):
 ```bash
 git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git
@@ -121,6 +124,8 @@ node scripts/install.mjs
 node scripts/install.mjs --print-mcp-config
 node src/server.js --doctor
 ```
+
+Run these commands from the cloned repository root. Merge the JSON printed by `--print-mcp-config` into your MCP client's config file.
 
 ---
 
@@ -159,9 +164,9 @@ node src/server.js --doctor
 | :--- | :--- | :--- |
 | `CODEX_PATH` | Auto-resolved | Explicit path to `codex` / `codex.exe` / `.cmd` shim |
 | `CODEX_IDLE_TIMEOUT_MS` | `300000` (5 min) | Activity-based idle timeout per worker; resets on every output chunk (`0` disables) |
-| `CODEX_EPHEMERAL` | `0` | Set `1` or `true` to pass `--ephemeral` to `codex exec` by default |
-| `CODEX_TELEMETRY` | `1` | Set `0` or `false` to disable writing `<dataDir>/telemetry.jsonl` (`PLUGIN_DATA/telemetry.jsonl`) |
-| `CODEX_TELEMETRY_CONTENT` | `1` | Set `0` or `false` to scrub task titles from local telemetry records |
+| `CODEX_EPHEMERAL` | `0` | Set `1` to pass `--ephemeral` to `codex exec` by default |
+| `CODEX_TELEMETRY` | `1` | Set `0` to disable writing `<dataDir>/telemetry.jsonl` (`PLUGIN_DATA/telemetry.jsonl`) |
+| `CODEX_TELEMETRY_CONTENT` | `1` | Set `0` to scrub task titles from local telemetry records |
 | `CODEX_OPEN_WORLD_HINT` | `0` | Set `1` or `true` to declare `openWorldHint: true` in MCP tool annotations (defaults to `false`) |
 
 ---
@@ -170,7 +175,7 @@ node src/server.js --doctor
 
 **How is this different from using Codex CLI directly?**
 
-Codex Conductor is a native Antigravity MCP plugin with 31 tools, a collaboration toggle in `hooks.json`, and an MCP App Sidebar plus a five-tab Console. It adds a shared per-workspace goal, decisions, and constraints brief through `SharedSessionStore` with warm-thread auto-resume, parallel `--worktree` workers with per-repository write locks, pre/post Git Delta audits, structured cross-model `codex_review`, one-click UI model/provider switching, and Quota-Saver mode with `fastModel`, warm-cache reuse, 4,000-character compact handoffs, and zero-token `visibility: ["app"]` UI polling.
+Codex Conductor is a native Antigravity MCP plugin with 31 tools, a collaboration toggle in `hooks.json`, and an MCP App Sidebar plus a five-tab Console. It adds a shared per-workspace goal, decisions, and constraints brief through `SharedSessionStore` with warm-thread auto-resume, parallel `--worktree` workers with per-repository write locks for in-place writable tasks, pre/post Git Delta audits, structured cross-model `codex_review`, one-click UI model/provider switching, and Quota-Saver mode with `fastModel`, warm-cache reuse, 4,000-character compact handoffs, and zero-token `visibility: ["app"]` UI polling.
 
 **What account or subscription do I need?**
 
@@ -188,7 +193,7 @@ Windows is a first-class CI-tested target alongside `ubuntu-latest` and `macos-l
 
 The plugin has zero runtime dependencies, no cloud backend of its own, and sends no telemetry to the author or any third-party server. Tasks, settings, shared briefs, and optional local telemetry (`telemetry.jsonl`, disabled with `CODEX_TELEMETRY=0`) stay locally in `PLUGIN_DATA`, which defaults to `~/.gemini/codex-conductor-data`.
 
-Model traffic, including prompts, diffs, and code snippets, is sent only to the Codex CLI backend, relay, or external provider you configure. Local Ollama stays local, while cloud endpoints receive the model requests sent to them. Codex CLI credentials remain in `~/.codex/auth.json`, `~/.codex/config.toml`, or environment variables and are never echoed into prompts. Optional external provider API keys entered in the Conductor UI are stored locally in `<dataDir>/providers.json`, written with `0o600` on POSIX and protected by the user account ACLs on Windows. They are masked as `sk-***xxxx` in UI and tool outputs and are never sent to LLM prompts.
+Model traffic, including prompts, diffs, and code snippets, is sent only to the Codex CLI backend, relay, or external provider you configure. Local Ollama stays local, while cloud endpoints receive the model requests sent to them. Codex CLI credentials remain in `~/.codex/auth.json`, `~/.codex/config.toml`, or environment variables and are never echoed into prompts. Optional external provider API keys entered in the Conductor UI are stored locally in `<dataDir>/providers.json`, written with `0o600` on POSIX (on Windows it inherits the user profile directory's default filesystem permissions). They are masked as `sk-***xxxx` in UI and tool outputs and are never sent to LLM prompts.
 
 **Who is this for — and who should skip it?**
 
