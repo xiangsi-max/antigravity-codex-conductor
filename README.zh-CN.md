@@ -2,14 +2,41 @@
 
 # Antigravity × Codex Conductor
 
-**让 Google Antigravity 与 OpenAI Codex CLI 深度协同的开源控制面** —— 原生打包为**零运行时依赖**的 Antigravity Plugin、Stdio MCP Server 与实时交互式侧边栏控制台（MCP App）。
+[![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](./LICENSE)
+[![Node.js >= 18](https://img.shields.io/badge/Node-%3E%3D%2018-339933.svg?logo=node.js&logoColor=white)](./package.json)
+[![MCP](https://img.shields.io/badge/Protocol-MCP%20%2B%20MCP%20App-6366f1.svg)](./mcp_config.json)
+[![GitHub Stars](https://img.shields.io/github/stars/xiangsi-max/antigravity-codex-conductor?style=flat&color=38bdf8)](https://github.com/xiangsi-max/antigravity-codex-conductor/stargazers)
+[![CI](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml/badge.svg)](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml)
 
-它不是让两个 AI 重复干同样的活，而是精准发挥各自优势：
-**Antigravity 负责“总控规划 + 文档/浏览器/多模态联调 + 最终验收合并”**，**OpenAI Codex CLI 负责“隔离 Worktree 沙箱执行 + 多轮持久化线程开发/修 Bug + 跨模型独立代码评审”**。
+**Antigravity 总控验收，Codex 沙箱干活（Antigravity conducts, Codex works）。** 零运行时依赖的 Antigravity 原生插件与实时侧边栏控制台，通过 MCP 编排 OpenAI Codex CLI 协同开发。  
+**一行命令安装**：`git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git ~/.gemini/config/plugins/codex-conductor`  
+**查看演示**：[演示预览与 60 秒录制脚本 →](#demo)
+
+---
+
+## Demo
+
+![Antigravity × Codex Conductor 概览](./docs/social-preview.png)
+
+<!-- 录好 GIF 后取消下方注释即可展示：
+![Antigravity × Codex Conductor 演示](./docs/demo.gif)
+-->
+
+> **演示 GIF 占位说明**：已预留 `./docs/demo.gif` 路径用于展示完整 60 秒协同流程（多 `--worktree` Worker 并行派发 → 侧边栏控制台实时看进度 → 跨模型代码审查出结果）。可按 [docs/demo-script.md](./docs/demo-script.md) 录制后放入 `docs/demo.gif`，再取消上方 GIF 行注释。
+
+---
+
+## 适合谁
+
+- **同时在用 Antigravity 和 Codex CLI 的开发者**：告别两个窗口来回复制粘贴，让 Antigravity 负责规划、检索与端到端验收，Codex 专注在隔离沙箱里写代码、重构与修 Bug。
+- **需要多 Agent 并行开发的团队/个人**：一次拉起多个 `--worktree` 隔离的 Codex Worker 并发执行，在侧边控制台实时看命令、文件改动与耗时，还能一键在「单兵模式」与「双 Agent 协作」之间切换。
+- **重视代码质量与跨模型交叉审查的工程师**：用 Gemini 家族做架构与联调，同时调用 OpenAI 家族模型做独立 `codex_review` 与 `second_opinion`，避免单模型盲区。
 
 ---
 
 ## 为什么 Antigravity + Codex 协同更强？
+
+它不是让两个 AI 重复干同样的活，而是精准发挥各自优势：
 
 | 维度 | Antigravity（总控 / 架构 / 验收） | OpenAI Codex CLI（沙箱执行 / 独立评审） |
 | :--- | :--- | :--- |
@@ -40,6 +67,7 @@ flowchart LR
 - **持久化线程接力（Resume & Fork）**：自动记录每次任务的 `codexThreadId`。Antigravity 跑测试或浏览器检查出问题后，直接调 `codex_resume` 把报错日志喂回原线程让 Codex 热修复；或用 `codex_fork` 分叉探索 A/B 方案。
 - **结构化跨模型评审（Cross-Model Review）**：`codex_review` 支持原生 `codex exec review`（`uncommitted` / `base` / `commit`）以及 `structured` 模式（通过 `--output-schema` 强制输出 `verdict`、`riskLevel` 和精确到行号的 `findings[]`）。
 - **实时 MCP App 侧边栏控制台（`codex_open_console`）**：直观查看 Worker 队列、Thread ID、实时事件时间线、改动文件（支持一键在 Antigravity 侧边栏打开）、Git Diff 与结构化评审表格。
+- **一键协同开关**：支持在侧边栏或通过 `codex_set_collab_mode` 一键切换「单兵模式（默认关闭）」与「双 Agent 协作（开启）」，内置原生 `PreInvocation` Hook 与服务端硬拦截。
 - **Windows 与跨平台深度加固**：自动穿透 `.cmd` shim 与 `~/.codex/config.toml`（仅读取 `CODEX_CLI_PATH`）定位底层 `codex.exe`，彻底避免 Windows 下直接 spawn `.cmd` 报 `EINVAL`；所有长提示词一律走 UTF-8 `stdin` 管道避免引号/编码截断；取消任务时通过 `taskkill /T /F` 干净清理进程树。
 
 ---
@@ -48,21 +76,25 @@ flowchart LR
 
 ### 环境要求
 1. **Node.js `>= 18`**
-2. 已安装 **OpenAI Codex CLI**（`codex --version`）并完成认证（`codex login` 或配置 `OPENAI_API_KEY`）
+2. 已安装 **OpenAI Codex CLI**（`codex --version`）并完成任一方式的配置/认证：
+   - 官方 `codex login`，**或**
+   - `OPENAI_API_KEY` / `~/.codex/auth.json`，**或**
+   - `~/.codex/config.toml` 中的自定义 `model_provider`（如 **Magpie**、**CC Switch** 等第三方中转，**无需官方 Codex 账户**）
 3. **Git**（用于 `--worktree` 隔离和 diff 查看）
 
 ### 方式一：一键安装为 Antigravity 原生插件（推荐）
+直接克隆到插件目录：
+```bash
+git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git ~/.gemini/config/plugins/codex-conductor
+```
+
+或克隆到任意目录后执行安装脚本（原地覆盖拷贝，Windows 下即使 Antigravity 正在运行也能安全更新）：
 ```bash
 git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git
 cd antigravity-codex-conductor
 node scripts/install.mjs
 ```
-脚本会将插件安装到 `~/.gemini/config/plugins/codex-conductor`（Antigravity 自动发现并加载，无需手动修改 `config.json`）。
-
-也可以直接克隆到插件目录：
-```bash
-git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git ~/.gemini/config/plugins/codex-conductor
-```
+Antigravity 会自动发现 `~/.gemini/config/plugins/` 下的插件，无需手动修改 `config.json`。
 
 ### 方式二：导出独立 `mcp_config.json`（兼容其他 MCP 客户端）
 ```bash
@@ -105,7 +137,7 @@ node scripts/install.mjs --print-mcp-config
 ## 在 Antigravity 中的典型用法
 
 - *“先跑一下 `codex_doctor` 检查环境，并打开 Codex Conductor 控制台。”*
-- *“让 Codex 用 `refactorer` 角色在独立 `--worktree` 里重构鉴权模块，你同步准备集成测试，完成后验收它的 diff。”*
+- *“打开协同模式，然后让 Codex 用 `refactorer` 角色在独立 `--worktree` 里重构鉴权模块，你同步准备集成测试，完成后验收它的 diff。”*
 - *“让 Codex 对当前未提交改动做一次结构化交叉评审（`codex_review`），然后逐条核实再修。”*
 - *“测试跑出了这个报错日志，用 `codex_resume` 接着刚才的线程让 Codex 修好。”*
 
@@ -129,6 +161,41 @@ node scripts/install.mjs --print-mcp-config
 
 ---
 
+## 常见问题（FAQ）
+
+<details>
+<summary><strong>1. 和直接使用 Codex CLI 有什么区别？</strong></summary>
+
+直接用 Codex CLI 时，你需要自己来回贴上下文、手动开多个终端并行、手动核对改动。**Codex Conductor** 把 **Antigravity 变成总指挥**：Antigravity 掌握整体架构、文档/MCP 与真实浏览器 E2E 验收，同时通过 MCP 异步拉起多个 `--worktree` Codex Worker、持久化接力/分叉线程、在右侧可视化面板监控进度、发起跨模型结构化评审，并能一键开关单兵/协作模式。
+</details>
+
+<details>
+<summary><strong>2. 需要什么账号或订阅？</strong></summary>
+
+**不需要官方 Codex 账号。** 只要你本机的 Codex CLI 能跑通任意一种方式即可：
+- 官方 `codex login` 账号，或
+- `OPENAI_API_KEY` / `~/.codex/auth.json`，或
+- 通过 **Magpie**、**CC Switch** 或其他第三方中转写入 `~/.codex/config.toml` 的自定义 `model_provider`。
+</details>
+
+<details>
+<summary><strong>3. Windows 支持情况如何？</strong></summary>
+
+对 **Windows 提供一等支持**（与 macOS、Linux 共同在 GitHub Actions CI 上实测通过）：
+- 自动穿透 `.cmd` shim 与 `~/.codex/config.toml` 中的 `CODEX_CLI_PATH` 找到原生 `codex.exe`，彻底避免 Node `spawn` 报 `EINVAL`；
+- 长提示词全部走 UTF-8 `stdin`（`"-"`），避开 PowerShell/CMD 引号与长度限制；
+- 自动为回环地址注入 `NO_PROXY` 防止本地中转被系统代理劫持；
+- 取消任务时通过 `taskkill /T /F` 完整清理子进程树。
+</details>
+
+<details>
+<summary><strong>4. 数据会离开本机吗？</strong></summary>
+
+**Codex Conductor 插件与 MCP Server 100% 运行在你的本机**，没有任何遥测、没有中间云端服务器、也没有第三方 npm 包；任务状态和日志仅保存在 `~/.gemini/antigravity/plugin_data/codex-conductor`（或 `PLUGIN_DATA`）目录中。只有当你真正派单执行任务时，本机 Codex CLI 才会将对应代码上下文发送给你在 `~/.codex/config.toml` 中自行配置的模型提供商或中转服务。
+</details>
+
+---
+
 ## 本地测试与排查
 
 ```bash
@@ -136,11 +203,11 @@ npm test
 npm run smoke
 ```
 
-- **提示未检测到鉴权配置**：通过 CC Switch 配置自定义 `model_provider`、设置 `OPENAI_API_KEY` / `~/.codex/auth.json`，或执行 `codex login` 后再次运行 `codex_doctor`。
+- **提示未检测到鉴权配置**：通过 CC Switch / Magpie 配置自定义 `model_provider`、设置 `OPENAI_API_KEY` / `~/.codex/auth.json`，或执行 `codex login` 后再次运行 `codex_doctor`。
 - **手动指定 Codex 路径**：可设置环境变量 `CODEX_PATH` 指向具体的 `codex.exe` 或 `codex` 可执行文件。
 
 ---
 
-## 开源协议
+## 贡献与项目文档
 
-[MIT](./LICENSE)
+- [贡献指南 (CONTRIBUTING)](./CONTRIBUTING.md) · [更新日志 (CHANGELOG)](./CHANGELOG.md) · [v0.1.0 发布草稿](./docs/release-v0.1.0.md) · [60 秒演示脚本](./docs/demo-script.md) · [MIT 开源协议](./LICENSE)

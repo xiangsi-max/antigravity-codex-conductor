@@ -2,13 +2,41 @@
 
 # Antigravity × Codex Conductor
 
-**Deep bidirectional orchestration between Google Antigravity and OpenAI Codex CLI** — packaged as a zero-dependency native Antigravity Plugin, Stdio MCP Server, and interactive MCP App Sidecar Console.
+[![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](./LICENSE)
+[![Node.js >= 18](https://img.shields.io/badge/Node-%3E%3D%2018-339933.svg?logo=node.js&logoColor=white)](./package.json)
+[![MCP](https://img.shields.io/badge/Protocol-MCP%20%2B%20MCP%20App-6366f1.svg)](./mcp_config.json)
+[![GitHub Stars](https://img.shields.io/github/stars/xiangsi-max/antigravity-codex-conductor?style=flat&color=38bdf8)](https://github.com/xiangsi-max/antigravity-codex-conductor/stargazers)
+[![CI](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml/badge.svg)](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml)
 
-Instead of treating Antigravity and Codex as redundant coding assistants, **Codex Conductor** turns Antigravity into the **Conductor, Architect & Multimodal Verifier**, and OpenAI Codex CLI into an **Autonomous Sandbox Worker, Persistent Thread Specialist & Independent Cross-Model Reviewer**.
+**Antigravity conducts, Codex works.** Zero-dependency MCP orchestration plugin & live sidecar console connecting Google Antigravity with OpenAI Codex CLI workers.  
+**Install in 1 command**: `git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git ~/.gemini/config/plugins/codex-conductor`  
+**See it in action**: [Demo & 60s Recording Script →](#demo)
+
+---
+
+## Demo
+
+![Antigravity × Codex Conductor Overview](./docs/social-preview.png)
+
+<!-- Replace with recorded GIF once captured:
+![Antigravity × Codex Conductor Demo](./docs/demo.gif)
+-->
+
+> **Demo GIF placeholder**: `docs/demo.gif` is reserved for the 60-second walkthrough recording (parallel `--worktree` dispatch → live sidecar console progress → cross-model code review). Follow [docs/demo-script.md](./docs/demo-script.md) to record and drop `docs/demo.gif` in place, then uncomment the GIF line above.
+
+---
+
+## Who Is This For?
+
+- **Developers using both Antigravity and Codex CLI**: Stop copy-pasting prompts between two separate agents — let Antigravity plan, research, and verify while Codex executes in isolated sandboxes.
+- **Multi-agent parallel builders**: Dispatch multiple Codex workers concurrently in isolated Git `--worktree`s, track live commands and touched files in the sidecar console, and flip a single switch between Solo and Collaboration modes.
+- **Engineers who want cross-model code reviews**: Pair Gemini-family architectural reasoning with OpenAI-family adversarial reviews (`codex_review` & `second_opinion`) to catch blind spots before merging.
 
 ---
 
 ## Why Antigravity + Codex Together?
+
+Instead of treating Antigravity and Codex as redundant coding assistants, **Codex Conductor** assigns each agent what it does best:
 
 | Capability | Antigravity (Conductor) | OpenAI Codex CLI (Worker / Reviewer) |
 | :--- | :--- | :--- |
@@ -39,6 +67,7 @@ flowchart LR
 - **Warm Multi-Turn Continuity**: Every worker captures its `codexThreadId` so Antigravity can run tests/browser checks and pass concrete failures back via `codex_resume`, or branch A/B ideas via `codex_fork`.
 - **Structured Cross-Model Review**: `codex_review` supports both native `codex exec review` (`uncommitted` / `base` / `commit`) and `structured` mode using `--output-schema` to return typed `verdict`, `riskLevel`, and line-level `findings[]`.
 - **Live MCP App Sidecar Console (`codex_open_console`)**: Inspect active workers, thread IDs, real-time event timelines, touched files (clickable to open directly in Antigravity's side pane), git diffs, and review findings tables.
+- **One-Click Collaboration Mode Toggle**: Default to Antigravity Solo Mode (`OFF`) or flip to dual-agent Collaboration (`ON`) from the console switch or `codex_set_collab_mode` — backed by a `PreInvocation` hook and server-side guard.
 - **Windows-First & Cross-Platform Hardened**: Resolves underlying `codex.exe` through Windows `.cmd` shims and `~/.codex/config.toml` (`CODEX_CLI_PATH`) to avoid `EINVAL` spawn issues, pipes prompts via UTF-8 `stdin`, and kills process trees cleanly via `taskkill /T /F`.
 
 ---
@@ -47,21 +76,25 @@ flowchart LR
 
 ### Prerequisites
 1. **Node.js `>= 18`**
-2. **OpenAI Codex CLI** installed (`codex --version`) and authenticated (`codex login` or `OPENAI_API_KEY`)
+2. **OpenAI Codex CLI** installed (`codex --version`) and configured via **any** supported auth method:
+   - Official `codex login`, **or**
+   - `OPENAI_API_KEY` / `~/.codex/auth.json`, **or**
+   - Custom `model_provider` in `~/.codex/config.toml` (such as **Magpie**, **CC Switch**, or other third-party relays — no official Codex account required)
 3. **Git** (recommended for `--worktree` isolation and diff inspection)
 
 ### Option A: One-Command Plugin Install (Recommended for Antigravity)
+Clone directly into Antigravity's plugins folder:
+```bash
+git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git ~/.gemini/config/plugins/codex-conductor
+```
+
+Or clone anywhere and run the installer script (copies in-place, safe on Windows even if Antigravity is running):
 ```bash
 git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git
 cd antigravity-codex-conductor
 node scripts/install.mjs
 ```
-This installs the plugin bundle into `~/.gemini/config/plugins/codex-conductor` (Antigravity auto-discovers it without modifying `config.json`).
-
-Or clone directly into Antigravity's plugins folder:
-```bash
-git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git ~/.gemini/config/plugins/codex-conductor
-```
+Antigravity auto-discovers plugins under `~/.gemini/config/plugins/` without modifying `config.json`.
 
 ### Option B: Standalone MCP Registration (Antigravity `mcp_config.json` / Other MCP Clients)
 ```bash
@@ -105,7 +138,7 @@ Paste the printed snippet into your `mcp_config.json`.
 ## Example Prompts in Antigravity
 
 - *"Run `codex_doctor` and open the Codex Conductor console."*
-- *"Ask Codex (`refactorer` role in a `--worktree`) to extract the auth middleware into a clean module while you prepare E2E tests, then verify and summarize the diff."*
+- *"Turn Collaboration Mode ON, then ask Codex (`refactorer` role in a `--worktree`) to extract the auth middleware into a clean module while you prepare E2E tests, then verify and summarize the diff."*
 - *"Run a structured cross-model Codex review on our uncommitted changes and verify each high-severity finding against the codebase."*
 - *"Test failed with this stack trace — resume the previous Codex thread so it fixes the bug and re-runs tests."*
 
@@ -129,9 +162,44 @@ No official OpenAI Codex account is required — **Codex Conductor** supports **
 
 ---
 
+## FAQ
+
+<details>
+<summary><strong>1. How is this different from using Codex CLI directly?</strong></summary>
+
+Using Codex CLI directly means you manually copy context, manage terminal windows, and verify changes by hand. **Codex Conductor** lets **Antigravity act as the orchestrator**: Antigravity keeps the high-level plan, docs/web/MCP context, and browser E2E testing, while dispatching parallel `--worktree` Codex workers, resuming/forking threads cleanly, showing live progress in an interactive sidecar console, and running structured cross-model reviews — plus a 1-click toggle between Solo and Collaboration modes.
+</details>
+
+<details>
+<summary><strong>2. What account or subscription do I need?</strong></summary>
+
+You do **not** need an official OpenAI Codex account. Codex Conductor works with **any** setup supported by your local Codex CLI:
+- Official `codex login` (ChatGPT / Codex subscription),
+- `OPENAI_API_KEY` or `~/.codex/auth.json`, or
+- Third-party API relays and switchers like **Magpie** or **CC Switch** configured as custom `model_provider` entries in `~/.codex/config.toml`.
+</details>
+
+<details>
+<summary><strong>3. How well does it support Windows?</strong></summary>
+
+Windows is a first-class target (alongside macOS and Linux, all verified on GitHub Actions CI):
+- Automatically resolves underlying `codex.exe` through Windows `.cmd` shims and `CODEX_CLI_PATH` in `~/.codex/config.toml` so `child_process.spawn` never fails with `EINVAL`.
+- Pipes all prompts via UTF-8 `stdin` (`"-"`) to avoid PowerShell/CMD quoting and length limits.
+- Automatically sets loopback `NO_PROXY` (`127.0.0.1,localhost,::1`) so local proxies don't hijack local relays.
+- Terminates worker process trees cleanly with `taskkill /T /F`.
+</details>
+
+<details>
+<summary><strong>4. Does any data leave my machine?</strong></summary>
+
+**Codex Conductor itself runs 100% locally** as a stdio MCP server with zero telemetry, zero remote servers, and zero third-party npm dependencies. Task state and logs stay on disk under `~/.gemini/antigravity/plugin_data/codex-conductor` (or `PLUGIN_DATA`). Your code/prompts are only sent by your local Codex CLI binary to whichever model provider or relay you configured in `~/.codex/config.toml`.
+</details>
+
+---
+
 ## Troubleshooting
 
-- **`No Codex authentication detected`**: Configure a custom `model_provider` in `~/.codex/config.toml` (e.g. via CC Switch), set `OPENAI_API_KEY` / `~/.codex/auth.json`, or run `codex login`, then re-run `codex_doctor`.
+- **`No Codex authentication detected`**: Configure a custom `model_provider` in `~/.codex/config.toml` (e.g. via CC Switch or Magpie), set `OPENAI_API_KEY` / `~/.codex/auth.json`, or run `codex login`, then re-run `codex_doctor`.
 - **Windows `.cmd` shim `EINVAL`**: Codex Conductor automatically resolves the underlying `codex.exe` from `.cmd` shims and `CODEX_CLI_PATH`. You can also set `CODEX_PATH=C:\path\to\codex.exe` explicitly.
 - **Verify locally**:
   ```bash
@@ -141,6 +209,6 @@ No official OpenAI Codex account is required — **Codex Conductor** supports **
 
 ---
 
-## License
+## Contributing & Project Docs
 
-[MIT](./LICENSE)
+- [Contributing Guide](./CONTRIBUTING.md) · [Changelog](./CHANGELOG.md) · [v0.1.0 Release Draft](./docs/release-v0.1.0.md) · [60s Demo Script](./docs/demo-script.md) · [MIT License](./LICENSE)

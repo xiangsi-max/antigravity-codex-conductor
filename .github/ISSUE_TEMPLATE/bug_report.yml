@@ -1,0 +1,60 @@
+name: Bug Report
+description: Report a bug or compatibility issue with Antigravity × Codex Conductor
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! **Please do NOT paste API keys, bearer tokens, or private `config.toml` secrets.**
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: A clear and concise description of what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Steps or prompts in Antigravity to reproduce the behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected to happen instead.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating System
+      placeholder: e.g., Windows 11, macOS 15, Ubuntu 24.04
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Node.js & Codex CLI versions
+      placeholder: e.g., Node v22.14.0, codex-cli 0.174.0
+    validations:
+      required: true
+  - type: dropdown
+    id: auth_mode
+    attributes:
+      label: Codex Auth / Relay Mode
+      options:
+        - Official codex login / OPENAI_API_KEY
+        - CC Switch custom model_provider
+        - Magpie local relay
+        - Other custom relay
+    validations:
+      required: true
+  - type: textarea
+    id: doctor_output
+    attributes:
+      label: Sanitized `codex_doctor` output or logs (optional)
+      description: Paste sanitized output (ensure no tokens or private URLs are included).

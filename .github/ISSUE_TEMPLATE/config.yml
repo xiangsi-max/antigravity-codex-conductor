@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Contributing Guide
+    url: https://github.com/xiangsi-max/antigravity-codex-conductor/blob/main/CONTRIBUTING.md
+    about: Guidelines for running tests, keeping zero runtime dependencies, and submitting PRs.
