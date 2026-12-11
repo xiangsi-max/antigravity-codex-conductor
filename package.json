@@ -7,7 +7,7 @@
     "codex-conductor-mcp": "./src/server.js"
   },
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "test": "node -e \"const fs=require('fs'),p=require('path'),{spawnSync}=require('child_process');const files=fs.readdirSync('test').filter(f=>f.endsWith('.test.js')).map(f=>p.join('test',f));process.exit(spawnSync(process.execPath,['--test',...files],{stdio:'inherit'}).status??1);\"",
     "smoke": "node scripts/smoke-test.mjs",
     "install:plugin": "node scripts/install.mjs",
     "start": "node src/server.js"
