@@ -13,9 +13,13 @@ const { createStreamParser, truncateText } = require("./event-parser");
 const { TERMINAL_STATES } = require("./store");
 const { buildSharedContextBlock, normalizeSessionKey } = require("./shared-session");
 const { getGitRoot, snapshotGitWorkspace, computeGitDelta, buildScopedDiff, canonicalPath } = require("./git-audit");
+const { resolveServiceTier } = require("./service-tier");
 
 const MAX_TIMELINE_EVENTS = 60;
 const MAX_STRUCTURED_DIFF_BYTES = 120 * 1024;
+const MAX_REWORK_HISTORY_ENTRIES = 20;
+const MAX_REWORK_FEEDBACK_CHARS = 1200;
+const MAX_REWORK_FINDINGS_STORED = 20;
 const DEFAULT_WAIT_MS = 25000;
 const MIN_WAIT_MS = 500;
 const MAX_WAIT_MS = 120000;
@@ -91,6 +95,12 @@ function appendProviderOverride(cliArgs, provider) {
   cliArgs.push("-c", `model_provider="${name}"`);
 }
 
+function appendServiceTierOverride(cliArgs, tierInfo) {
+  if (tierInfo && tierInfo.cliValue) {
+    cliArgs.push("-c", `service_tier="${String(tierInfo.cliValue)}"`);
+  }
+}
+
 /**
  * Truncate UTF-8 text cleanly by byte budget.
  * @param {string} text
@@ -119,6 +129,7 @@ class TaskManager extends EventEmitter {
    *   telemetry?: import("./telemetry").TelemetryStore | null,
    *   externalProviders?: import("./external-providers").ExternalProviderStore | null,
    *   sharedSessions?: import("./shared-session").SharedSessionStore | null,
+   *   appServerClient?: any,
    *   resolver?: (opts?: any) => any,
    *   spawnFn?: typeof spawn,
    *   execFileFn?: typeof execFile,
@@ -133,6 +144,7 @@ class TaskManager extends EventEmitter {
     this.telemetry = opts.telemetry || null;
     this.externalProviders = opts.externalProviders || null;
     this.sharedSessions = opts.sharedSessions || null;
+    this.appServerClient = opts.appServerClient || null;
     this.resolver = opts.resolver || resolveCodexBinary;
     this.spawnFn = opts.spawnFn || spawn;
     this.execFileFn = opts.execFileFn || execFile;
@@ -150,6 +162,10 @@ class TaskManager extends EventEmitter {
     this.processes = new Map();
     /** @type {Map<string, Promise<void>>} */
     this.writeLocks = new Map();
+    /** @type {Promise<void>} */
+    this._reworkLockTail = Promise.resolve();
+    /** @type {Map<string, string>} */
+    this.reworkRootRedirects = new Map();
     this.store.reconcileStaleTasks(process.pid);
   }
 
@@ -226,6 +242,88 @@ class TaskManager extends EventEmitter {
     if (raw && raw.toLowerCase() !== "auto") return raw;
     if (raw.toLowerCase() === "auto") return null;
     return this.store.getSettings().preferredReasoningEffort || null;
+  }
+
+  async _resolveEffectiveServiceTier(explicitTier, { model, provider, isExternal = false }) {
+    const globalTier = this.store.getSettings().preferredServiceTier || null;
+    let modelInfo = null;
+    let resolvedModelId = model || null;
+    if (!isExternal && this.appServerClient) {
+      const isRequested = (value) => {
+        if (value === null || value === undefined || String(value).trim() === "") return false;
+        const normalized = String(value).trim().toLowerCase();
+        return normalized !== "auto" && normalized !== "standard" && normalized !== "default";
+      };
+      const explicitSet = explicitTier !== null && explicitTier !== undefined && String(explicitTier).trim() !== "";
+      const needsLookup = isRequested(explicitTier) || isRequested(globalTier) || explicitSet;
+      if (needsLookup && typeof this.appServerClient.listModels === "function") {
+        // Always delegate to listModels() so its 60s TTL & provider check prevents stale cache reads.
+        const listed = await this.appServerClient.listModels({ provider: provider || null });
+        if (listed?.ok && Array.isArray(listed.models)) {
+          modelInfo = model
+            ? listed.models.find((item) => item.id === model) || null
+            : listed.models.find((item) => item.isDefault) || null;
+          if (!resolvedModelId && modelInfo?.id) {
+            resolvedModelId = modelInfo.id;
+          }
+        }
+      }
+    }
+    return resolveServiceTier({ explicitTier, globalTier, modelId: resolvedModelId, modelInfo, isExternal });
+  }
+
+  async _withReworkLock(fn) {
+    const prev = this._reworkLockTail || Promise.resolve();
+    /** @type {() => void} */
+    let release = () => {};
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.catch(() => {}).then(() => gate);
+    this._reworkLockTail = tail;
+    await prev.catch(() => {});
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  _resolveRedirectedRootId(rootId) {
+    let cur = rootId ? String(rootId) : "";
+    const visited = new Set();
+    while (cur && this.reworkRootRedirects.has(cur) && !visited.has(cur)) {
+      visited.add(cur);
+      cur = this.reworkRootRedirects.get(cur) || cur;
+    }
+    return cur;
+  }
+
+  _resolveScopedSessionKey(explicitKey, cwd, sourceTask = null) {
+    const canonCwd = canonicalPath(cwd);
+    const srcCwdCanon = sourceTask?.cwd ? canonicalPath(sourceTask.cwd) : null;
+    const srcWtCanon = sourceTask?.worktreePath ? canonicalPath(sourceTask.worktreePath) : null;
+    const sameWorktreeAsSource = Boolean(srcWtCanon && canonCwd === srcWtCanon);
+    const matchesSourceWorkspace = Boolean(
+      (srcCwdCanon && canonCwd === srcCwdCanon) || sameWorktreeAsSource
+    );
+
+    let candidate = explicitKey ? String(explicitKey).trim() : "";
+    if (!candidate && sourceTask?.sessionKey && matchesSourceWorkspace) {
+      candidate = String(sourceTask.sessionKey).trim();
+    }
+    let sessionKey = normalizeSessionKey(candidate || cwd);
+    if (this.sharedSessions) {
+      const existingByKey = this.sharedSessions.getSession(sessionKey);
+      const existingCanon =
+        existingByKey?.canonicalCwd || (existingByKey?.cwd ? canonicalPath(existingByKey.cwd) : null);
+      const allowedCanon =
+        sameWorktreeAsSource && srcCwdCanon ? new Set([canonCwd, srcCwdCanon]) : new Set([canonCwd]);
+      if (existingByKey && existingCanon && !allowedCanon.has(existingCanon)) {
+        sessionKey = normalizeSessionKey(cwd);
+      }
+    }
+    return sessionKey;
   }
 
   _prepareSharedContext(args, { cwd, sandbox, autoApprove = false, worktree, ephemeral, provider, allowResume = true }) {
@@ -353,6 +451,11 @@ class TaskManager extends EventEmitter {
       throw new Error("prompt is required.");
     }
     const cwd = this._validateCwd(args.cwd);
+    const tierInfo = await this._resolveEffectiveServiceTier(args.serviceTier, {
+      model: `${route.provider.id}/${route.modelId}`,
+      provider: route.provider.id,
+      isExternal: true,
+    });
     const roleCfg = resolveRoleOptions(args.role || "second_opinion", {
       sandbox: "read-only",
       autoApprove: false,
@@ -394,9 +497,14 @@ class TaskManager extends EventEmitter {
       sandbox: "read-only",
       autoApprove: false,
       worktree: false,
+      ephemeral: true,
       worktreePath: null,
       model: `${route.provider.id}/${route.modelId}`,
       reasoningEffort: this._resolveEffectiveEffort(args.reasoningEffort) || null,
+      serviceTier: tierInfo.effectiveTier,
+      requestedServiceTier: tierInfo.requestedTier,
+      serviceTierDegraded: tierInfo.degraded,
+      serviceTierWarning: tierInfo.warning,
       provider: route.provider.id,
       sessionKey: ctxPrep.sessionKey,
       reusedSession: false,
@@ -420,8 +528,10 @@ class TaskManager extends EventEmitter {
       filesChanged: [],
       gitDelta: null,
       commandsRunCount: 0,
-      eventsCount: 0,
-      recentEvents: [],
+      eventsCount: tierInfo.degraded && tierInfo.warning ? 1 : 0,
+      recentEvents: tierInfo.degraded && tierInfo.warning
+        ? [{ ts: nowIso, kind: "warning", text: tierInfo.warning }]
+        : [],
       error: null,
     };
 
@@ -430,9 +540,12 @@ class TaskManager extends EventEmitter {
       kind: "turn_started",
       text: `Routing read-only consultation to ${route.provider.name} (${route.modelId})`,
     };
-    task.eventsCount = 1;
-    task.recentEvents = [startEvt];
+    task.eventsCount += 1;
+    task.recentEvents.push(startEvt);
     this.store.putTask(task);
+    if (tierInfo.degraded && tierInfo.warning) {
+      this.store.appendEvent(taskId, task.recentEvents[0]);
+    }
     this.store.appendEvent(taskId, startEvt);
     this.emit("task_updated", task);
 
@@ -561,6 +674,10 @@ class TaskManager extends EventEmitter {
     const effectiveProvider = this._resolveEffectiveProvider(args.provider);
     const effectiveModel = this._resolveEffectiveModel(args.model, args._askTier ? "ask" : "exec");
     const effectiveEffort = this._resolveEffectiveEffort(args.reasoningEffort);
+    const tierInfo = await this._resolveEffectiveServiceTier(args.serviceTier, {
+      model: effectiveModel,
+      provider: effectiveProvider,
+    });
     const ephemeral = this._resolveEphemeral(args.ephemeral);
     const allowResume = !args.profile && !roleCfg.autoApprove;
     const ctxPrep = this._prepareSharedContext(args, {
@@ -596,6 +713,7 @@ class TaskManager extends EventEmitter {
       if (effectiveEffort) {
         cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
       }
+      appendServiceTierOverride(cliArgs, tierInfo);
       if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
       cliArgs.push(ctxPrep.autoResumeThreadId, "-");
     } else {
@@ -621,6 +739,7 @@ class TaskManager extends EventEmitter {
       if (effectiveEffort) {
         cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
       }
+      appendServiceTierOverride(cliArgs, tierInfo);
       if (Array.isArray(args.images)) {
         for (const img of args.images) {
           if (img) cliArgs.push("-i", String(img));
@@ -649,8 +768,13 @@ class TaskManager extends EventEmitter {
       sandbox: roleCfg.sandbox,
       autoApprove: roleCfg.autoApprove,
       worktree: roleCfg.worktree,
+      ephemeral: Boolean(!ctxPrep.autoResumeThreadId && ephemeral),
       model: effectiveModel || null,
       reasoningEffort: effectiveEffort || null,
+      serviceTier: tierInfo.effectiveTier,
+      requestedServiceTier: tierInfo.requestedTier,
+      serviceTierDegraded: tierInfo.degraded,
+      serviceTierWarning: tierInfo.warning,
       provider: effectiveProvider || null,
       parentTaskId: null,
       parentThreadId: ctxPrep.autoResumeThreadId || null,
@@ -683,19 +807,20 @@ class TaskManager extends EventEmitter {
     const parentTask = args.taskId ? this.store.getTask(String(args.taskId)) : null;
     const cwd = this._validateCwd(args.cwd || parentTask?.cwd || process.cwd());
 
-    const taskId = this._newTaskId();
-    const taskDir = this.store.ensureTaskDir(taskId);
-    const lastMessagePath = path.join(taskDir, "last-message.txt");
-
     const effectiveProvider = this._resolveEffectiveProvider(args.provider);
     const effectiveModel = this._resolveEffectiveModel(args.model || parentTask?.model, "exec");
     const effectiveEffort = this._resolveEffectiveEffort(args.reasoningEffort);
+    const tierInfo = await this._resolveEffectiveServiceTier(args.serviceTier, { model: effectiveModel, provider: effectiveProvider });
+    const taskId = this._newTaskId();
+    const taskDir = this.store.ensureTaskDir(taskId);
+    const lastMessagePath = path.join(taskDir, "last-message.txt");
     const cliArgs = ["exec", "resume", "--json", "-o", lastMessagePath];
     if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
     appendProviderOverride(cliArgs, effectiveProvider);
     if (effectiveEffort) {
       cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
     }
+    appendServiceTierOverride(cliArgs, tierInfo);
     if (args.worktree) cliArgs.push("--worktree");
     if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
     if (Array.isArray(args.images)) {
@@ -724,8 +849,12 @@ class TaskManager extends EventEmitter {
       worktree: Boolean(args.worktree),
       model: effectiveModel || null,
       reasoningEffort: effectiveEffort || null,
+      serviceTier: tierInfo.effectiveTier,
+      requestedServiceTier: tierInfo.requestedTier,
+      serviceTierDegraded: tierInfo.degraded,
+      serviceTierWarning: tierInfo.warning,
       provider: effectiveProvider || null,
-      sessionKey: normalizeSessionKey(args.sessionKey || parentTask?.sessionKey || cwd),
+      sessionKey: this._resolveScopedSessionKey(args.sessionKey, cwd, parentTask),
       recordSession: Boolean(this.store.getSettings().autoShareSession),
       bindThread: false,
       parentTaskId: parentTask?.taskId || null,
@@ -752,19 +881,20 @@ class TaskManager extends EventEmitter {
     const parentTask = args.taskId ? this.store.getTask(String(args.taskId)) : null;
     const cwd = this._validateCwd(args.cwd || parentTask?.cwd || process.cwd());
 
-    const taskId = this._newTaskId();
-    const taskDir = this.store.ensureTaskDir(taskId);
-    const lastMessagePath = path.join(taskDir, "last-message.txt");
-
     const effectiveProvider = this._resolveEffectiveProvider(args.provider);
     const effectiveModel = this._resolveEffectiveModel(args.model || parentTask?.model, "exec");
     const effectiveEffort = this._resolveEffectiveEffort(args.reasoningEffort);
+    const tierInfo = await this._resolveEffectiveServiceTier(args.serviceTier, { model: effectiveModel, provider: effectiveProvider });
+    const taskId = this._newTaskId();
+    const taskDir = this.store.ensureTaskDir(taskId);
+    const lastMessagePath = path.join(taskDir, "last-message.txt");
     const cliArgs = ["exec", "fork", "--json", "-o", lastMessagePath];
     if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
     appendProviderOverride(cliArgs, effectiveProvider);
     if (effectiveEffort) {
       cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
     }
+    appendServiceTierOverride(cliArgs, tierInfo);
     if (args.worktree) cliArgs.push("--worktree");
     if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
     if (Array.isArray(args.images)) {
@@ -793,8 +923,12 @@ class TaskManager extends EventEmitter {
       worktree: Boolean(args.worktree),
       model: effectiveModel || null,
       reasoningEffort: effectiveEffort || null,
+      serviceTier: tierInfo.effectiveTier,
+      requestedServiceTier: tierInfo.requestedTier,
+      serviceTierDegraded: tierInfo.degraded,
+      serviceTierWarning: tierInfo.warning,
       provider: effectiveProvider || null,
-      sessionKey: normalizeSessionKey(args.sessionKey || parentTask?.sessionKey || cwd),
+      sessionKey: this._resolveScopedSessionKey(args.sessionKey, cwd, parentTask),
       recordSession: Boolean(this.store.getSettings().autoShareSession),
       bindThread: false,
       parentTaskId: parentTask?.taskId || null,
@@ -819,13 +953,13 @@ class TaskManager extends EventEmitter {
       throw new Error(`Native review mode '${mode}' cannot accept custom review criteria. Use mode='structured' with the same prompt and scope (baseBranch or commitSha when applicable).`);
     }
     const cwd = this._validateCwd(args.cwd);
-    const taskId = this._newTaskId();
-    const taskDir = this.store.ensureTaskDir(taskId);
-    const lastMessagePath = path.join(taskDir, "last-message.txt");
-
     const effectiveProvider = this._resolveEffectiveProvider(args.provider);
     const effectiveModel = this._resolveEffectiveModel(args.model, "exec");
     const effectiveEffort = this._resolveEffectiveEffort(args.reasoningEffort);
+    const tierInfo = await this._resolveEffectiveServiceTier(args.serviceTier, { model: effectiveModel, provider: effectiveProvider });
+    const taskId = this._newTaskId();
+    const taskDir = this.store.ensureTaskDir(taskId);
+    const lastMessagePath = path.join(taskDir, "last-message.txt");
     if (mode === "structured") {
       const diffPayload = await this._collectGitDiffForReview(cwd, {
         baseBranch: args.baseBranch,
@@ -857,13 +991,15 @@ class TaskManager extends EventEmitter {
         "--output-schema",
         schemaPath,
       ];
+      const effectiveEphemeral = this._resolveEphemeral(args.ephemeral);
       if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
-      if (this._resolveEphemeral(args.ephemeral)) cliArgs.push("--ephemeral");
+      if (effectiveEphemeral) cliArgs.push("--ephemeral");
       if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
       appendProviderOverride(cliArgs, effectiveProvider);
       if (effectiveEffort) {
         cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
       }
+      appendServiceTierOverride(cliArgs, tierInfo);
       cliArgs.push("-");
 
       return this._spawnTask({
@@ -877,8 +1013,13 @@ class TaskManager extends EventEmitter {
         sandbox: "read-only",
         autoApprove: false,
         worktree: false,
+        ephemeral: Boolean(effectiveEphemeral),
         model: effectiveModel || null,
         reasoningEffort: effectiveEffort || null,
+        serviceTier: tierInfo.effectiveTier,
+        requestedServiceTier: tierInfo.requestedTier,
+        serviceTierDegraded: tierInfo.degraded,
+        serviceTierWarning: tierInfo.warning,
         provider: effectiveProvider || null,
         sessionKey: normalizeSessionKey(args.sessionKey || cwd),
         recordSession: Boolean(this.store.getSettings().autoShareSession),
@@ -911,9 +1052,11 @@ class TaskManager extends EventEmitter {
     if (effectiveEffort) {
       cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
     }
+    appendServiceTierOverride(cliArgs, tierInfo);
     if (args.title) cliArgs.push("--title", String(args.title));
+    const effectiveEphemeralNative = this._resolveEphemeral(args.ephemeral);
     if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
-    if (this._resolveEphemeral(args.ephemeral)) cliArgs.push("--ephemeral");
+    if (effectiveEphemeralNative) cliArgs.push("--ephemeral");
 
     return this._spawnTask({
       taskId,
@@ -926,8 +1069,13 @@ class TaskManager extends EventEmitter {
       sandbox: "read-only",
       autoApprove: false,
       worktree: false,
+      ephemeral: Boolean(effectiveEphemeralNative),
       model: effectiveModel || null,
       reasoningEffort: effectiveEffort || null,
+      serviceTier: tierInfo.effectiveTier,
+      requestedServiceTier: tierInfo.requestedTier,
+      serviceTierDegraded: tierInfo.degraded,
+      serviceTierWarning: tierInfo.warning,
       provider: effectiveProvider || null,
       sessionKey: normalizeSessionKey(args.sessionKey || cwd),
       recordSession: Boolean(this.store.getSettings().autoShareSession),
@@ -941,6 +1089,296 @@ class TaskManager extends EventEmitter {
       structuredReview: false,
       idleTimeoutMs: args.idleTimeoutMs,
     });
+  }
+
+  async rework(args = {}) {
+    const taskId = typeof args.taskId === "string" ? args.taskId.trim() : "";
+    if (!taskId) throw new Error("taskId is required.");
+    const sourceTask = this.store.getTask(taskId);
+    if (!sourceTask) throw new Error(`Task not found: ${taskId}`);
+    if (sourceTask.status === "running" || sourceTask.status === "queued") {
+      throw new Error(`Cannot rework task ${taskId} while it is ${sourceTask.status}. Wait for completion or cancel it first.`);
+    }
+    if (sourceTask.status === "cancelled") {
+      throw new Error(`Cannot rework cancelled task ${taskId}. Only completed tasks with a captured Codex thread can be reworked.`);
+    }
+    if (sourceTask.status !== "completed") {
+      throw new Error(`Cannot rework task ${taskId} with status "${sourceTask.status}". Only completed tasks with a captured Codex thread can be reworked.`);
+    }
+    if (!sourceTask.codexThreadId) throw new Error(`Task ${taskId} does not have a captured Codex threadId and cannot be reworked.`);
+    if (sourceTask.ephemeral) {
+      throw new Error(`Cannot rework ephemeral task ${taskId} because --ephemeral sessions are not persisted by Codex CLI.`);
+    }
+
+    const reviewTaskId = args.reviewTaskId ? String(args.reviewTaskId).trim() : "";
+    const reviewTask = reviewTaskId ? this.store.getTask(reviewTaskId) : null;
+    if (reviewTaskId && !reviewTask) throw new Error(`Review task not found: ${reviewTaskId}`);
+    const rawFindings = Array.isArray(args.findings)
+      ? args.findings
+      : Array.isArray(reviewTask?.reviewResult?.findings) ? reviewTask.reviewResult.findings : [];
+    const normalizedFindings = rawFindings.map((item) => {
+      if (typeof item === "string") {
+        const title = item.trim();
+        if (!title) return null;
+        return { severity: "medium", file: "", line: null, title, detail: "", suggestion: "" };
+      }
+      if (!item || typeof item !== "object") return null;
+      const actionable = [item.title, item.detail, item.suggestion]
+        .some((value) => value !== null && value !== undefined && String(value).trim() !== "");
+      if (!actionable) return null;
+      const line = typeof item.line === "number" && Number.isFinite(item.line) ? item.line : null;
+      return {
+        severity: String(item.severity || "medium").trim() || "medium",
+        file: String(item.file || "").trim(),
+        line,
+        title: String(item.title || "").trim(),
+        detail: String(item.detail || "").trim(),
+        suggestion: String(item.suggestion || "").trim(),
+      };
+    }).filter(Boolean);
+    let feedback = String(args.feedback || "").trim();
+    if (!feedback && normalizedFindings.length === 0 && reviewTask?.reviewResult?.summary) {
+      feedback = String(reviewTask.reviewResult.summary).trim();
+    }
+    if (!feedback && normalizedFindings.length === 0) {
+      throw new Error("Rework requires nonblank feedback, at least one actionable finding (title, detail, or suggestion), or a reviewTaskId with findings.");
+    }
+
+    let targetCwd;
+    if (args.cwd && String(args.cwd).trim()) {
+      targetCwd = this._validateCwd(args.cwd);
+    } else if (sourceTask.worktreePath) {
+      if (!fs.existsSync(sourceTask.worktreePath) || !fs.statSync(sourceTask.worktreePath).isDirectory()) {
+        throw new Error(`Original worktree directory for task ${taskId} is no longer available: ${sourceTask.worktreePath}. Pass an explicit cwd or dispatch a new task.`);
+      }
+      targetCwd = path.resolve(sourceTask.worktreePath);
+    } else if (sourceTask.worktree) {
+      throw new Error(`Cannot determine the isolated worktree directory for task ${taskId} because no worktreePath was captured. Pass an explicit cwd pointing to that worktree before reworking.`);
+    } else {
+      targetCwd = this._validateCwd(sourceTask.cwd || process.cwd());
+    }
+    const cwd = targetCwd;
+    const effectiveModel = this._resolveEffectiveModel(args.model || sourceTask.model, "exec");
+    const effectiveProvider = this._resolveEffectiveProvider(args.provider);
+    const effectiveEffort = this._resolveEffectiveEffort(args.reasoningEffort);
+    const tierInfo = await this._resolveEffectiveServiceTier(args.serviceTier, { model: effectiveModel, provider: effectiveProvider });
+    const scopedSessionKey = this._resolveScopedSessionKey(args.sessionKey, cwd, sourceTask);
+    const rawReworkFeedback = feedback || normalizedFindings.map((finding) => finding.title || finding.detail || finding.suggestion).filter(Boolean).join("; ");
+    const storedFeedback = truncateText(rawReworkFeedback, MAX_REWORK_FEEDBACK_CHARS);
+    const storedFindings = normalizedFindings.slice(0, MAX_REWORK_FINDINGS_STORED).map((finding) => ({
+      severity: finding.severity,
+      file: truncateText(finding.file, 260),
+      line: finding.line,
+      title: truncateText(finding.title, 160),
+      detail: truncateText(finding.detail, 260),
+      suggestion: truncateText(finding.suggestion, 200),
+    }));
+
+    return this._withReworkLock(async () => {
+      const freshSource = this.store.getTask(taskId) || sourceTask;
+      const rootTask = this._resolveCanonicalReworkRoot(freshSource);
+      const rootTaskId = rootTask.taskId;
+      const existingHistory = Array.isArray(rootTask.reworkHistory) ? rootTask.reworkHistory : [];
+      const historyMax = existingHistory.reduce((acc, item) => Math.max(acc, Number(item?.round || 0)), Number(freshSource.reworkRound || 0));
+      const reworkRound = Math.max(Number(rootTask.reworkMaxRound || 0), historyMax) + 1;
+      const rootTitle = rootTask.title || freshSource.title || freshSource.taskId;
+      const originalPrompt = rootTask.promptSummary || freshSource.promptSummary || "(not recorded)";
+      const promptParts = [
+        `[Rework Round #${reworkRound} — Acceptance Rejection]`,
+        `Original Task: ${rootTitle} (${freshSource.taskId})`,
+        `Original Goal / Prompt: ${originalPrompt}`,
+      ];
+      if (normalizedFindings.length) {
+        promptParts.push(`Acceptance Findings:\n${normalizedFindings.map((finding, index) => {
+          const location = finding.file ? `${finding.file}${finding.line === null ? "" : `:${finding.line}`}: ` : "";
+          return `${index + 1}. [${finding.severity}] ${location}${finding.title}${finding.detail ? ` — ${finding.detail}` : ""}${finding.suggestion ? ` Suggestion: ${finding.suggestion}` : ""}`;
+        }).join("\n")}`);
+      }
+      if (feedback) promptParts.push(`Reviewer Feedback:\n${feedback}`);
+      const settings = this.store.getSettings();
+      promptParts.push(`Mandatory verification: Fix every listed issue on this thread without regressions. Run relevant verification/tests and report concise verification results per item.${settings.quotaSaverMode ? " Keep the final handoff concise with a bulleted summary, touched files, and verification output." : ""}`);
+
+      const taskIdNew = this._newTaskId();
+      const taskDir = this.store.ensureTaskDir(taskIdNew);
+      const lastMessagePath = path.join(taskDir, "last-message.txt");
+      const cliArgs = ["exec", "resume", "--json", "-o", lastMessagePath];
+      if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
+      appendProviderOverride(cliArgs, effectiveProvider);
+      if (effectiveEffort) cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
+      appendServiceTierOverride(cliArgs, tierInfo);
+      if (args.worktree) cliArgs.push("--worktree");
+      if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
+      if (Array.isArray(args.images)) for (const image of args.images) if (image) cliArgs.push("-i", String(image));
+      cliArgs.push(freshSource.codexThreadId, "-");
+
+      const recordHistoryFor = (taskRecord) => {
+        const entry = {
+          round: reworkRound,
+          taskId: taskRecord.taskId,
+          parentTaskId: freshSource.taskId,
+          reviewTaskId: reviewTaskId || null,
+          createdAt: taskRecord.createdAt,
+          feedback: storedFeedback,
+          findingsCount: normalizedFindings.length,
+          status: taskRecord.status,
+          finishedAt: taskRecord.finishedAt || null,
+        };
+        const survivingRoot = this.store.getTask(rootTaskId);
+        if (survivingRoot) {
+          const freshHistory = Array.isArray(survivingRoot.reworkHistory) ? survivingRoot.reworkHistory : [];
+          survivingRoot.reworkMaxRound = Math.max(Number(survivingRoot.reworkMaxRound || 0), reworkRound);
+          survivingRoot.reworkHistory = [...freshHistory, entry].slice(-MAX_REWORK_HISTORY_ENTRIES);
+          survivingRoot.updatedAt = new Date(this.now()).toISOString();
+          this.store.putTask(survivingRoot);
+          return taskRecord;
+        }
+        // Root was pruned while inserting the new rework task; transfer canonical history to a surviving chain member.
+        const chain = Object.values(this.store.tasks)
+          .filter((t) => t && (t.taskId === taskRecord.taskId || t.reworkRootTaskId === rootTaskId || t.parentTaskId === rootTaskId))
+          .sort((a, b) => Date.parse(a.createdAt || 0) - Date.parse(b.createdAt || 0));
+        const liveTaskRecord = this.store.getTask(taskRecord.taskId) || taskRecord;
+        const newRoot = chain[0] || liveTaskRecord;
+        const merged = [];
+        const seenIds = new Set();
+        const pushUnique = (item) => {
+          if (item && item.taskId && !seenIds.has(item.taskId)) {
+            seenIds.add(item.taskId);
+            merged.push(item);
+          }
+        };
+        for (const prior of existingHistory) pushUnique(prior);
+        for (const member of chain) {
+          if (Array.isArray(member.reworkHistory)) {
+            for (const prior of member.reworkHistory) pushUnique(prior);
+          }
+        }
+        pushUnique(entry);
+        merged.sort((a, b) => Number(a.round || 0) - Number(b.round || 0));
+        newRoot.reworkRootTaskId = newRoot.taskId;
+        newRoot.reworkMaxRound = Math.max(Number(rootTask.reworkMaxRound || 0), Number(newRoot.reworkMaxRound || 0), reworkRound);
+        newRoot.reworkHistory = merged.slice(-MAX_REWORK_HISTORY_ENTRIES);
+        newRoot.updatedAt = new Date(this.now()).toISOString();
+        for (const member of chain) {
+          if (member.taskId !== newRoot.taskId) {
+            member.reworkRootTaskId = newRoot.taskId;
+            member.reworkHistory = [];
+          }
+        }
+        liveTaskRecord.reworkRootTaskId = newRoot.taskId;
+        taskRecord.reworkRootTaskId = newRoot.taskId;
+        this.reworkRootRedirects.set(rootTaskId, newRoot.taskId);
+        this.store.save();
+        return this.store.getTask(taskRecord.taskId) || liveTaskRecord;
+      };
+
+      const reworkSandbox = freshSource.sandbox === "danger-full-access" ? "danger-full-access" : "workspace-write";
+      let spawned;
+      try {
+        spawned = await this._spawnTask({
+          taskId: taskIdNew,
+          kind: "rework",
+          role: freshSource.role || "implementer",
+          roleLabel: `Rework #${reworkRound}`,
+          title: args.title || `Rework #${reworkRound}: ${truncateText(rootTitle, 56)}`,
+          promptSummary: truncateText(storedFeedback || `Rework #${reworkRound}`, 300),
+          cwd,
+          sandbox: reworkSandbox,
+          autoApprove: Boolean(freshSource.autoApprove),
+          worktree: Boolean(args.worktree),
+          ephemeral: false,
+          model: effectiveModel || null,
+          reasoningEffort: effectiveEffort || null,
+          serviceTier: tierInfo.effectiveTier,
+          requestedServiceTier: tierInfo.requestedTier,
+          serviceTierDegraded: tierInfo.degraded,
+          serviceTierWarning: tierInfo.warning,
+          provider: effectiveProvider || null,
+          sessionKey: scopedSessionKey,
+          recordSession: Boolean(settings.autoShareSession),
+          bindThread: false,
+          parentTaskId: freshSource.taskId,
+          parentThreadId: freshSource.codexThreadId,
+          reworkRootTaskId: rootTaskId,
+          reworkRound,
+          reworkFeedback: storedFeedback,
+          reworkFindings: storedFindings,
+          reworkSourceReviewTaskId: reviewTaskId || null,
+          lastMessagePath,
+          outputSchemaPath: "",
+          cliArgs,
+          stdinText: promptParts.join("\n\n"),
+          structuredReview: false,
+          idleTimeoutMs: args.idleTimeoutMs,
+        });
+      } catch (spawnErr) {
+        const persistedFailed = this.store.getTask(taskIdNew);
+        if (persistedFailed) {
+          recordHistoryFor(persistedFailed);
+        }
+        throw spawnErr;
+      }
+      const latestSpawned = recordHistoryFor(this.store.getTask(spawned.taskId) || spawned);
+      if (TERMINAL_STATES.has(latestSpawned.status)) this._syncReworkHistoryStatus(latestSpawned);
+      return latestSpawned;
+    });
+  }
+
+  _resolveCanonicalReworkRoot(sourceTask) {
+    const rawRootId = sourceTask.reworkRootTaskId || sourceTask.taskId;
+    const oldRootId = this._resolveRedirectedRootId(rawRootId);
+    const existingRoot = this.store.getTask(oldRootId);
+    if (existingRoot) return existingRoot;
+
+    // Root task was pruned or cleared; re-root all surviving tasks in this chain cleanly.
+    const rootIds = new Set([rawRootId, oldRootId].filter(Boolean));
+    const chain = Object.values(this.store.tasks)
+      .filter((t) => t && (t.taskId === sourceTask.taskId || rootIds.has(t.reworkRootTaskId) || rootIds.has(t.parentTaskId)))
+      .sort((a, b) => Date.parse(a.createdAt || 0) - Date.parse(b.createdAt || 0));
+    const newRoot = chain[0] || sourceTask;
+    const seenTaskIds = new Set();
+    const mergedHistory = [];
+    let maxRound = 0;
+    for (const member of chain) {
+      maxRound = Math.max(maxRound, Number(member.reworkRound || 0), Number(member.reworkMaxRound || 0));
+      if (Array.isArray(member.reworkHistory)) {
+        for (const entry of member.reworkHistory) {
+          if (entry && entry.taskId && !seenTaskIds.has(entry.taskId)) {
+            seenTaskIds.add(entry.taskId);
+            mergedHistory.push(entry);
+            maxRound = Math.max(maxRound, Number(entry.round || 0));
+          }
+        }
+      }
+      if (member.reworkRound > 0 && !seenTaskIds.has(member.taskId)) {
+        seenTaskIds.add(member.taskId);
+        mergedHistory.push({
+          round: member.reworkRound,
+          taskId: member.taskId,
+          parentTaskId: member.parentTaskId || oldRootId,
+          reviewTaskId: member.reworkSourceReviewTaskId || null,
+          createdAt: member.createdAt,
+          feedback: member.reworkFeedback || "",
+          findingsCount: Array.isArray(member.reworkFindings) ? member.reworkFindings.length : 0,
+          status: member.status,
+          finishedAt: member.finishedAt || null,
+        });
+      }
+    }
+    mergedHistory.sort((a, b) => Number(a.round || 0) - Number(b.round || 0));
+    newRoot.reworkRootTaskId = newRoot.taskId;
+    newRoot.reworkMaxRound = maxRound;
+    newRoot.reworkHistory = mergedHistory.slice(-MAX_REWORK_HISTORY_ENTRIES);
+    for (const member of chain) {
+      if (member.taskId !== newRoot.taskId) {
+        member.reworkRootTaskId = newRoot.taskId;
+        member.reworkHistory = [];
+      }
+    }
+    for (const id of rootIds) {
+      if (id !== newRoot.taskId) this.reworkRootRedirects.set(id, newRoot.taskId);
+    }
+    this.store.save();
+    return newRoot;
   }
 
   async _collectGitDiffForReview(cwd, { baseBranch, commitSha }) {
@@ -1014,8 +1452,19 @@ class TaskManager extends EventEmitter {
       sandbox: cfg.sandbox,
       autoApprove: cfg.autoApprove,
       worktree: cfg.worktree,
+      ephemeral: Boolean(cfg.ephemeral),
       model: cfg.model,
       reasoningEffort: cfg.reasoningEffort || null,
+      serviceTier: cfg.serviceTier || null,
+      requestedServiceTier: cfg.requestedServiceTier || null,
+      serviceTierDegraded: Boolean(cfg.serviceTierDegraded),
+      serviceTierWarning: cfg.serviceTierWarning || null,
+      reworkRootTaskId: cfg.reworkRootTaskId || null,
+      reworkRound: typeof cfg.reworkRound === "number" ? cfg.reworkRound : 0,
+      reworkFeedback: cfg.reworkFeedback || null,
+      reworkFindings: Array.isArray(cfg.reworkFindings) ? cfg.reworkFindings : [],
+      reworkSourceReviewTaskId: cfg.reworkSourceReviewTaskId || null,
+      reworkHistory: Array.isArray(cfg.reworkHistory) ? cfg.reworkHistory : [],
       provider: cfg.provider || null,
       sessionKey: cfg.sessionKey || null,
       reusedSession: Boolean(cfg.reusedSession),
@@ -1045,6 +1494,13 @@ class TaskManager extends EventEmitter {
       error: null,
     };
 
+    if (cfg.serviceTierWarning) {
+      const warningEvent = { ts: nowIso, kind: "warning", text: cfg.serviceTierWarning };
+      task.eventsCount += 1;
+      task.recentEvents.push(warningEvent);
+      this.store.appendEvent(task.taskId, warningEvent);
+    }
+
     this.store.putTask(task);
     this.emit("task_updated", task);
 
@@ -1064,6 +1520,7 @@ class TaskManager extends EventEmitter {
             cur.error = errMsg;
             cur.finishedAt = new Date(this.now()).toISOString();
             cur.updatedAt = cur.finishedAt;
+            this._syncReworkHistoryStatus(cur);
             this.store.putTask(cur);
             this.emit("task_updated", cur);
             this.emit("task_finished", cur);
@@ -1094,6 +1551,7 @@ class TaskManager extends EventEmitter {
             cur.error = spawnErr && /** @type {any} */ (spawnErr).message ? /** @type {any} */ (spawnErr).message : String(spawnErr);
             cur.finishedAt = new Date(this.now()).toISOString();
             cur.updatedAt = cur.finishedAt;
+            this._syncReworkHistoryStatus(cur);
             this.store.putTask(cur);
             this.emit("task_updated", cur);
             this.emit("task_finished", cur);
@@ -1102,6 +1560,7 @@ class TaskManager extends EventEmitter {
           }
 
           cur.pid = child.pid || null;
+          this._syncReworkHistoryStatus(cur);
           this.store.putTask(cur);
           this.processes.set(task.taskId, child);
           this.emit("task_updated", cur);
@@ -1244,6 +1703,7 @@ class TaskManager extends EventEmitter {
               current.exitCode = typeof code === "number" ? code : null;
               current.finishedAt = current.finishedAt || endIso;
               current.updatedAt = endIso;
+              this._syncReworkHistoryStatus(current);
 
               const fileMsg = this.store.readLastMessage(task.taskId);
               if (fileMsg) {
@@ -1357,6 +1817,21 @@ class TaskManager extends EventEmitter {
     return await launchInsideLock();
   }
 
+  _syncReworkHistoryStatus(task) {
+    if (!task.reworkRootTaskId || !(task.reworkRound > 0)) return;
+    const resolvedRootId = this._resolveRedirectedRootId(task.reworkRootTaskId);
+    const root = this.store.getTask(resolvedRootId);
+    if (!root) return;
+    const history = Array.isArray(root.reworkHistory) ? root.reworkHistory : [];
+    const entry = history.find((item) => item.taskId === task.taskId);
+    if (entry) {
+      entry.status = task.status;
+      entry.finishedAt = task.finishedAt || null;
+      root.reworkHistory = history;
+      this.store.putTask(root);
+    }
+  }
+
   /**
    * Wait via EventEmitter (no busy polling) until `taskIds` settle or `timeoutMs` elapses.
    * @param {{ taskIds: string[], mode?: "all" | "any", timeoutMs?: number }} args
@@ -1458,6 +1933,7 @@ class TaskManager extends EventEmitter {
     task.finishedAt = nowIso;
     task.updatedAt = nowIso;
     task.error = reason;
+    this._syncReworkHistoryStatus(task);
     this.store.putTask(task);
 
     const child = this.processes.get(taskId);

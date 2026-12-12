@@ -3,6 +3,7 @@
 
 const { spawn, execFile } = require("child_process");
 const { resolveCodexBinary } = require("./codex-resolver");
+const { normalizeModelServiceTiers } = require("./service-tier");
 
 const CACHE_TTL_MS = 60 * 1000;
 const DEFAULT_RPC_TIMEOUT_MS = 8000;
@@ -114,6 +115,11 @@ class AppServerClient {
 
   getCachedModels() {
     return this._modelsCache ? this._modelsCache.data : null;
+  }
+
+  /** @param {string} modelId */
+  getCachedModelInfo(modelId) {
+    return this._modelsCache?.data?.models?.find((model) => model.id === modelId) || null;
   }
 
   getCachedQuota() {
@@ -247,7 +253,7 @@ class AppServerClient {
       });
 
       await this._rpc("initialize", {
-        clientInfo: { name: "codex-conductor", version: "0.7.2" },
+        clientInfo: { name: "codex-conductor", version: "0.8.0" },
         capabilities: {},
       });
       this._sendLine({ jsonrpc: "2.0", method: "initialized", params: {} });
@@ -292,6 +298,8 @@ class AppServerClient {
               .filter(Boolean)
           : [],
         defaultReasoningEffort: m.defaultReasoningEffort || m.default_reasoning_effort || null,
+        isDefault: Boolean(m.isDefault || m.is_default),
+        ...normalizeModelServiceTiers(m),
         source: "codex",
       }));
       const out = {

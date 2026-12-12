@@ -61,6 +61,12 @@ test("AppServerClient performs handshake, caches model/list, reads quota, manage
     assert.equal(m1.models.length, 2);
     assert.equal(m1.models[0].id, "o3");
     assert.equal(m1.models[0].source, "codex");
+    assert.deepEqual(m1.models[0].serviceTiers, []);
+    assert.equal(m1.models[0].isDefault, false);
+    assert.equal(m1.models[1].isDefault, true);
+    assert.deepEqual(m1.models[1].serviceTiers.map((tier) => tier.id), ["priority", "ultrafast"]);
+    assert.equal(client.getCachedModelInfo("gpt-5.3-codex").defaultServiceTier, null);
+    assert.equal(client.getCachedModelInfo("missing"), null);
 
     const openaiQuota = await client.readRateLimits();
     assert.equal(openaiQuota.ok, true);

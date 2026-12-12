@@ -25,8 +25,31 @@
       model: "Model",
       fastModel: "Fast Ask",
       effort: "Effort",
+      speedTier: "Speed",
+      tierAuto: "Auto (Default)",
+      tierStandard: "Standard",
+      tierFast: "Fast (priority)",
+      tierUltrafast: "Ultrafast",
+      tierFlex: "Flex",
+      tierUnsupported: "unsupported — degrades to standard",
+      tierColumn: "Speed Tiers",
       modelAuto: "Auto (Channel Default)",
       effortAuto: "Auto",
+      updateBanner: "New Codex Conductor v{latest} available (current v{current})",
+      viewRelease: "View Release ↗",
+      reworkBtn: "Rework",
+      reworkFromReview: "Rework Findings",
+      reworkTitle: "Send Acceptance Rework",
+      reworkTargetLabel: "Target Completed Task (Thread)",
+      reworkTierLabel: "Speed Tier Override",
+      reworkFeedbackLabel: "Acceptance Findings & Rework Instructions (editable)",
+      reworkSubmit: "Send Rework",
+      reworkSubmitting: "Sending…",
+      reworkFailed: "Could not start rework. Ensure Collaboration Mode is ON, feedback is non-empty, and the target task is completed.",
+      reworkRoundBadge: "Rework #{n}",
+      reworkHistoryTitle: "Rework History",
+      reworkInheritTier: "Inherit Default",
+      reworkSelectPlaceholder: "-- Select a target completed task --",
       providerAuto: "Auto (CC Switch)",
       localOnline: "local :{port} online",
       localOffline: "local :{port} offline",
@@ -180,8 +203,31 @@
       model: "默认模型",
       fastModel: "快问模型",
       effort: "推理深度",
+      speedTier: "速度档位",
+      tierAuto: "自动 (默认)",
+      tierStandard: "标准",
+      tierFast: "Fast (priority)",
+      tierUltrafast: "Ultrafast",
+      tierFlex: "Flex",
+      tierUnsupported: "当前模型不支持，将降级为标准档",
+      tierColumn: "可用速度档位",
       modelAuto: "自动 (跟随通道)",
       effortAuto: "自动",
+      updateBanner: "发现新版本 Codex Conductor v{latest}（当前 v{current}）",
+      viewRelease: "查看 Release ↗",
+      reworkBtn: "打回返工",
+      reworkFromReview: "按评审打回返工",
+      reworkTitle: "发起验收打回返工",
+      reworkTargetLabel: "返工目标任务（续用原线程）",
+      reworkTierLabel: "本次速度档位覆写",
+      reworkFeedbackLabel: "验收意见与待修复项（发送前可编辑）",
+      reworkSubmit: "确认打回返工",
+      reworkSubmitting: "发送中…",
+      reworkFailed: "发起返工失败。请确认协作模式已开启、意见非空，且目标任务已完成并有线程 ID。",
+      reworkRoundBadge: "第 {n} 轮返工",
+      reworkHistoryTitle: "返工轮次记录",
+      reworkInheritTier: "沿用全局默认",
+      reworkSelectPlaceholder: "-- 请选择要返工的目标任务 --",
       providerAuto: "跟随 CC Switch",
       localOnline: "本地 :{port} 在线",
       localOffline: "本地 :{port} 未启动",
@@ -329,6 +375,14 @@
   let showAddForm = false;
   let editingSession = false;
   let sessionDraft = { key: "", cwd: "", goal: "", decisions: "", constraints: "" };
+  let reworkOpen = false;
+  let reworkDraft = { targetTaskId: "", reviewTaskId: "", feedback: "", serviceTier: "" };
+  let submittingReworkDraft = null;
+  let reworkError = "";
+  let tierSaveError = "";
+  let lastKnownProvider = null;
+  const PERSISTABLE_SERVICE_TIERS = new Set(["standard", "priority", "ultrafast", "flex"]);
+  const dismissedUpdateVersions = new Set();
   const defaultProviderDraft = { id: "deepseek", name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", apiKey: "", defaultModel: "deepseek-reasoner" };
   let formDraft = { ...defaultProviderDraft };
   let savingProviderDraft = null;
@@ -402,6 +456,7 @@
   function renderFromBridge() {
     const root = document.getElementById("app");
     if ((activeTab === "overview" && editingSession) ||
+        (activeTab === "workers" && reworkOpen) ||
         (activeTab === "providers" && showAddForm) ||
         (root && hasFocusedFormInput(root))) return;
     render();
@@ -603,6 +658,119 @@
         </select>
       </label>
     `;
+  }
+
+  function tierDisplayLabel(id, fallbackName) {
+    if (id === "priority") return t("tierFast");
+    if (id === "ultrafast") return t("tierUltrafast");
+    if (id === "flex") return t("tierFlex");
+    if (id === "standard") return t("tierStandard");
+    return fallbackName || id;
+  }
+
+  function getSelectedModelInfo(settings) {
+    const preferredModel = (settings && settings.preferredModel) || "";
+    const merged = (modelsState && Array.isArray(modelsState.models)) ? modelsState.models : [];
+    if (preferredModel) {
+      return merged.find((m) => m && m.id === preferredModel && m.source !== "external") || null;
+    }
+    return merged.find((m) => m && m.isDefault && m.source !== "external") || null;
+  }
+
+  function renderServiceTierSelect(settings) {
+    const preferredTier = (settings && settings.preferredServiceTier) || "";
+    const modelInfo = getSelectedModelInfo(settings);
+    const modelTiers = modelInfo
+      ? (Array.isArray(modelInfo.serviceTiers) ? modelInfo.serviceTiers : [])
+      : [{ id: "priority", name: "Fast" }, { id: "ultrafast", name: "Ultrafast" }, { id: "flex", name: "Flex" }];
+    const opts = [
+      `<option value="" ${preferredTier === "" ? "selected" : ""}>${esc(t("tierAuto"))}</option>`,
+      `<option value="standard" ${preferredTier === "standard" ? "selected" : ""}>${esc(t("tierStandard"))}</option>`,
+    ];
+    const seen = new Set(["", "standard"]);
+    for (const tier of modelTiers) {
+      if (!tier || !tier.id || seen.has(tier.id) || !PERSISTABLE_SERVICE_TIERS.has(tier.id)) continue;
+      seen.add(tier.id);
+      opts.push(`<option value="${esc(tier.id)}" ${preferredTier === tier.id ? "selected" : ""}>${esc(tierDisplayLabel(tier.id, tier.name))}</option>`);
+    }
+    const unsupportedSaved = Boolean(preferredTier && !seen.has(preferredTier));
+    if (unsupportedSaved) {
+      opts.push(`<option value="${esc(preferredTier)}" selected>${esc(tierDisplayLabel(preferredTier))} (${esc(t("tierUnsupported"))})</option>`);
+    }
+    return `
+      <label class="cc-deck-select" ${unsupportedSaved ? `title="${esc(t("tierUnsupported"))}"` : ""}>
+        <span>${esc(t("speedTier"))}</span>
+        <select class="cc-select" id="cc-tier-select">${opts.join("")}</select>
+      </label>
+    `;
+  }
+
+  function renderUpdateBar() {
+    const uc = snapshot && snapshot.updateCheck;
+    if (!uc || !uc.updateAvailable || !uc.latestVersion || dismissedUpdateVersions.has(uc.latestVersion)) return "";
+    const safeUrl = typeof uc.releaseUrl === "string" && /^https:\/\//i.test(uc.releaseUrl) ? uc.releaseUrl : "";
+    const text = t("updateBanner")
+      .replace("{latest}", uc.latestVersion)
+      .replace("{current}", uc.currentVersion || (snapshot && snapshot.version) || "0.8.0");
+    return `
+      <div class="cc-update-bar" id="cc-update-bar">
+        <span>${esc(text)}${safeUrl ? ` · <a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(t("viewRelease"))}</a>` : ""}</span>
+        <button class="cc-btn cc-update-dismiss" id="cc-dismiss-update" title="Dismiss">×</button>
+      </div>
+    `;
+  }
+
+  function formatFindingsForDraft(reviewResult) {
+    if (!reviewResult || typeof reviewResult !== "object") return "";
+    const lines = [];
+    if (reviewResult.summary) lines.push(String(reviewResult.summary).trim());
+    const findings = Array.isArray(reviewResult.findings) ? reviewResult.findings : [];
+    findings.forEach((f, idx) => {
+      const loc = f.file ? `${f.file}${f.line ? `:${f.line}` : ""} — ` : "";
+      const detail = f.detail ? `: ${f.detail}` : "";
+      const sug = f.suggestion ? ` (Suggestion: ${f.suggestion})` : "";
+      lines.push(`${idx + 1}. [${f.severity || "medium"}] ${loc}${f.title || ""}${detail}${sug}`);
+    });
+    return lines.filter(Boolean).join("\n");
+  }
+
+  function getReworkableTasks(allTasks) {
+    return (Array.isArray(allTasks) ? allTasks : []).filter(
+      (tk) => tk && tk.status === "completed" && tk.codexThreadId && !tk.ephemeral
+    );
+  }
+
+  function isWritableImplCandidate(tk) {
+    if (!tk || tk.kind === "external_ask" || tk.sandbox === "read-only") return false;
+    return tk.role === "implementer" || tk.role === "refactorer" || tk.kind === "rework";
+  }
+
+  function getEffectiveTaskPath(tk) {
+    if (!tk) return "";
+    if (tk.worktree && !tk.worktreePath) return "";
+    return normWsPath(tk.worktreePath || tk.cwd);
+  }
+
+  function pickDefaultReworkTarget(selectedTask, allTasks) {
+    const candidates = getReworkableTasks(allTasks);
+    if (!selectedTask) return "";
+    const isReview = selectedTask.role === "reviewer" || selectedTask.kind === "review" || Boolean(selectedTask.reviewResult);
+    if (isReview) {
+      const selPath = getEffectiveTaskPath(selectedTask);
+      if (!selPath) return "";
+      const sameRepoImpls = candidates.filter((tk) => {
+        if (tk.taskId === selectedTask.taskId || !isWritableImplCandidate(tk)) return false;
+        const tkPath = getEffectiveTaskPath(tk);
+        return Boolean(tkPath && tkPath === selPath);
+      });
+      if (sameRepoImpls.length === 0) return "";
+      const distinctChains = new Set(sameRepoImpls.map((tk) => tk.reworkRootTaskId || tk.taskId));
+      return distinctChains.size === 1 ? sameRepoImpls[0].taskId : "";
+    }
+    if (selectedTask.status === "completed" && selectedTask.codexThreadId && !selectedTask.ephemeral && !(selectedTask.worktree && !selectedTask.worktreePath)) {
+      return selectedTask.taskId;
+    }
+    return "";
   }
 
   function renderTrendChart(days) {
@@ -869,6 +1037,15 @@
     const reused = task.reusedSession ? `<span class="cc-badge reused">${esc(t("reusedBadge"))}</span>` : "";
     const prov = task.provider ? `<span class="cc-badge">${esc(task.provider)}</span>` : "";
     const mod = task.model ? `<span class="cc-badge">${esc(task.model)}</span>` : "";
+    const tierBadge = task.serviceTier ? `<span class="cc-badge ${task.serviceTierDegraded ? "status-failed" : "worktree"}">${esc(task.serviceTier)}</span>` : "";
+    const reworkHistCount = typeof task.reworkHistoryCount === "number"
+      ? task.reworkHistoryCount
+      : (Array.isArray(task.reworkHistory) ? task.reworkHistory.length : 0);
+    const reworkBadge = task.reworkRound > 0
+      ? `<span class="cc-badge role">${esc(t("reworkRoundBadge").replace("{n}", String(task.reworkRound)))}</span>`
+      : (reworkHistCount > 0
+          ? `<span class="cc-badge role">${esc(String(reworkHistCount))} rework</span>`
+          : "");
     const deltaCount = task.gitDelta && Array.isArray(task.gitDelta.allTouchedFiles)
       ? task.gitDelta.allTouchedFiles.length
       : (task.filesChanged ? task.filesChanged.length : 0);
@@ -881,9 +1058,11 @@
         </div>
         <div class="cc-badge-row">
           <span class="cc-badge role">${esc(task.roleLabel || task.role)}</span>
+          ${reworkBadge}
           ${reused}
           ${prov}
           ${mod}
+          ${tierBadge}
           ${wt}
           ${filesBadge}
           <span class="cc-badge">${esc(fmtDur(task))}</span>
@@ -916,7 +1095,10 @@
       const u = selectedTask.usage;
       const tokenText = u ? `${u.inputTokens || 0} / ${u.cachedInputTokens || 0} / ${u.outputTokens || 0}` : "—";
       const diffCwd = selectedTask.worktreePath || selectedTask.cwd || "";
-      const modelEff = `${selectedTask.model || "auto"}${selectedTask.reasoningEffort ? ` (${selectedTask.reasoningEffort})` : ""}`;
+      const modelEff = `${selectedTask.model || "auto"}${selectedTask.reasoningEffort ? ` (${selectedTask.reasoningEffort})` : ""}${selectedTask.serviceTier ? ` · ${selectedTask.serviceTier}` : ""}`;
+      const reworkableTasks = getReworkableTasks(allTasks);
+      const canReworkSelected = selectedTask.status === "completed" && Boolean(selectedTask.codexThreadId) && !selectedTask.ephemeral;
+      const canReworkFromReview = reworkableTasks.length > 0;
 
       const findings = selectedTask.reviewResult && Array.isArray(selectedTask.reviewResult.findings)
         ? selectedTask.reviewResult.findings
@@ -925,6 +1107,7 @@
         ? `<div class="cc-card">
              <div class="cc-card-head">
                <h3 class="cc-section-title">${esc(t("reviewFindings"))} — ${esc(selectedTask.reviewResult.verdict)} (${esc(selectedTask.reviewResult.riskLevel)})</h3>
+               ${canReworkFromReview ? `<button class="cc-btn cc-btn-warn" id="cc-rework-from-review">${esc(t("reworkFromReview"))}</button>` : ""}
              </div>
              <div style="font-size:12px">${esc(selectedTask.reviewResult.summary || "")}</div>
              ${findings.length === 0 ? "" : `
@@ -944,6 +1127,63 @@
            </div>`
         : "";
 
+      const isSubmittingRework = submittingReworkDraft === reworkDraft;
+      const reworkDrawerHtml = reworkOpen
+        ? `<div class="cc-card cc-rework-card">
+             <div class="cc-card-head">
+               <h3 class="cc-section-title">${esc(t("reworkTitle"))}</h3>
+               <button class="cc-btn" id="cc-cancel-rework">${esc(t("cancelEdit"))}</button>
+             </div>
+             <div class="cc-form-grid">
+               <div class="cc-field" style="grid-column:1 / -1">
+                 <label>${esc(t("reworkTargetLabel"))}</label>
+                 <select class="cc-select" id="f-rework-target" style="max-width:none;width:100%" ${isSubmittingRework ? "disabled" : ""}>
+                   <option value="" ${!reworkDraft.targetTaskId ? "selected" : ""}>${esc(t("reworkSelectPlaceholder"))}</option>
+                   ${reworkableTasks.map((tk) => {
+                     const wsName = tk.cwd ? String(tk.cwd).replace(/[\\/]+$/, "").split(/[\\/]/).pop() : "";
+                     const label = `${tk.title || tk.taskId} (${tk.taskId}${wsName ? ` · ${wsName}` : ""})`;
+                     return `<option value="${esc(tk.taskId)}" ${reworkDraft.targetTaskId === tk.taskId ? "selected" : ""}>${esc(label)}</option>`;
+                   }).join("")}
+                 </select>
+               </div>
+               <div class="cc-field">
+                 <label>${esc(t("reworkTierLabel"))}</label>
+                 <select class="cc-select" id="f-rework-tier" style="max-width:none;width:100%" ${isSubmittingRework ? "disabled" : ""}>
+                   <option value="" ${reworkDraft.serviceTier === "" ? "selected" : ""}>${esc(t("reworkInheritTier"))}</option>
+                   <option value="standard" ${reworkDraft.serviceTier === "standard" ? "selected" : ""}>${esc(t("tierStandard"))}</option>
+                   <option value="priority" ${reworkDraft.serviceTier === "priority" ? "selected" : ""}>${esc(t("tierFast"))}</option>
+                   <option value="ultrafast" ${reworkDraft.serviceTier === "ultrafast" ? "selected" : ""}>${esc(t("tierUltrafast"))}</option>
+                   <option value="flex" ${reworkDraft.serviceTier === "flex" ? "selected" : ""}>${esc(t("tierFlex"))}</option>
+                 </select>
+               </div>
+               <div class="cc-field" style="grid-column:1 / -1">
+                 <label>${esc(t("reworkFeedbackLabel"))}</label>
+                 <textarea class="cc-textarea" id="f-rework-feedback" style="min-height:92px" ${isSubmittingRework ? "disabled" : ""}>${esc(reworkDraft.feedback)}</textarea>
+               </div>
+               ${reworkError ? `<div role="alert" style="grid-column:1 / -1;color:var(--cc-danger);font-size:11.5px">${esc(reworkError)}</div>` : ""}
+               <div style="grid-column:1 / -1;display:flex;justify-content:flex-end;gap:6px">
+                 <button class="cc-btn cc-btn-warn" id="cc-submit-rework" ${isSubmittingRework ? "disabled" : ""}>${esc(isSubmittingRework ? t("reworkSubmitting") : t("reworkSubmit"))}</button>
+               </div>
+             </div>
+           </div>`
+        : "";
+
+      const reworkHistory = Array.isArray(selectedTask.reworkHistory) ? selectedTask.reworkHistory : [];
+      const reworkHistorySection = reworkHistory.length > 0
+        ? `<div class="cc-card">
+             <h3 class="cc-section-title">${esc(t("reworkHistoryTitle"))} (${reworkHistory.length})</h3>
+             ${reworkHistory.map((item) => `
+               <div class="cc-rework-item">
+                 <div class="cc-rework-head">
+                   <span><strong>${esc(t("reworkRoundBadge").replace("{n}", String(item.round || 1)))}</strong> · <span class="cc-mono">${esc(item.taskId || "")}</span></span>
+                   <span class="cc-badge status-${esc(item.status || "running")}">${esc(item.status || "running")}</span>
+                 </div>
+                 <div style="color:var(--cc-text-muted);white-space:pre-wrap">${esc(item.feedback || "")}</div>
+               </div>
+             `).join("")}
+           </div>`
+        : "";
+
       const hasPatch = selectedDiff && selectedDiff.available && (selectedDiff.stat || selectedDiff.patch || selectedDiff.status);
       const events = Array.isArray(selectedTask.recentEvents) ? selectedTask.recentEvents : [];
 
@@ -952,10 +1192,12 @@
           <div class="cc-card-head">
             <h3 class="cc-section-title">${esc(t("metadata"))}</h3>
             <div style="display:flex;gap:6px;flex-wrap:wrap">
+              ${selectedTask.reworkRound > 0 ? `<span class="cc-badge role">${esc(t("reworkRoundBadge").replace("{n}", String(selectedTask.reworkRound)))}</span>` : ""}
               ${selectedTask.reusedSession ? `<span class="cc-badge reused">${esc(t("reusedBadge"))}</span>` : ""}
               ${delta ? `<span class="cc-badge status-completed">${esc(t("gitDeltaBadge"))}</span>` : ""}
             </div>
           </div>
+          ${selectedTask.serviceTierWarning ? `<div class="cc-warn-callout">${esc(selectedTask.serviceTierWarning)}</div>` : ""}
           <div class="cc-meta-grid">
             <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("role"))}</span><span class="cc-meta-v">${esc(selectedTask.roleLabel || selectedTask.role)}</span></div>
             <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("status"))}</span><span class="cc-meta-v">${esc(phaseText(selectedTask.phase || selectedTask.status))}</span></div>
@@ -972,9 +1214,12 @@
             </div>` : ""}
           <div class="cc-actions">
             ${canCancel ? `<button class="cc-btn cc-btn-danger" id="cc-cancel">${esc(t("cancel"))}</button>` : ""}
+            ${canReworkSelected ? `<button class="cc-btn cc-btn-warn" id="cc-open-rework">${esc(t("reworkBtn"))}</button>` : ""}
             ${canSendToChat ? `<button class="cc-btn cc-btn-primary" id="cc-send-chat">${esc(t("sendToChat"))}</button>` : ""}
           </div>
         </div>
+        ${reworkDrawerHtml}
+        ${reworkHistorySection}
         ${reviewSection}
         ${files.length > 0 ? `
           <div class="cc-card">
@@ -1044,6 +1289,7 @@
     const activeModel = (settings && settings.preferredModel) || "";
     const fastModel = (settings && settings.fastModel) || "";
     const activeEffort = (settings && settings.preferredReasoningEffort) || "";
+    const activeTier = (settings && settings.preferredServiceTier) || "";
     const extProviders = (snapshot && snapshot.externalProviders) || [];
     const presets = (snapshot && snapshot.providerPresets) || {};
     const allModels = (modelsState && Array.isArray(modelsState.models)) ? modelsState.models : [];
@@ -1112,6 +1358,7 @@
               <span class="cc-pill active-soft">${esc(t("model"))}: <strong>${esc(activeModel || t("modelAuto"))}</strong></span>
               <span class="cc-pill">${esc(t("fastModel"))}: <strong>${esc(fastModel || t("modelAuto"))}</strong></span>
               <span class="cc-pill">${esc(t("effort"))}: <strong>${esc(activeEffort || t("effortAuto"))}</strong></span>
+              <span class="cc-pill">${esc(t("speedTier"))}: <strong>${esc(activeTier ? tierDisplayLabel(activeTier) : t("tierAuto"))}</strong></span>
             </div>
             <div class="cc-filter-pills">
               <button class="cc-filter-pill ${modelSourceFilter === "all" ? "active" : ""}" data-model-src="all">${esc(t("filterAll"))}</button>
@@ -1125,17 +1372,21 @@
           ${filteredModels.length === 0
             ? `<div class="cc-empty" style="padding:14px">Click "${esc(t("refreshModels"))}" to query live Codex CLI & external models.</div>`
             : `<table class="cc-table">
-                 <thead><tr><th>${esc(t("modelId"))}</th><th>${esc(t("source"))}</th><th>${esc(t("efforts"))}</th><th style="text-align:right">Actions</th></tr></thead>
+                 <thead><tr><th>${esc(t("modelId"))}</th><th>${esc(t("source"))}</th><th>${esc(t("efforts"))}</th><th>${esc(t("tierColumn"))}</th><th style="text-align:right">Actions</th></tr></thead>
                  <tbody>
                    ${filteredModels.slice(0, 32).map((m) => {
                      const isDefault = activeModel === m.id;
                      const isFast = fastModel === m.id;
                      const isExt = m.source === "external";
+                     const tierLabels = Array.isArray(m.serviceTiers) && m.serviceTiers.length > 0
+                       ? m.serviceTiers.map((tier) => tier.name || tier.id).join(", ")
+                       : t("tierStandard");
                      return `
                        <tr>
                          <td class="cc-mono"><strong>${esc(m.id)}</strong></td>
                          <td><span class="cc-badge ${isExt ? "worktree" : "role"}">${esc(m.source)}</span></td>
                          <td class="cc-mono">${esc((m.reasoningEfforts || []).join(", ") || "—")}</td>
+                         <td class="cc-mono">${esc(tierLabels)}</td>
                          <td style="text-align:right;white-space:nowrap">
                            ${isExt
                              ? `<span class="cc-badge" title="External models route via Fast Ask / codex_ask">Ask-only</span>`
@@ -1429,7 +1680,7 @@
             <div class="cc-title-wrap">
               <div class="cc-title-row">
                 <span class="cc-title">${esc(t("title"))}</span>
-                <span class="cc-ver">v${esc((snapshot && snapshot.version) || "0.7.0")}</span>
+                <span class="cc-ver">v${esc((snapshot && snapshot.version) || "0.8.0")}</span>
               </div>
               <span class="cc-subtitle">${esc(t("subtitle"))} · ${esc(phaseText(orbState))}</span>
             </div>
@@ -1465,10 +1716,13 @@
               ${renderProviderSelect(health, settings)}
               ${renderModelSelect(settings)}
               ${renderEffortSelect(settings)}
+              ${renderServiceTierSelect(settings)}
             </div>
           </div>
         </div>
 
+        ${renderUpdateBar()}
+        ${tierSaveError ? `<div class="cc-banner" role="alert">${esc(tierSaveError)}</div>` : ""}
         ${localOfflineMsg ? `<div class="cc-banner">${esc(localOfflineMsg)}</div>` : (!authOk && health ? `<div class="cc-banner">${esc(t("authWarn"))}</div>` : "")}
 
         <nav class="cc-tabs">
@@ -1501,7 +1755,13 @@
     bind("cc-collab-toggle", () => void bridge.setCollabMode(!collabEnabled));
     bind("cc-refresh-quota", () => void bridge.getQuota(true));
     bind("cc-refresh-models", () => void bridge.getModels(true));
-    bind("cc-reset-model-auto", () => void bridge.setModel({ model: "", fastModel: "", reasoningEffort: "" }));
+    bind("cc-reset-model-auto", () => void bridge.setModel({ model: "", fastModel: "", reasoningEffort: "", serviceTier: "" }));
+    bind("cc-dismiss-update", () => {
+      if (snapshot && snapshot.updateCheck && snapshot.updateCheck.latestVersion) {
+        dismissedUpdateVersions.add(snapshot.updateCheck.latestVersion);
+        render();
+      }
+    });
     bind("cc-refresh-threads", () => void bridge.manageThreads({ action: "list" }));
     bind("cc-reset-app-server", () => void bridge.manageThreads({ action: "reset_app_server" }));
 
@@ -1529,6 +1789,28 @@
     const effortSelect = document.getElementById("cc-effort-select");
     if (effortSelect) {
       effortSelect.onchange = () => void bridge.setModel({ reasoningEffort: /** @type {HTMLSelectElement} */ (effortSelect).value });
+    }
+
+    const tierSelect = document.getElementById("cc-tier-select");
+    if (tierSelect) {
+      tierSelect.onchange = async () => {
+        const nextVal = /** @type {HTMLSelectElement} */ (tierSelect).value;
+        try {
+          const res = await bridge.setModel({ serviceTier: nextVal });
+          if (res && res.isError) {
+            tierSaveError = (Array.isArray(res.content) && res.content[0] && res.content[0].text) || "Failed to save speed tier.";
+            render();
+            return;
+          }
+          if (tierSaveError) {
+            tierSaveError = "";
+            render();
+          }
+        } catch (err) {
+          tierSaveError = (err && err.message) || "Failed to save speed tier.";
+          render();
+        }
+      };
     }
 
     bind("cc-edit-session", () => {
@@ -1665,6 +1947,8 @@
     root.querySelectorAll("[data-task-id]").forEach((el) => {
       el.addEventListener("click", () => {
         selectedTaskId = el.getAttribute("data-task-id") || "";
+        reworkOpen = false;
+        reworkError = "";
         bridge.setSelectedTaskId(selectedTaskId);
         render();
         void bridge.refresh();
@@ -1825,6 +2109,89 @@
       render();
     });
     bind("cc-cancel", () => selectedTask && void bridge.cancelTask(selectedTask.taskId));
+    bind("cc-open-rework", () => {
+      if (!selectedTask) return;
+      reworkDraft = {
+        targetTaskId: pickDefaultReworkTarget(selectedTask, tasks),
+        reviewTaskId: selectedTask.reviewResult ? selectedTask.taskId : "",
+        feedback: selectedTask.reviewResult ? formatFindingsForDraft(selectedTask.reviewResult) : "",
+        serviceTier: "",
+      };
+      reworkError = "";
+      reworkOpen = true;
+      render();
+    });
+    bind("cc-rework-from-review", () => {
+      if (!selectedTask) return;
+      reworkDraft = {
+        targetTaskId: pickDefaultReworkTarget(selectedTask, tasks),
+        reviewTaskId: selectedTask.taskId,
+        feedback: formatFindingsForDraft(selectedTask.reviewResult),
+        serviceTier: "",
+      };
+      reworkError = "";
+      reworkOpen = true;
+      render();
+    });
+    bind("cc-cancel-rework", () => {
+      if (submittingReworkDraft && typeof bridge.setSelectedTaskId === "function" && selectedTaskId) {
+        bridge.setSelectedTaskId(selectedTaskId);
+      }
+      reworkOpen = false;
+      reworkDraft = { targetTaskId: "", reviewTaskId: "", feedback: "", serviceTier: "" };
+      reworkError = "";
+      render();
+    });
+    const rwTargetEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("f-rework-target"));
+    if (rwTargetEl) rwTargetEl.onchange = () => { reworkDraft.targetTaskId = rwTargetEl.value; };
+    const rwTierEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("f-rework-tier"));
+    if (rwTierEl) rwTierEl.onchange = () => { reworkDraft.serviceTier = rwTierEl.value; };
+    const rwFbEl = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("f-rework-feedback"));
+    if (rwFbEl) rwFbEl.oninput = () => { reworkDraft.feedback = rwFbEl.value; };
+    bind("cc-submit-rework", async () => {
+      const draft = reworkDraft;
+      if (submittingReworkDraft === draft) return;
+      const targetTaskId = (rwTargetEl ? rwTargetEl.value : draft.targetTaskId || "").trim();
+      const feedback = (rwFbEl ? rwFbEl.value : draft.feedback || "").trim();
+      const serviceTier = (rwTierEl ? rwTierEl.value : draft.serviceTier || "").trim();
+      Object.assign(draft, { targetTaskId, feedback, serviceTier });
+      if (!targetTaskId || !feedback) {
+        reworkError = t("reworkFailed");
+        render();
+        return;
+      }
+      submittingReworkDraft = draft;
+      reworkError = "";
+      render();
+      try {
+        const res = await bridge.reworkTask({
+          taskId: targetTaskId,
+          feedback,
+          findings: [],
+          reviewTaskId: draft.reviewTaskId || undefined,
+          serviceTier: serviceTier || undefined,
+        });
+        if (submittingReworkDraft === draft) submittingReworkDraft = null;
+        if (reworkDraft !== draft || !reworkOpen) return;
+        if (!res || res.isError) {
+          reworkError = (res && Array.isArray(res.content) && res.content[0] && res.content[0].text) || t("reworkFailed");
+          render();
+          return;
+        }
+        reworkOpen = false;
+        reworkDraft = { targetTaskId: "", reviewTaskId: "", feedback: "", serviceTier: "" };
+        reworkError = "";
+        if (res.selectedTaskId) {
+          selectedTaskId = res.selectedTaskId;
+        }
+        render();
+      } catch (err) {
+        if (submittingReworkDraft === draft) submittingReworkDraft = null;
+        if (reworkDraft !== draft || !reworkOpen) return;
+        reworkError = (err && err.message) || t("reworkFailed");
+        render();
+      }
+    });
     bind("cc-send-chat", () => {
       if (!selectedTask) return;
       void bridge.sendToChat(
@@ -1852,9 +2219,17 @@
       }
       renderFromBridge();
     } else if (evt.type === "snapshot") {
+      const nextProv = (evt.data && evt.data.settings && evt.data.settings.preferredProvider) || "";
+      const providerChanged = lastKnownProvider !== null && nextProv !== lastKnownProvider;
+      lastKnownProvider = nextProv;
       snapshot = evt.data;
+      if (providerChanged) {
+        modelsState = evt.data && evt.data.models ? evt.data.models : null;
+        if (!modelsState) void bridge.getModels(true);
+      } else if (evt.data && evt.data.models && !modelsState) {
+        modelsState = evt.data.models;
+      }
       if (evt.data && evt.data.quota && !quotaState) quotaState = evt.data.quota;
-      if (evt.data && evt.data.models && !modelsState) modelsState = evt.data.models;
       if (!didInitialQuota) {
         didInitialQuota = true;
         void bridge.getQuota(false);

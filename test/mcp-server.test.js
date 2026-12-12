@@ -42,12 +42,19 @@ async function withToolFixture(optionsOrFn, maybeFn) {
   const sharedSessions = options.sharedSessions || new SharedSessionStore({ dataDir });
   const externalProviders = options.externalProviders || new ExternalProviderStore({ dataDir });
   const workerArgs = [];
+  const appServerClient =
+    options.appServerClient ||
+    new AppServerClient({
+      resolver: mockResolver,
+      getProvider: () => store.getSettings().preferredProvider,
+    });
   const taskManager =
     options.taskManager ||
     new TaskManager({
       store,
       sharedSessions,
       externalProviders,
+      appServerClient,
       resolver: mockResolver,
       spawnFn(command, args, spawnOptions) {
         workerArgs.push(args);
@@ -58,7 +65,9 @@ async function withToolFixture(optionsOrFn, maybeFn) {
     store,
     sharedSessions,
     externalProviders,
+    appServerClient,
     taskManager,
+    autoCheckUpdates: false,
     healthInspector: async () => ({ ok: true }),
     openWorldHint: true,
     ...options,
@@ -84,39 +93,156 @@ async function withToolFixture(optionsOrFn, maybeFn) {
   }
 }
 
-test("tools/list preserves v0.7.1 metadata and scopes structured updates to the 11 target tools", async () => {
+test("tools/list locks v0.8.0 metadata (33 tools, 11 openWorld, 14 destructive) and TDQS 4-section descriptions", async () => {
   await withToolFixture(async ({ server }) => {
     const { result: { tools } } = await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" });
-    const targets = new Set([
+    const structuredTargets = new Set([
       "codex_cancel", "codex_fork", "codex_list_models", "codex_sync_context", "codex_list_tasks",
-      "codex_open_status", "codex_review", "codex_ui_providers", "codex_ui_session",
-      "codex_ui_set_provider", "codex_wait",
+      "codex_open_status", "codex_review", "codex_rework", "codex_ui_providers", "codex_ui_rework",
+      "codex_ui_session", "codex_ui_set_provider", "codex_wait",
     ]);
-    assert.equal(tools.length, 31);
-    assert.equal(tools.flatMap((tool) => Object.keys(tool.inputSchema.properties)).length, 151);
-    assert.equal(tools.filter((tool) => tool.annotations.openWorldHint).length, 9);
-    assert.equal(tools.filter((tool) => tool.annotations.destructiveHint).length, 12);
-    assert.equal(tools.filter((tool) => tool.annotations.title).length, 31);
+    assert.equal(tools.length, 33);
+    assert.equal(tools.flatMap((tool) => Object.keys(tool.inputSchema.properties)).length, 181);
+    assert.equal(tools.filter((tool) => tool.annotations.openWorldHint).length, 11);
+    assert.equal(tools.filter((tool) => tool.annotations.destructiveHint).length, 14);
+    assert.equal(tools.filter((tool) => tool.annotations.title).length, 33);
     for (const tool of tools) {
       assert.ok(!Object.hasOwn(tool, "outputSchema"), tool.name);
-      if (!targets.has(tool.name)) continue;
+      if (!structuredTargets.has(tool.name)) continue;
       for (const section of ["Collaboration Mode", "structuredContent", "\nBehavior:", "\nParameters:", "\nReturns:"]) {
         assert.ok(tool.description.includes(section), `${tool.name} missing ${section}`);
       }
     }
-    const unchanged = tools.filter((tool) => !targets.has(tool.name));
-    assert.equal(unchanged.length, 20);
     const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
     assert.equal(
       digest(tools.map(({ description, ...metadata }) => metadata)),
-      "448f556d3bece5cb8e7ca1c95c317956752775f25814a583649f078a0923b8fc",
-      "v0.7.1 ordered tool metadata"
+      "1687bca9274e9fae7fab304cdd2113c14a46fcdd2ac8a1b4087b7263727f8c88",
+      "v0.8.0 ordered tool metadata"
     );
-    assert.equal(
-      digest(unchanged.map((tool) => tool.description)),
-      "a12fa868032c5c2b9b77a1a0c63d15637ecd7c00901ba45339f637c4ef7a4474",
-      "v0.7.1 untouched descriptions"
-    );
+  });
+});
+
+test("MCP server supports codex_rework, codex_ui_rework, serviceTier validation/degradation, and silent update check", async () => {
+  let fetchCalls = 0;
+  await withToolFixture({
+    autoCheckUpdates: true,
+    updateFetchFn: async () => {
+      fetchCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          tag_name: "v0.9.0",
+          html_url: "https://github.com/xiangsi-max/antigravity-codex-conductor/releases/tag/v0.9.0",
+          name: "v0.9.0",
+          published_at: "2026-12-13T00:00:00Z",
+        }),
+      };
+    },
+  }, async ({ call, server, store, dataDir, workerArgs }) => {
+    // Allow background update check promise to settle
+    await server.updateChecker.inFlight;
+    assert.equal(fetchCalls, 1);
+
+    const doctor = await call("codex_doctor", {});
+    assert.equal(doctor.structuredContent.updateCheck.updateAvailable, true);
+    assert.equal(doctor.structuredContent.updateCheck.latestVersion, "0.9.0");
+    assert.match(doctor.content[0].text, /0\.8\.0 -> v0\.9\.0/);
+
+    const consoleSnap = await call("codex_open_console", {});
+    assert.equal(consoleSnap.structuredContent.updateCheck.updateAvailable, true);
+
+    // Disable switch prevents any update check fetch
+    let disabledCalls = 0;
+    const disabledServer = createConductorServer({
+      dataDir,
+      env: { CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK: "1" },
+      updateFetchFn: async () => { disabledCalls += 1; return { ok: true, json: async () => ({ tag_name: "v0.9.9" }) }; },
+    });
+    try {
+      const disabledDoc = await disabledServer.handleMessage({
+        jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "codex_doctor", arguments: {} },
+      });
+      assert.equal(disabledCalls, 0);
+      assert.equal(disabledDoc.result.structuredContent.updateCheck.disabled, true);
+    } finally {
+      await disabledServer.close();
+    }
+
+    // Collab Mode OFF blocks codex_rework and codex_ui_rework
+    store.putTask({ taskId: "t_done", status: "completed", cwd: dataDir, codexThreadId: "th_done", model: "gpt-5.3-codex", title: "Original task", promptSummary: "Build parser" });
+    assert.equal((await call("codex_rework", { taskId: "t_done", feedback: "Fix bug" })).isError, true);
+    assert.equal((await call("codex_ui_rework", { taskId: "t_done", feedback: "Fix bug" })).isError, true);
+
+    // Turn ON collaboration mode
+    await call("codex_set_collab_mode", { enabled: true });
+
+    // Running / cancelled / missing-thread rework returns isError
+    store.putTask({ taskId: "t_run", status: "running", cwd: dataDir, codexThreadId: "th_run" });
+    store.putTask({ taskId: "t_can", status: "cancelled", cwd: dataDir, codexThreadId: "th_can" });
+    store.putTask({ taskId: "t_nothread", status: "completed", cwd: dataDir, codexThreadId: null });
+    assert.equal((await call("codex_rework", { taskId: "t_run", feedback: "Fix" })).isError, true);
+    assert.equal((await call("codex_rework", { taskId: "t_can", feedback: "Fix" })).isError, true);
+    assert.equal((await call("codex_rework", { taskId: "t_nothread", feedback: "Fix" })).isError, true);
+
+    // Set default speed tier via alias 'fast' -> 'priority'
+    const setTier = await call("codex_set_model", { model: "gpt-5.3-codex", serviceTier: "fast" });
+    assert.equal(setTier.structuredContent.settings.preferredServiceTier, "priority");
+    assert.match(setTier.content[0].text, /serviceTier=priority/);
+
+    // Explicit invalid/unsupported tier returns isError listing available tiers
+    const badTier = await call("codex_dispatch", { prompt: "Test", cwd: dataDir, model: "o3", serviceTier: "ultrafast" });
+    assert.equal(badTier.isError, true);
+    assert.match(badTier.content[0].text, /standard/i);
+
+    // Global default 'priority' degrades explicitly on o3 (passing service_tier="default" to override config.toml)
+    const degraded = await call("codex_dispatch", { prompt: "Check degradation", cwd: dataDir, model: "o3", role: "reviewer", syncWaitMs: 10000 });
+    assert.equal(degraded.isError, undefined);
+    assert.equal(degraded.structuredContent.task.serviceTierDegraded, true);
+    assert.match(degraded.content[0].text, /Service Tier Warning/i);
+    assert.ok(workerArgs.at(-1).includes('service_tier="default"'));
+
+    // Rework round 1 using reviewTaskId auto-import + fast serviceTier
+    store.putTask({
+      taskId: "t_rev",
+      status: "completed",
+      cwd: dataDir,
+      role: "reviewer",
+      reviewResult: {
+        verdict: "request_changes",
+        riskLevel: "medium",
+        summary: "Missing null check",
+        findings: [{ severity: "high", file: "src/a.js", line: 10, title: "Null deref", detail: "May throw", suggestion: "Guard null" }],
+      },
+    });
+    const rw1 = await call("codex_rework", { taskId: "t_done", reviewTaskId: "t_rev", serviceTier: "fast", syncWaitMs: 10000 });
+    assert.equal(rw1.isError, undefined);
+    assert.equal(rw1.structuredContent.task.reworkRound, 1);
+    assert.equal(rw1.structuredContent.task.reworkRootTaskId, "t_done");
+    assert.equal(rw1.structuredContent.task.serviceTier, "priority");
+    assert.ok(workerArgs.at(-1).includes('service_tier="priority"'));
+    assert.equal(rw1.structuredContent.task.reworkHistory.length, 1);
+
+    // Rework round 2 via app-only codex_ui_rework
+    const rw2 = await call("codex_ui_rework", { taskId: rw1.structuredContent.task.taskId, feedback: "Add regression test" });
+    assert.equal(rw2.isError, undefined);
+    assert.equal(rw2.content[0].text, "rework_dispatched");
+    assert.equal(rw2.structuredContent.selectedTask.reworkRound, 2);
+    assert.equal(rw2.structuredContent.selectedTask.reworkRootTaskId, "t_done");
+    assert.equal(rw2.structuredContent.selectedTask.reworkHistory.length, 2);
+  });
+
+  // codex_ui_rework still reports success with selectedTaskId even if snapshot health refresh throws
+  await withToolFixture({
+    healthInspector: async () => { throw new Error("snapshot health failure"); },
+  }, async ({ call, store, dataDir }) => {
+    store.setCollaborationEnabled(true);
+    store.putTask({ taskId: "t_snap_ok", status: "completed", cwd: dataDir, codexThreadId: "th_snap_ok", model: "gpt-5.3-codex" });
+    const res = await call("codex_ui_rework", { taskId: "t_snap_ok", feedback: "Keep dispatch result" });
+    assert.equal(res.isError, undefined);
+    assert.equal(res.content[0].text, "rework_dispatched");
+    assert.ok(res.structuredContent.selectedTaskId);
+    assert.match(res.structuredContent.snapshotWarning, /snapshot health failure/);
   });
 });
 
@@ -415,6 +541,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       externalProviders,
       appServerClient,
       taskManager: manager,
+      autoCheckUpdates: false,
       healthInspector: async () => ({
         ok: true,
         version: "codex-cli 0.174.0-mock",
@@ -447,28 +574,28 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       },
     });
     assert.equal(init.result.serverInfo.name, "codex-conductor");
-    assert.equal(init.result.serverInfo.version, "0.7.2");
+    assert.equal(init.result.serverInfo.version, "0.8.0");
     assert.equal(server.getClientState().supportsUi, true);
 
     const list = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     const { tools } = list.result;
     const expectedNames = [
       "codex_doctor", "codex_ask", "codex_dispatch", "codex_wait", "codex_resume", "codex_fork",
-      "codex_review", "codex_status", "codex_list_tasks", "codex_cancel", "codex_set_provider",
+      "codex_review", "codex_rework", "codex_status", "codex_list_tasks", "codex_cancel", "codex_set_provider",
       "codex_set_collab_mode", "codex_list_models", "codex_manage_threads", "codex_set_model",
       "codex_sync_context", "codex_open_status", "codex_open_console", "codex_ui_snapshot",
       "codex_ui_cancel_task", "codex_ui_clear_finished", "codex_ui_set_provider", "codex_ui_set_collab_mode",
       "codex_ui_update_settings", "codex_ui_clear_telemetry", "codex_ui_quota", "codex_ui_models",
-      "codex_ui_providers", "codex_ui_threads", "codex_ui_set_model", "codex_ui_session",
+      "codex_ui_providers", "codex_ui_threads", "codex_ui_set_model", "codex_ui_rework", "codex_ui_session",
     ];
     const networked = new Set([
-      "codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review", "codex_list_models",
-      "codex_ui_models", "codex_ui_quota", "codex_ui_providers",
+      "codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review", "codex_rework",
+      "codex_list_models", "codex_ui_models", "codex_ui_quota", "codex_ui_providers", "codex_ui_rework",
     ]);
     const destructive = new Set([
-      "codex_dispatch", "codex_resume", "codex_fork", "codex_cancel", "codex_manage_threads", "codex_sync_context",
-      "codex_ui_cancel_task", "codex_ui_clear_finished", "codex_ui_clear_telemetry", "codex_ui_providers",
-      "codex_ui_threads", "codex_ui_session",
+      "codex_dispatch", "codex_resume", "codex_fork", "codex_rework", "codex_cancel", "codex_manage_threads",
+      "codex_sync_context", "codex_ui_cancel_task", "codex_ui_clear_finished", "codex_ui_clear_telemetry",
+      "codex_ui_providers", "codex_ui_threads", "codex_ui_rework", "codex_ui_session",
     ]);
     const readOnly = new Set([
       "codex_doctor", "codex_ask", "codex_wait", "codex_review", "codex_status", "codex_list_tasks",
@@ -476,8 +603,9 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       "codex_ui_quota", "codex_ui_models",
     ]);
     const nonIdempotent = new Set([
-      "codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review",
-      "codex_manage_threads", "codex_sync_context", "codex_ui_providers", "codex_ui_threads", "codex_ui_session",
+      "codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review", "codex_rework",
+      "codex_manage_threads", "codex_sync_context", "codex_ui_providers", "codex_ui_threads",
+      "codex_ui_rework", "codex_ui_session",
     ]);
     assert.deepEqual(tools.map((tool) => tool.name).sort(), expectedNames.sort());
     let parameterCount = 0;
@@ -499,11 +627,12 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
         parameterCount++;
       }
     }
-    assert.equal(parameterCount, 151);
+    assert.equal(parameterCount, 181);
     const properties = (name) => tools.find((tool) => tool.name === name).inputSchema.properties;
     const efforts = ["low", "medium", "high", "xhigh"];
-    for (const name of ["codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review"]) {
+    for (const name of ["codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review", "codex_rework"]) {
       assert.deepEqual(properties(name).reasoningEffort.enum, efforts, name);
+      assert.equal(properties(name).serviceTier.type, "string", name);
     }
     const uiEfforts = ["", "auto", ...efforts];
     assert.deepEqual(properties("codex_ui_set_model").reasoningEffort.enum, uiEfforts);
@@ -515,10 +644,10 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
     for (const value of ["1", "", "other"]) {
       assert.equal(isOpenWorldHintEnabled({ CODEX_OPEN_WORLD_HINT: value }), true);
     }
-    const localServer = createConductorServer({ dataDir: tmpDir, openWorldHint: false });
+    const localServer = createConductorServer({ dataDir: tmpDir, openWorldHint: false, autoCheckUpdates: false });
     try {
       const localList = await localServer.handleMessage({ jsonrpc: "2.0", id: 4, method: "tools/list" });
-      assert.equal(localList.result.tools.length, 31);
+      assert.equal(localList.result.tools.length, 33);
       for (const tool of localList.result.tools) {
         assert.equal(tool.annotations.openWorldHint, false, tool.name);
       }
@@ -553,7 +682,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       method: "tools/call",
       params: { name: "codex_open_status", arguments: {} },
     });
-    assert.equal(openedStatus.result.structuredContent.version, "0.7.2");
+    assert.equal(openedStatus.result.structuredContent.version, "0.8.0");
     assert.ok(openedStatus.result.structuredContent.telemetry);
     assert.equal(openedStatus.result.structuredContent.safetyAudit.officialCliOnly, true);
 
@@ -886,6 +1015,7 @@ test("Stdio server supports Content-Length LSP framing", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-lsp-"));
   const proc = spawn(process.execPath, [SERVER_PATH, `--data-dir=${tmpDir}`], {
     stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK: "1" },
     windowsHide: true,
   });
 
@@ -924,7 +1054,7 @@ test("Stdio server supports Content-Length LSP framing", async () => {
   }
 });
 
-test("CLI --doctor --json exits cleanly and reports v0.7.2 diagnostics with safetyAudit", () => {
+test("CLI --doctor --json exits cleanly and reports v0.8.0 diagnostics with safetyAudit and updateCheck", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-cli-doc-"));
   const shimPath =
     process.platform === "win32"
@@ -943,13 +1073,15 @@ test("CLI --doctor --json exits cleanly and reports v0.7.2 diagnostics with safe
       [SERVER_PATH, "--doctor", "--json", `--data-dir=${path.join(tmpDir, "data")}`],
       {
         encoding: "utf8",
-        env: { ...process.env, CODEX_PATH: shimPath },
+        env: { ...process.env, CODEX_PATH: shimPath, CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK: "1" },
         windowsHide: true,
       }
     );
     const parsed = JSON.parse(out);
-    assert.equal(parsed.version, "0.7.2");
+    assert.equal(parsed.version, "0.8.0");
     assert.equal(parsed.ok, true);
+    assert.equal(parsed.updateCheck.disabled, true);
+    assert.equal(parsed.updateCheck.currentVersion, "0.8.0");
     assert.equal(parsed.safetyAudit.officialCliOnly, false);
     assert.equal(parsed.safetyAudit.customOverride, true);
     assert.equal(parsed.safetyAudit.officialCliProtocolOnly, true);

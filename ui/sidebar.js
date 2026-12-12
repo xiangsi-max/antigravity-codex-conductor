@@ -18,6 +18,13 @@
       collabOff: "Solo Mode",
       channel: "Channel",
       model: "Model",
+      speedTier: "Speed",
+      tierAuto: "Auto",
+      tierStandard: "Standard",
+      tierFast: "Fast (priority)",
+      tierUltrafast: "Ultrafast",
+      tierFlex: "Flex",
+      tierUnsupported: "unsupported",
       modelAuto: "Auto (Channel Default)",
       providerAuto: "Auto (CC Switch)",
       localOnline: ":{port} online",
@@ -25,6 +32,9 @@
       quotaSaver: "Quota-Saver",
       sharedCtx: "Shared Session",
       reusedSession: "Warm Thread Reused",
+      reworkRound: "Rework #{n}",
+      updateAvailable: "Update v{latest} available",
+      viewRelease: "Release ↗",
       sharedGoal: "Shared Session Goal",
       warmThread: "Warm thread",
       turns: "turns",
@@ -55,6 +65,13 @@
       collabOff: "单兵模式",
       channel: "通道",
       model: "模型",
+      speedTier: "档位",
+      tierAuto: "自动",
+      tierStandard: "标准",
+      tierFast: "Fast (priority)",
+      tierUltrafast: "Ultrafast",
+      tierFlex: "Flex",
+      tierUnsupported: "不支持",
       modelAuto: "自动 (通道默认)",
       providerAuto: "跟随 CC Switch",
       localOnline: ":{port} 在线",
@@ -62,6 +79,9 @@
       quotaSaver: "省额模式",
       sharedCtx: "共享会话",
       reusedSession: "已复用热线程",
+      reworkRound: "第 {n} 轮返工",
+      updateAvailable: "发现新版本 v{latest}",
+      viewRelease: "查看 ↗",
       sharedGoal: "当前共享目标",
       warmThread: "热线程",
       turns: "轮",
@@ -87,6 +107,10 @@
   let selectedTaskId = "";
   let capabilities = {};
   let copiedId = "";
+  let lastKnownProvider = null;
+  let tierSaveError = "";
+  const PERSISTABLE_SERVICE_TIERS = new Set(["standard", "priority", "ultrafast", "flex"]);
+  const dismissedUpdateVersions = new Set();
   const bridge = /** @type {any} */ (window).CodexConductorBridge;
 
   function t(key) {
@@ -176,6 +200,52 @@
       opts.push(`<option value="${esc(m.id)}" ${preferred === m.id ? "selected" : ""}>${esc(m.id)}</option>`);
     }
     return `<label class="cs-field-inline"><span>${esc(t("model"))}</span><select class="cs-select" id="cs-model">${opts.join("")}</select></label>`;
+  }
+
+  function tierDisplayName(id, fallbackName) {
+    if (id === "priority") return t("tierFast");
+    if (id === "ultrafast") return t("tierUltrafast");
+    if (id === "flex") return t("tierFlex");
+    if (id === "standard") return t("tierStandard");
+    return fallbackName || id;
+  }
+
+  function renderTierSelect(settings) {
+    const preferredTier = (settings && settings.preferredServiceTier) || "";
+    const preferredModel = (settings && settings.preferredModel) || "";
+    const merged = (modelsState && Array.isArray(modelsState.models)) ? modelsState.models : [];
+    const modelInfo = preferredModel
+      ? (merged.find((m) => m && m.id === preferredModel && m.source !== "external") || null)
+      : (merged.find((m) => m && m.isDefault && m.source !== "external") || null);
+    const rawTiers = modelInfo
+      ? (Array.isArray(modelInfo.serviceTiers) ? modelInfo.serviceTiers : [])
+      : [{ id: "priority", name: "Fast" }, { id: "ultrafast", name: "Ultrafast" }, { id: "flex", name: "Flex" }];
+    const opts = [
+      `<option value="" ${preferredTier === "" ? "selected" : ""}>${esc(t("tierAuto"))}</option>`,
+      `<option value="standard" ${preferredTier === "standard" ? "selected" : ""}>${esc(t("tierStandard"))}</option>`,
+    ];
+    const seen = new Set(["", "standard"]);
+    for (const tier of rawTiers) {
+      if (!tier || !tier.id || seen.has(tier.id) || !PERSISTABLE_SERVICE_TIERS.has(tier.id)) continue;
+      seen.add(tier.id);
+      opts.push(`<option value="${esc(tier.id)}" ${preferredTier === tier.id ? "selected" : ""}>${esc(tierDisplayName(tier.id, tier.name))}</option>`);
+    }
+    if (preferredTier && !seen.has(preferredTier)) {
+      opts.push(`<option value="${esc(preferredTier)}" selected>${esc(tierDisplayName(preferredTier))} (${esc(t("tierUnsupported"))})</option>`);
+    }
+    return `<label class="cs-field-inline"><span>${esc(t("speedTier"))}</span><select class="cs-select" id="cs-tier">${opts.join("")}</select></label>`;
+  }
+
+  function renderUpdateBar() {
+    const uc = snapshot && snapshot.updateCheck;
+    if (!uc || !uc.updateAvailable || !uc.latestVersion || dismissedUpdateVersions.has(uc.latestVersion)) return "";
+    const safeUrl = typeof uc.releaseUrl === "string" && /^https:\/\//i.test(uc.releaseUrl) ? uc.releaseUrl : "";
+    return `
+      <div class="cs-update-bar">
+        <span>${esc(t("updateAvailable").replace("{latest}", uc.latestVersion))}${safeUrl ? ` · <a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(t("viewRelease"))}</a>` : ""}</span>
+        <button class="cs-btn" id="cs-dismiss-update" title="Dismiss">×</button>
+      </div>
+    `;
   }
 
   function normWsPath(p) {
@@ -279,12 +349,15 @@
         <div class="cs-badges">
           <span class="cs-badge role">${esc(task.roleLabel || task.role)}</span>
           <span class="cs-badge ${statusCls}">${esc(task.phase || task.status)}</span>
+          ${task.reworkRound > 0 ? `<span class="cs-badge role">${esc(t("reworkRound").replace("{n}", String(task.reworkRound)))}</span>` : ""}
           ${task.reusedSession ? `<span class="cs-badge ok">${esc(t("reusedSession"))}</span>` : ""}
           ${task.worktree ? `<span class="cs-badge wt">worktree</span>` : ""}
           ${task.provider ? `<span class="cs-badge">${esc(task.provider)}</span>` : ""}
           ${task.model ? `<span class="cs-badge">${esc(task.model)}</span>` : ""}
+          ${task.serviceTier ? `<span class="cs-badge ${task.serviceTierDegraded ? "err" : "wt"}">${esc(task.serviceTier)}</span>` : ""}
           <span class="cs-badge">${esc(fmtDur(task))}</span>
         </div>
+        ${task.serviceTierWarning ? `<div class="cs-warn-callout">${esc(task.serviceTierWarning)}</div>` : ""}
         ${task.codexThreadId ? `
           <div class="cs-copy-row">
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(task.codexThreadId)}</span>
@@ -361,7 +434,7 @@
             <div class="cs-head-meta">
               <div class="cs-title-row">
                 <span class="cs-title">${esc(t("title"))}</span>
-                <span class="cs-ver">v${esc((snapshot && snapshot.version) || "0.7.0")}</span>
+                <span class="cs-ver">v${esc((snapshot && snapshot.version) || "0.8.0")}</span>
               </div>
               <span class="cs-phase">${esc(phaseLabel)}</span>
             </div>
@@ -385,8 +458,11 @@
           <div class="cs-deck-row">
             ${renderProviderSelect(health, settings)}
             ${renderModelSelect(settings)}
+            ${renderTierSelect(settings)}
           </div>
         </div>
+        ${renderUpdateBar()}
+        ${tierSaveError ? `<div class="cs-banner" role="alert">${esc(tierSaveError)}</div>` : ""}
         ${offlineMsg ? `<div class="cs-banner">${esc(offlineMsg)}</div>` : ""}
         ${workersStrip}
         <div class="cs-body">${renderBody(task)}</div>
@@ -407,6 +483,38 @@
 
     const modSel = document.getElementById("cs-model");
     if (modSel) modSel.onchange = () => void bridge.setModel({ model: /** @type {HTMLSelectElement} */ (modSel).value });
+
+    const tierSel = document.getElementById("cs-tier");
+    if (tierSel) {
+      tierSel.onchange = async () => {
+        const nextVal = /** @type {HTMLSelectElement} */ (tierSel).value;
+        try {
+          const res = await bridge.setModel({ serviceTier: nextVal });
+          if (res && res.isError) {
+            tierSaveError = (Array.isArray(res.content) && res.content[0] && res.content[0].text) || "Failed to save speed tier.";
+            render();
+            return;
+          }
+          if (tierSaveError) {
+            tierSaveError = "";
+            render();
+          }
+        } catch (err) {
+          tierSaveError = (err && err.message) || "Failed to save speed tier.";
+          render();
+        }
+      };
+    }
+
+    const dismissUpdate = document.getElementById("cs-dismiss-update");
+    if (dismissUpdate) {
+      dismissUpdate.onclick = () => {
+        if (snapshot && snapshot.updateCheck && snapshot.updateCheck.latestVersion) {
+          dismissedUpdateVersions.add(snapshot.updateCheck.latestVersion);
+          render();
+        }
+      };
+    }
 
     const clearBtn = document.getElementById("cs-clear");
     if (clearBtn) clearBtn.onclick = () => void bridge.clearFinished();
@@ -470,8 +578,16 @@
       lang = /^zh/i.test(evt.locale) ? "zh" : "en";
       render();
     } else if (evt.type === "snapshot") {
+      const nextProv = (evt.data && evt.data.settings && evt.data.settings.preferredProvider) || "";
+      const providerChanged = lastKnownProvider !== null && nextProv !== lastKnownProvider;
+      lastKnownProvider = nextProv;
       snapshot = evt.data;
-      if (evt.data && evt.data.models && !modelsState) modelsState = evt.data.models;
+      if (providerChanged) {
+        modelsState = evt.data && evt.data.models ? evt.data.models : null;
+        if (!modelsState) void bridge.getModels(true);
+      } else if (evt.data && evt.data.models && !modelsState) {
+        modelsState = evt.data.models;
+      }
       if (!didFetchModels) {
         didFetchModels = true;
         void bridge.getModels(false);

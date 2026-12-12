@@ -235,6 +235,73 @@ body {
   color: var(--cc-danger);
 }
 
+.cc-btn-warn {
+  border-color: rgba(251, 191, 36, 0.48);
+  background: rgba(251, 191, 36, 0.14);
+  color: var(--cc-warning);
+}
+
+.cc-update-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 16px;
+  background: rgba(56, 189, 248, 0.1);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.28);
+  font-size: 11.5px;
+  color: var(--cc-text);
+}
+
+.cc-update-bar a {
+  color: var(--cc-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.cc-update-bar a:hover {
+  text-decoration: underline;
+}
+
+.cc-update-dismiss {
+  padding: 1px 7px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.cc-warn-callout {
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(251, 191, 36, 0.42);
+  background: rgba(251, 191, 36, 0.1);
+  color: var(--cc-warning);
+  font-size: 11.5px;
+}
+
+.cc-rework-card {
+  border-color: rgba(251, 191, 36, 0.4);
+  background: rgba(251, 191, 36, 0.05);
+}
+
+.cc-rework-item {
+  border: 1px solid var(--cc-border);
+  border-radius: 8px;
+  background: var(--cc-bg);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+}
+
+.cc-rework-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .cc-select {
   appearance: auto;
   border: 1px solid var(--cc-border);

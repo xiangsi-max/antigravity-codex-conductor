@@ -16,6 +16,7 @@
   let inFlight = 0;
   let hostCapabilities = {};
   let selectedTaskId = "";
+  let selectionGeneration = 0;
   let hasLocalTaskSelection = false;
   let pollTimer = 0;
   let currentPollMs = 8000;
@@ -98,6 +99,7 @@
   function updateSelectedTaskId(taskId) {
     if (taskId === selectedTaskId) return;
     selectedTaskId = taskId;
+    selectionGeneration += 1;
     if (snapshotRequestPending) snapshotRefreshQueued = true;
   }
 
@@ -178,7 +180,7 @@
     try {
       const init = await rpcRequest("ui/initialize", {
         protocolVersion: PROTOCOL_VERSION,
-        appInfo: { name: "codex-conductor", version: "0.7.2" },
+        appInfo: { name: "codex-conductor", version: "0.8.0" },
         appCapabilities: {},
       });
       if (init && typeof init === "object") {
@@ -218,7 +220,10 @@
     connect: connectHost,
     refresh: refreshSnapshot,
     setSelectedTaskId(id, { fromSnapshot = false } = {}) {
-      if (!fromSnapshot) hasLocalTaskSelection = true;
+      if (!fromSnapshot) {
+        hasLocalTaskSelection = true;
+        selectionGeneration += 1;
+      }
       updateSelectedTaskId(String(id || ""));
     },
     getCapabilities() {
@@ -236,7 +241,12 @@
       const sc = await callServerTool("codex_ui_set_provider", {
         provider: provider || "auto",
       });
-      if (sc) emit({ type: "snapshot", data: sc });
+      if (sc && !sc.isError) {
+        emit({ type: "models", data: null });
+        emit({ type: "snapshot", data: sc });
+        void this.getModels(true);
+      }
+      return sc;
     },
     async setCollabMode(enabled) {
       const sc = await callServerTool("codex_ui_set_collab_mode", {
@@ -250,7 +260,25 @@
     },
     async setModel(patch) {
       const sc = await callServerTool("codex_ui_set_model", patch || {});
-      if (sc) emit({ type: "snapshot", data: sc });
+      if (sc && !sc.isError) emit({ type: "snapshot", data: sc });
+      return sc;
+    },
+    async reworkTask(args) {
+      const submitSelectionGen = selectionGeneration;
+      const sc = await callServerTool("codex_ui_rework", args || {});
+      if (sc && !sc.isError && sc.selectedTaskId) {
+        if (selectionGeneration === submitSelectionGen) {
+          hasLocalTaskSelection = true;
+          updateSelectedTaskId(String(sc.selectedTaskId));
+          if (Array.isArray(sc.tasks)) {
+            emit({ type: "snapshot", data: sc });
+          } else {
+            void refreshSnapshot();
+          }
+        } else {
+          void refreshSnapshot();
+        }
+      }
       return sc;
     },
     async manageSession(args) {

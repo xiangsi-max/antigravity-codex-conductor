@@ -10,10 +10,11 @@
 [![GitHub Stars](https://img.shields.io/github/stars/xiangsi-max/antigravity-codex-conductor?style=flat&color=38bdf8)](https://github.com/xiangsi-max/antigravity-codex-conductor/stargazers)
 [![CI](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml/badge.svg)](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/antigravity-codex-conductor?color=cb3837&logo=npm)](https://www.npmjs.com/package/antigravity-codex-conductor)
-[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.7.2-6366f1.svg)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xiangsi-max%2Fantigravity-codex-conductor/versions/latest)
+[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.8.0-6366f1.svg)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xiangsi-max%2Fantigravity-codex-conductor/versions/latest)
 [![Glama MCP Server](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor/badges/score.svg)](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor)
 
-**Antigravity 总控验收，Codex 沙箱干活（Antigravity conducts, Codex works）—— 支持双方会话需求自动共享、插件内一键切换模型与省额缓存复用。** 零运行时依赖的 Antigravity 原生插件、双引擎 MCP 编排器（`codex app-server --stdio` + `codex exec`）、多模型源路由器（Magpie / CC Switch / DeepSeek / OpenRouter / Ollama）、官方额度监控以及全新 `v0.7.2` 舒适双端控制台。  
+**默认开启 Quota-Saver 省额架构，双 Agent 协同反而更省配额** —— 通过热线程 Prompt Cache 自动复用（`reusedSession`）、轻量只读 `codex_ask` 分层路由至 `fastModel`、`4 KB`（`4,000` 字符上限）精简交接摘要，以及 `14` 个 `visibility: ["app"]` 零 Token 控制台轮询工具，从机制上压缩 Antigravity 与 Codex 的综合消耗。Antigravity 负责总控与验收，Codex 在 `--worktree` 隔离沙箱里落地实现，支持 `codex_rework` 一键打回返工、模型感知 `service_tier` 速度档位（标准 / `Fast` / `Ultrafast`）、**0 运行时依赖**（`Node >= 18`，33 个 MCP 工具，`codex app-server --stdio` + `codex exec` 双引擎）。
+
 **一行命令安装**：`git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git ~/.gemini/config/plugins/codex-conductor`  
 **查看演示**：[实时动态演示与界面预览 →](#demo)
 
@@ -41,11 +42,16 @@
 
 ---
 
-## `v0.7.2` 核心升级亮点
+## `v0.8.0` 核心升级亮点
+
+### 验收一键返工、模型感知 `service_tier` 速度档位与静默更新检查（`v0.8.0`）
+- **验收打回一键返工闭环（`codex_rework` + `codex_ui_rework`）**：评审不通过时无需手工拼 Prompt，传入 `taskId` 与结构化 `findings` / 自由文本 `feedback`（或 `reviewTaskId` 自动拉取评审意见），即可自动组装含原目标、问题清单与自测要求的返工指令并续跑原线程；返工轮次（`reworkRound`）与每轮意见历史（`reworkHistory`）持久化落盘；对运行中/已取消/无线程任务返回明确 `isError: true`。控制台任务详情与评审卡片内均内置可编辑「打回返工」抽屉。
+- **模型感知 `service_tier` 速度档位**：`AppServerClient.listModels` 自动解析每个模型的 `serviceTiers` 与 `defaultServiceTier`；支持在设置 / `codex_set_model` / 控制台与侧边栏下拉配置全局默认档位，并在 `codex_dispatch`、`codex_ask`、`codex_resume`、`codex_fork`、`codex_review`、`codex_rework` 中按次覆写（`fast` 自动映射至 `priority`）。显式传入非法或当前模型不支持的档位会在本地拦截报错并列出可用档位；全局默认遇到不兼容模型时显式降级为标准档并在返回文本与界面清晰提示。
+- **非打扰静默更新检查**：启动时异步请求 GitHub Releases 最新版本，6 小时结果缓存于 `<dataDir>/update-check.json`，断网或限流静默失败零阻塞；有新版时在 Console/Sidebar 顶部显示一条可关闭提示，`codex_doctor` 与 `--doctor` 附带当前/最新版本对比；设置 `CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK=1` 可完全关闭。
+- **33 个 MCP 工具（19 个模型可见 + 14 个控制台专用）**：延续 Glama TDQS 四段结构化描述与精确 `annotations` 标注（`title` 33/33、`openWorldHint: true` 11 个联网工具、`destructiveHint: true` 14 个变更工具）。
 
 ### `v0.7.1`–`v0.7.2` 工具定义质量升级与官方分发上线
-- **全部 31 个 MCP 工具定义重写（`v0.7.1` → `v0.7.2`）**：补齐全部 151 个参数语义与精准 `annotations`（`title` 31/31、`openWorldHint` 9 个联网工具、`destructiveHint` 12 个变更工具），并在 `v0.7.2` 零破坏性重构 11 个低分工具的 `Behavior` / `Parameters` / `Returns` 结构化说明；`v0.7.1` 已在 [Glama TDQS](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor) 达成 **31 个工具全 A 级、平均 4.6/5**（`v0.7.2` 已发布 Release 等待重评）。
-- **npm 与官方 MCP Registry 同步上线**：已发布 [`antigravity-codex-conductor@0.7.2`](https://www.npmjs.com/package/antigravity-codex-conductor)（支持 `npx -y antigravity-codex-conductor` 直接运行），并正式收录于 [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xiangsi-max%2Fantigravity-codex-conductor/versions/latest)（`io.github.xiangsi-max/antigravity-codex-conductor`）。
+- **原有 31 个 MCP 工具在 [Glama TDQS](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor) 达成全 A 级（`v0.7.2` 平均 4.7/5）**，并已全量收录至 [`npm`](https://www.npmjs.com/package/antigravity-codex-conductor) 与 [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xiangsi-max%2Fantigravity-codex-conductor/versions/latest)（`io.github.xiangsi-max/antigravity-codex-conductor`）。
 
 ### 共享会话连续性 & 插件内一键模型切换
 - **需求与共识自动共享（`SharedSessionStore` + `codex_sync_context`）**：Antigravity 自动同步工作区目标、已达成架构决策与约束，在调起 Codex 时自动注入 `[Shared Antigravity × Codex Session Context]`，也可在总览页「共享会话简报」卡片内直接编辑，确保 Codex 始终清楚最新要求。
@@ -66,22 +72,20 @@
 
 ---
 
-## 能力对比：为什么选择 Codex Conductor `v0.7.2`？
+## 能力对比：为什么选择 Codex Conductor `v0.8.0`？
 
-| 维度 | **Codex Conductor `v0.7.2`** | 直接使用 Codex CLI | 普通单 Worker MCP 包装器 |
-| :--- | :--- | :--- | :--- |
-| **Antigravity 原生插件** | 内置 `plugin.json`、`hooks.json` 与 Skills，零配置自动发现 | 无 | 需手动改 `mcp_config.json` 并复制规则 |
-| **Antigravity × Codex 会话共享** | 按工作区持久化目标/决策/约束简报 + 自动热线程接力 | 各自隔离上下文 | 单次提示词无状态 |
-| **插件内一键切换模型** | 侧边栏 + 控制台双端下拉直选 + `✓ 当前默认` / `⚡ 快问` + `codex_set_model` | 需改 config 或传参 | 普遍不支持界面切换 |
-| **省额协同机制** | 热缓存复用 + 快问分层路由 + 4 KB 交接压缩 + 实时省额效率 KPI | 需手工控制 | 每次全量重复发上下文 |
-| **官方协议安全核验** | 严格官方 CLI 驱动 + 界面与 `--doctor` 显式审计状态 | 官方 CLI | 实现参差不齐 |
-| **双引擎混合驱动** | 常驻 `codex app-server --stdio`（查额度/模型/线程）**+** 隔离 `codex exec` 执行 | 纯命令行调用 | 仅 `app-server` 或仅 `exec` |
-| **`--worktree` 真并发** | 原生支持多 `--worktree` 并发派单与 `codex_wait` (`all`/`any`) **+** 同仓写锁 | 需人工开多个终端 | 同仓库普遍只支持串行 |
-| **线程 `resume` & `fork`** | 原生线程接力 + 分叉 A/B 探索 + 线程归档/重置面板 | CLI 子命令 | 多数缺少 `fork` 编排 |
-| **结构化跨模型代码审查** | 专属 `codex_review`（`--output-schema`）+ 面板行级漏洞表 | 人工写提示词 | 仅通用只读问答文本 |
-| **任务前后 Git Delta 审计** | 指纹前后对比（支持 `-z --no-renames`、空仓首提交与 UTF-8 截断修复） | 看全仓 `git diff` | 各自实现不一 |
-| **Magpie / CC Switch / 自定义中转** | 原生读 `~/.codex/config.toml` 多通道 + 本地端口 `ms` 测速 + 自动补 `NO_PROXY` | 手动传参 | 偏重官方客户端登录 |
-| **运行时依赖与构建** | **0 个 npm 依赖**，前后端免安装免编译直接运行（`Node >= 18`） | 无 | 前端通常需 `npm run build` |
+| 维度 | **Codex Conductor `v0.8.0`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | 直接使用 Codex CLI | 普通单 Worker MCP 包装器 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Antigravity 原生插件** | 内置 `plugin.json`、`hooks.json` 与 Skills，零配置自动发现 | Antigravity 原生监工插件，支持零打扰隐身模式 | 无 | 需手动改 `mcp_config.json` 并复制规则 |
+| **Quota-Saver 省额架构** | 热线程缓存复用 + `fastModel` 分层路由 + `4 KB` 交接压缩 + `0 Token` 控制台轮询 + 实时省额 KPI | 侧重任务书派发与监工验收流程 | 需手工控制 | 每次全量重复发上下文 |
+| **共享上下文与协作** | 按工作区持久化目标/决策/约束简报 + 自动热线程接力 | 协作黑板（置顶契约 + 异步留言） | 各自隔离上下文 | 单次提示词无状态 |
+| **验收打回返工闭环** | `codex_rework` + `codex_ui_rework` + 评审结果可编辑返工抽屉 + 轮次历史落盘 | 一键「抽鞭子」打回返工闭环 | 人工 `codex exec resume` | 需人工重新拼 Prompt |
+| **`service_tier` 速度档位** | 模型感知本地校验（`fast` 映射 `priority`、`ultrafast`、`flex`）+ 不兼容全局默认降级提示 + UI 切换 | 原生 `service_tier` 速度档位选择 | `-c service_tier=...` 参数 | 较少暴露 |
+| **执行引擎与任务运行** | 双引擎：常驻 `codex app-server --stdio` **+** 隔离 `codex exec`（`--worktree` 真并发 + 同仓写锁） | 抗热重载独立 Runner + 本地 CLI / app-server 集成 | 纯命令行调用 | 仅 `app-server` 或仅 `exec` |
+| **多通道与外部模型路由** | `~/.codex/config.toml` 多通道切换（Magpie / CC Switch）+ 外部 `codex_ask` 路由（DeepSeek / OpenRouter / Ollama）+ TCP `ms` 测速 | 官方本地 Codex CLI / Desktop 集成 | 手动传参 | 偏重官方客户端登录 |
+| **跨模型评审与 Diff 审计** | 专属 `codex_review`（`--output-schema`）+ 行级漏洞表 + 任务前后 Git Delta 精准审计 | 多轮 Markdown 评估与 Diff 查看 | 人工写提示词 | 仅通用只读问答文本 |
+| **静默更新检查** | 6 小时缓存非阻塞 GitHub Releases 检查 + 顶部提示条 + `--doctor` 版本对比（可 env 彻底关闭） | 内置静默更新检查 | 手动 `codex update` | 较少内置 |
+| **分发与运行时依赖** | **0 npm 运行时依赖**（`Node >= 18`），npm `npx`、官方 MCP Registry 与 Glama 全 A 收录（33 工具） | GitHub 插件安装 | 原生二进制 | 前端通常需编译构建 |
 
 ---
 
@@ -90,7 +94,7 @@
 ```mermaid
 flowchart LR
   U[用户] --> AGY[Antigravity 总控]
-  AGY -->|MCP stdio · 31 个工具| MCP[Codex Conductor MCP Server]
+  AGY -->|MCP stdio · 33 个工具| MCP[Codex Conductor MCP Server]
   MCP <-->|共享需求简报 + 热线程| SESS[SharedSessionStore]
   MCP <-->|常驻 JSON-RPC| APP[codex app-server --stdio]
   APP -->|5h/周额度 · 模型矩阵 · 线程管控| UI[状态侧边栏 + 5 标签控制台]
@@ -154,32 +158,33 @@ node src/server.js --doctor
 
 ---
 
-## MCP 工具与界面一览（共 31 个工具）
+## MCP 工具与界面一览（共 33 个工具）
 
-### 模型可调用工具（18 个）
+### 模型可调用工具（19 个）
 | 工具名 | 作用 |
 | :--- | :--- |
-| `codex_doctor` | 全面体检 Codex 二进制、双引擎能力、`safetyAudit` 合规核验、Git、鉴权、中转延迟与设置 |
+| `codex_doctor` | 全面体检 Codex 二进制、双引擎能力、`safetyAudit` 合规核验、缓存版本更新对比、Git、鉴权、中转延迟与设置 |
 | `codex_set_collab_mode` | 开启或关闭「双 Agent 协作模式」（关闭即 Antigravity 单兵模式） |
 | `codex_set_provider` | 切换持久化的默认 Codex `model_provider`（如 `magpie`、`custom` 或 `auto` 跟随 CC Switch） |
-| `codex_set_model` | 一键切换并持久化默认 Codex `model`、省额 `fastModel` 与 `reasoningEffort` |
+| `codex_set_model` | 一键切换并持久化默认 Codex `model`、省额 `fastModel`、`reasoningEffort` 与 `serviceTier` 速度档位 |
 | `codex_sync_context` | 在 Antigravity 与 Codex 间同步共享 `goal`、决策 `decisions` 与约束 `constraints` |
-| `codex_list_models` | 合并枚举 Codex `app-server` 模型与已启用的外部模型（如 `deepseek/deepseek-reasoner`） |
-| `codex_ask` | 快同步 + 异步降级只读问答/评审（支持省额 `fastModel` 与共享会话接力） |
-| `codex_dispatch` | 异步派发 `codex exec` Worker，支持角色预设、`--worktree`、`idleTimeoutMs` 与共享上下文注入 |
+| `codex_list_models` | 合并枚举 Codex `app-server` 模型（含可用 `serviceTiers`）与已启用的外部模型（如 `deepseek/deepseek-reasoner`） |
+| `codex_ask` | 快同步 + 异步降级只读问答/评审（支持省额 `fastModel`、`serviceTier` 与共享会话接力） |
+| `codex_dispatch` | 异步派发 `codex exec` Worker，支持角色预设、`--worktree`、`serviceTier`、`idleTimeoutMs` 与共享上下文注入 |
 | `codex_wait` | 事件驱动等待一个或多个 `taskIds`（`all` / `any`） |
-| `codex_resume` | 续跑已有 Codex 线程（`codex exec resume`） |
-| `codex_fork` | 分叉已有 Codex 线程（`codex exec fork`）探索 A/B 方案 |
-| `codex_review` | 跨模型独立代码评审（`structured` 结构化 JSON Schema 或原生 `uncommitted` / `base` / `commit`） |
-| `codex_status` | 查询任务实时 `phase`、Thread ID、`gitDelta`、事件流、交接摘要与作用域 Diff |
+| `codex_resume` | 续跑已有 Codex 线程（`codex exec resume`），支持 `serviceTier` 覆写 |
+| `codex_fork` | 分叉已有 Codex 线程（`codex exec fork`）探索 A/B 方案，支持 `serviceTier` 覆写 |
+| `codex_review` | 跨模型独立代码评审（`structured` 结构化 JSON Schema 或原生 `uncommitted` / `base` / `commit`），支持 `serviceTier` |
+| `codex_rework` | 验收打回已完成任务并在原线程按结构化问题列表/意见返工重做，持久化记录返工轮次与意见历史 |
+| `codex_status` | 查询任务实时 `phase`、Thread ID、`serviceTier`、返工轮次、`gitDelta`、事件流、交接摘要与作用域 Diff |
 | `codex_list_tasks` | 查看当前与历史任务队列 |
 | `codex_cancel` | 终止运行中的 Codex 进程树 |
 | `codex_manage_threads` | 列出 `app-server` 持久化线程与本地会话、归档线程、清理指定项目历史或重启 `app-server` |
 | `codex_open_status` | 打开极简右侧实时 **Codex 状态栏**（`ui://codex-conductor/sidebar.html`） |
 | `codex_open_console` | 打开 5 标签页 **Codex Conductor 全局控制台**（`ui://codex-conductor/console.html`） |
 
-### 控制台专用工具（13 个，`visibility: ["app"]`，零 Token 消耗）
-- `codex_ui_snapshot`、`codex_ui_cancel_task`、`codex_ui_clear_finished`、`codex_ui_set_provider`、`codex_ui_set_collab_mode`、`codex_ui_set_model`、`codex_ui_session`、`codex_ui_update_settings`、`codex_ui_clear_telemetry`、`codex_ui_quota`、`codex_ui_models`、`codex_ui_providers`、`codex_ui_threads`
+### 控制台专用工具（14 个，`visibility: ["app"]`，零 Token 消耗）
+- `codex_ui_snapshot`、`codex_ui_cancel_task`、`codex_ui_clear_finished`、`codex_ui_set_provider`、`codex_ui_set_collab_mode`、`codex_ui_set_model`、`codex_ui_rework`、`codex_ui_session`、`codex_ui_update_settings`、`codex_ui_clear_telemetry`、`codex_ui_quota`、`codex_ui_models`、`codex_ui_providers`、`codex_ui_threads`
 
 ---
 
@@ -192,7 +197,8 @@ node src/server.js --doctor
 | `CODEX_EPHEMERAL` | `0` | 设为 `1` 时默认传递 `--ephemeral` |
 | `CODEX_TELEMETRY` | `1` | 设为 `0` 时关闭 `<dataDir>/telemetry.jsonl`（`PLUGIN_DATA/telemetry.jsonl`）本地统计 |
 | `CODEX_TELEMETRY_CONTENT` | `1` | 设为 `0` 时从本地统计日志中脱敏任务标题 |
-| `CODEX_OPEN_WORLD_HINT` | `1` | 9 个联网/外部调用工具默认声明 `openWorldHint: true`；设为 `0` / `false` / `no` 可在严格沙箱客户端下强制全部声明为 `false` |
+| `CODEX_OPEN_WORLD_HINT` | `1` | 11 个联网/外部调用工具默认声明 `openWorldHint: true`；设为 `0` / `false` / `no` 可在严格沙箱客户端下强制全部声明为 `false` |
+| `CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK` | `0` | 设为 `1`（或 `true` / `yes`）可彻底关闭 6 小时缓存的 GitHub Releases 静默更新检查 |
 
 ---
 
@@ -200,7 +206,7 @@ node src/server.js --doctor
 
 **和直接用 Codex CLI 有什么区别？**
 
-Codex Conductor 是原生 Antigravity MCP 插件，提供 31 个工具、`hooks.json` 中的协作开关，以及 MCP App 侧栏和五标签页控制台。在此基础上，它通过 `SharedSessionStore` 和热线程自动恢复提供按工作区共享的目标、决策与约束简报，支持并行 `--worktree` worker 与同仓原地写任务的写锁串行化，执行 Git Delta 前后审计，提供结构化跨模型 `codex_review`、界面一键切换模型与 provider，以及省额模式（Quota-Saver），包括 `fastModel`、热缓存复用、4,000 字符精简交接和零 Token 的 `visibility: ["app"]` 界面轮询。
+Codex Conductor 是原生 Antigravity MCP 插件，提供 33 个工具、`hooks.json` 中的协作开关，以及 MCP App 侧栏和五标签页控制台。在此基础上，它通过 `SharedSessionStore` 和热线程自动恢复提供按工作区共享的目标、决策与约束简报，支持并行 `--worktree` worker 与同仓原地写任务的写锁串行化，执行 Git Delta 前后审计，提供结构化跨模型 `codex_review`、一键验收返工（`codex_rework` + `codex_ui_rework`）、模型感知 `service_tier` 速度档位、界面一键切换模型与 provider，以及省额模式（Quota-Saver），包括 `fastModel`、热缓存复用、4,000 字符精简交接和零 Token 的 `visibility: ["app"]` 界面轮询。
 
 **需要什么账号或订阅？**
 
@@ -216,7 +222,9 @@ Windows 是一等 CI 测试目标，与 `ubuntu-latest`、`macos-latest` 一起�
 
 **数据会不会离开本机？API Key 怎么存？**
 
-插件没有运行时依赖，没有自有云后端，也不会向作者或任何第三方服务器发送遥测。任务、设置、共享简报和可选的本地遥测（`telemetry.jsonl`，可用 `CODEX_TELEMETRY=0` 禁用）都保存在本地 `PLUGIN_DATA`，默认目录为 `~/.gemini/codex-conductor-data`。
+插件没有运行时依赖，没有自有云后端，也不会向作者或任何第三方服务器发送遥测。任务、设置、共享简报、更新检查缓存（`update-check.json`）和可选的本地遥测（`telemetry.jsonl`，可用 `CODEX_TELEMETRY=0` 禁用）都保存在本地 `PLUGIN_DATA`，默认目录为 `~/.gemini/codex-conductor-data`。
+
+除你主动调用的模型/通道流量外，插件自身发起的**唯一外网请求**是一次可选、非阻塞的 GitHub Releases 最新版本查询（`GET https://api.github.com/repos/xiangsi-max/antigravity-codex-conductor/releases/latest`），结果按 6 小时缓存在本地，不携带任何用户或工作区信息，断网或触发限流时静默失败，并可通过环境变量 `CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK=1` 完全关闭。
 
 模型流量，包括提示词、diff 和代码片段，只会发送到你配置的 Codex CLI 后端、relay 或外部 provider。本地 Ollama 的请求留在本机，云端端点会收到发送给它们的模型请求。Codex CLI 凭据保留在 `~/.codex/auth.json`、`~/.codex/config.toml` 或环境变量中，不会回显到提示词。通过 Conductor 界面填写的可选外部 provider API Key 保存在本地 `<dataDir>/providers.json`，在 POSIX 上以 `0o600` 写入（在 Windows 上继承用户目录的默认文件系统权限）。它们在界面和工具输出中始终以 `sk-***xxxx` 掩码显示，也不会发送到 LLM 提示词。
 

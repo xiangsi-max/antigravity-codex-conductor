@@ -9,7 +9,7 @@ const { execFileSync } = require("node:child_process");
 
 const { TaskStore } = require("../src/store");
 const { TelemetryStore } = require("../src/telemetry");
-const { SharedSessionStore } = require("../src/shared-session");
+const { SharedSessionStore, normalizeSessionKey } = require("../src/shared-session");
 const { ExternalProviderStore } = require("../src/external-providers");
 const { TaskManager, mergeLocalNoProxy } = require("../src/task-manager");
 const { resolveRoleOptions } = require("../src/roles");
@@ -66,6 +66,355 @@ test("TaskManager native review rejects custom criteria and launches plain scope
     assert.deepEqual(cfg.cliArgs.slice(5), flags);
     assert.equal(cfg.stdinText, "");
   }
+});
+
+test("TaskManager resolves service tiers, aliases fast, and degrades unsupported defaults", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-tier-"));
+  const store = new TaskStore({ dataDir: path.join(tmpDir, "data") });
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "cc-tier-cwd-"));
+  const captured = [];
+  const models = [
+    { id: "gpt-5.3-codex", serviceTiers: [{ id: "priority", name: "Fast" }, { id: "ultrafast", name: "Ultrafast" }] },
+    { id: "o3", serviceTiers: [] },
+  ];
+  const manager = new TaskManager({
+    store,
+    appServerClient: {
+      getCachedModels: () => ({ provider: null, models }),
+      listModels: async () => ({ ok: true, models }),
+    },
+  });
+  manager._spawnTask = async (cfg) => { captured.push(cfg); return { ...cfg, status: "running", createdAt: new Date().toISOString(), taskId: cfg.taskId }; };
+  const base = { prompt: "hello", cwd, reuseSession: false };
+  for (const tier of ["fast", "priority", "ultrafast"]) {
+    const task = await manager.dispatch({ ...base, model: "gpt-5.3-codex", serviceTier: tier });
+    const expected = tier === "fast" ? "priority" : tier;
+    assert.ok(captured.at(-1).cliArgs.includes(`service_tier="${expected}"`));
+    assert.equal(task.requestedServiceTier, expected);
+  }
+  await assert.rejects(manager.dispatch({ ...base, model: "o3", serviceTier: "ultrafast" }), /Available service tiers: standard \(default\), auto/);
+  await assert.rejects(manager.dispatch({ ...base, model: "gpt-5.3-codex", serviceTier: "bogus" }), /Available service tiers:/);
+
+  store.updateSettings({ preferredServiceTier: "ultrafast" });
+  const globalTask = await manager.dispatch({ ...base, model: "gpt-5.3-codex" });
+  assert.equal(globalTask.serviceTier, "ultrafast");
+  assert.ok(captured.at(-1).cliArgs.includes('service_tier="ultrafast"'));
+  await manager.dispatch({ ...base, model: "gpt-5.3-codex", serviceTier: "standard" });
+  assert.ok(captured.at(-1).cliArgs.includes('service_tier="default"'));
+  await manager.dispatch({ ...base, model: "gpt-5.3-codex", serviceTier: "auto" });
+  assert.ok(!captured.at(-1).cliArgs.some((arg) => arg.includes("service_tier=")));
+  const degraded = await manager.dispatch({ ...base, model: "o3" });
+  assert.equal(degraded.serviceTierDegraded, true);
+  assert.match(degraded.serviceTierWarning, /degraded to standard/);
+  assert.ok(captured.at(-1).cliArgs.includes('service_tier="default"'));
+  assert.match(captured.at(-1).serviceTierWarning, /degraded to standard/);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.rmSync(cwd, { recursive: true, force: true });
+});
+
+test("TaskManager rework resumes source thread, builds feedback prompt, and persists history", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-rework-"));
+  const store = new TaskStore({ dataDir: path.join(tmpDir, "data") });
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "cc-rework-cwd-"));
+  const source = store.putTask({ taskId: "source", kind: "exec", status: "completed", codexThreadId: "thread-source", title: "Original work", promptSummary: "Build original goal", cwd, model: "gpt-5.3-codex", role: "implementer" });
+  const review = store.putTask({ taskId: "review", status: "completed", reviewResult: { findings: [{ severity: "high", file: "src/a.js", line: 4, title: "Handle null", detail: "Throws on null", suggestion: "Guard input" }] } });
+  const captured = [];
+  const manager = new TaskManager({ store });
+  manager._spawnTask = async (cfg) => {
+    captured.push(cfg);
+    const rec = { ...cfg, status: "completed", codexThreadId: `thread-${cfg.reworkRound}`, createdAt: new Date().toISOString(), finishedAt: new Date().toISOString(), taskId: cfg.taskId, reworkHistory: [] };
+    store.putTask(rec);
+    return rec;
+  };
+  const first = await manager.rework({ taskId: source.taskId, reviewTaskId: review.taskId, feedback: "Please correct acceptance issues", serviceTier: "priority" });
+  assert.deepEqual(captured[0].cliArgs.slice(-2), ["thread-source", "-"]);
+  assert.ok(captured[0].cliArgs.includes('service_tier="priority"'));
+  assert.match(captured[0].stdinText, /Build original goal/);
+  assert.match(captured[0].stdinText, /Handle null/);
+  assert.match(captured[0].stdinText, /Please correct acceptance issues/);
+  assert.equal(first.reworkRound, 1);
+  assert.equal(first.reworkSourceReviewTaskId, "review");
+  assert.equal(store.getTask(source.taskId).reworkHistory.length, 1);
+  const second = await manager.rework({ taskId: first.taskId, feedback: "One more change" });
+  assert.equal(second.reworkRound, 2);
+  const reloaded = new TaskStore({ dataDir: path.join(tmpDir, "data") });
+  assert.equal(reloaded.getTask(source.taskId).reworkHistory.length, 2);
+  assert.equal(reloaded.getTask(source.taskId).reworkHistory[1].round, 2);
+  assert.deepEqual(reloaded.getTask(first.taskId).reworkHistory, []);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.rmSync(cwd, { recursive: true, force: true });
+});
+
+test("TaskManager rework serializes concurrent rounds, bounds persisted history, and refreshes expired model tiers", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-rework-edge-"));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "cc-rework-edge-cwd-"));
+  const store = new TaskStore({ dataDir: path.join(tmpDir, "data") });
+  const source = store.putTask({ taskId: "root", kind: "exec", status: "completed", codexThreadId: "th-root", title: "Root", promptSummary: "Goal", cwd, model: "m1", role: "implementer" });
+
+  let listCalls = 0;
+  let currentTiers = [{ id: "priority", name: "Fast" }];
+  const fakeAppClient = {
+    getCachedModels: () => ({ provider: null, models: [{ id: "m1", serviceTiers: [{ id: "ultrafast", name: "Ultrafast" }] }] }),
+    listModels: async () => {
+      listCalls += 1;
+      return { ok: true, models: [{ id: "m1", serviceTiers: currentTiers }] };
+    },
+  };
+  const manager = new TaskManager({ store, appServerClient: fakeAppClient });
+  manager._spawnTask = async (cfg) => {
+    await new Promise((r) => setTimeout(r, 15));
+    const rec = { ...cfg, status: "completed", codexThreadId: "th-root", createdAt: new Date().toISOString(), finishedAt: new Date().toISOString(), reworkHistory: [] };
+    store.putTask(rec);
+    return rec;
+  };
+
+  // Must consult listModels() rather than stale getCachedModels()
+  await assert.rejects(manager.dispatch({ prompt: "test", cwd, model: "m1", serviceTier: "ultrafast", reuseSession: false }), /Available service tiers:/);
+  assert.equal(listCalls, 1);
+  currentTiers = [{ id: "priority", name: "Fast" }, { id: "ultrafast", name: "Ultrafast" }];
+  const refreshed = await manager.dispatch({ prompt: "test", cwd, model: "m1", serviceTier: "ultrafast", reuseSession: false });
+  assert.equal(refreshed.serviceTier, "ultrafast");
+  assert.equal(listCalls, 2);
+
+  // Concurrent reworks allocate distinct rounds 1 & 2 and preserve both in root history
+  const [r1, r2] = await Promise.all([
+    manager.rework({ taskId: "root", feedback: "Concurrent A" }),
+    manager.rework({ taskId: "root", feedback: "Concurrent B" }),
+  ]);
+  assert.deepEqual([r1.reworkRound, r2.reworkRound].sort((a, b) => a - b), [1, 2]);
+  assert.equal(store.getTask("root").reworkHistory.length, 2);
+
+  // Bound persisted history at 20 entries and cap large feedback strings while rounds keep incrementing
+  for (let i = 0; i < 20; i += 1) {
+    await manager.rework({ taskId: "root", feedback: `Round feedback ${i} ` + "x".repeat(3000) });
+  }
+  const rootAfter = store.getTask("root");
+  assert.equal(rootAfter.reworkMaxRound, 22);
+  assert.equal(rootAfter.reworkHistory.length, 20);
+  assert.equal(rootAfter.reworkHistory[0].round, 3);
+  assert.equal(rootAfter.reworkHistory[19].round, 22);
+  assert.ok(rootAfter.reworkHistory[19].feedback.length <= 1250);
+  assert.deepEqual(store.getTask(r1.taskId).reworkHistory, []);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.rmSync(cwd, { recursive: true, force: true });
+});
+
+test("TaskManager rework rejects ineligible tasks and empty feedback", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-rework-reject-"));
+  const store = new TaskStore({ dataDir: path.join(tmpDir, "data") });
+  const manager = new TaskManager({ store });
+  for (const [status, thread, message] of [
+    ["running", "thread", /while it is running/],
+    ["queued", "thread", /while it is queued/],
+    ["cancelled", "thread", /Cannot rework cancelled/],
+    ["failed", "thread", /status "failed"/],
+    ["completed", null, /does not have a captured Codex threadId/],
+  ]) {
+    store.putTask({ taskId: status, status, codexThreadId: thread });
+    await assert.rejects(manager.rework({ taskId: status, feedback: "Try again" }), message);
+  }
+  store.putTask({ taskId: "empty", status: "completed", codexThreadId: "thread" });
+  await assert.rejects(manager.rework({ taskId: "empty" }), /requires nonblank feedback/);
+  await assert.rejects(manager.rework({ taskId: "empty", findings: [{ severity: "high", file: "src/a.js", line: 10 }] }), /requires nonblank feedback/);
+  store.putTask({ taskId: "eph", status: "completed", codexThreadId: "thread-eph", ephemeral: true });
+  await assert.rejects(manager.rework({ taskId: "eph", feedback: "Fix" }), /ephemeral/i);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("TaskManager rework preserves worktree cwd, enforces write lock on read-only sources, handles pruned root and failed launches", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-rework-hard-"));
+  const mainCwd = fs.mkdtempSync(path.join(tmpDir, "main-"));
+  const wtCwd = fs.mkdtempSync(path.join(tmpDir, "wt-"));
+  const store = new TaskStore({ dataDir: path.join(tmpDir, "data") });
+  const manager = new TaskManager({ store });
+  const spawnedCfgs = [];
+  let failNextWithRecord = false;
+  manager._spawnTask = async (cfg) => {
+    spawnedCfgs.push(cfg);
+    if (failNextWithRecord) {
+      failNextWithRecord = false;
+      store.putTask({ ...cfg, status: "failed", error: "Max concurrent workers", createdAt: new Date().toISOString(), finishedAt: new Date().toISOString(), reworkHistory: [] });
+      throw new Error("Max concurrent workers");
+    }
+    const rec = { ...cfg, status: "completed", codexThreadId: "th-wt", createdAt: new Date().toISOString(), finishedAt: new Date().toISOString(), reworkHistory: [] };
+    store.putTask(rec);
+    return rec;
+  };
+
+  // Worktree source prefers worktreePath; missing worktreePath errors explicitly
+  store.putTask({ taskId: "wt_ok", status: "completed", codexThreadId: "th-wt", cwd: mainCwd, worktree: true, worktreePath: wtCwd, sandbox: "read-only" });
+  const rwWt = await manager.rework({ taskId: "wt_ok", feedback: "Fix inside worktree" });
+  assert.equal(spawnedCfgs.at(-1).cwd, wtCwd);
+  assert.equal(spawnedCfgs.at(-1).sandbox, "workspace-write");
+  assert.equal(rwWt.reworkRound, 1);
+
+  store.putTask({ taskId: "wt_gone", status: "completed", codexThreadId: "th-wt2", cwd: mainCwd, worktree: true, worktreePath: path.join(tmpDir, "deleted-wt") });
+  await assert.rejects(manager.rework({ taskId: "wt_gone", feedback: "Fix" }), /no longer available/i);
+
+  // Isolated worktree task without captured worktreePath must NOT silently fall back to main checkout
+  store.putTask({ taskId: "wt_unresolved", status: "completed", codexThreadId: "th-wt3", cwd: mainCwd, worktree: true, worktreePath: null });
+  await assert.rejects(manager.rework({ taskId: "wt_unresolved", feedback: "Fix" }), /no worktreePath was captured/i);
+  const rwExplicitWt = await manager.rework({ taskId: "wt_unresolved", cwd: wtCwd, feedback: "Fix in explicit worktree" });
+  assert.equal(spawnedCfgs.at(-1).cwd, wtCwd);
+  assert.equal(rwExplicitWt.reworkRound, 1);
+
+  // Rework honors current saved preferredProvider instead of silently inheriting an old provider
+  store.updateSettings({ preferredProvider: "new-prov" });
+  store.putTask({ taskId: "old_prov_task", status: "completed", codexThreadId: "th-prov", cwd: mainCwd, provider: "old-prov" });
+  const rwProv = await manager.rework({ taskId: "old_prov_task", feedback: "Route to current provider" });
+  assert.equal(rwProv.provider, "new-prov");
+  assert.ok(spawnedCfgs.at(-1).cliArgs.includes('model_provider="new-prov"'));
+  store.updateSettings({ preferredProvider: null });
+
+  // Failed launch that persisted a task record still reserves round 2 so retry becomes round 3
+  failNextWithRecord = true;
+  await assert.rejects(manager.rework({ taskId: "wt_ok", feedback: "Fails concurrency" }), /Max concurrent/);
+  assert.equal(store.getTask("wt_ok").reworkHistory.length, 2);
+  assert.equal(store.getTask("wt_ok").reworkHistory[1].status, "failed");
+  const rw3 = await manager.rework({ taskId: "wt_ok", feedback: "Retry after failure" });
+  assert.equal(rw3.reworkRound, 3);
+
+  // Deleting root task re-roots surviving children cleanly without duplicate round numbers
+  delete store.tasks.wt_ok;
+  store.save();
+  const rw4 = await manager.rework({ taskId: rwWt.taskId, feedback: "Continue after root pruned" });
+  const rw5 = await manager.rework({ taskId: rw3.taskId, feedback: "Continue from sibling child" });
+  assert.equal(rw4.reworkRound, 4);
+  assert.equal(rw5.reworkRound, 5);
+  assert.equal(rw4.reworkRootTaskId, rw5.reworkRootTaskId);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("TaskManager routes service tiers through ask, resume, fork, and both review modes", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-tier-paths-"));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "cc-tier-path-cwd-"));
+  const store = new TaskStore({ dataDir: path.join(tmpDir, "data") });
+  const models = [{ id: "gpt-5.3-codex", isDefault: true, serviceTiers: [{ id: "priority", name: "Fast" }] }];
+  const manager = new TaskManager({
+    store,
+    appServerClient: { getCachedModels: () => ({ provider: null, models }), listModels: async () => ({ ok: true, models }) },
+  });
+  const configs = [];
+  manager._spawnTask = async (cfg) => { configs.push(cfg); return { ...cfg, status: "running", createdAt: new Date().toISOString(), taskId: cfg.taskId }; };
+  const source = store.putTask({ taskId: "tier-source", status: "completed", codexThreadId: "thread-tier", cwd, model: "gpt-5.3-codex", role: "implementer" });
+  await manager.ask({ prompt: "ask", cwd, model: "gpt-5.3-codex", serviceTier: "fast", syncWaitMs: 0 });
+  assert.ok(configs.at(-1).cliArgs.includes('service_tier="priority"'));
+  await manager.resume({ taskId: source.taskId, prompt: "resume", serviceTier: "priority" });
+  assert.ok(configs.at(-1).cliArgs.includes('service_tier="priority"'));
+  await manager.fork({ taskId: source.taskId, prompt: "fork", serviceTier: "fast" });
+  assert.ok(configs.at(-1).cliArgs.includes('service_tier="priority"'));
+  await manager.review({ cwd, mode: "structured", serviceTier: "fast" });
+  assert.ok(configs.at(-1).cliArgs.includes('service_tier="priority"'));
+  await manager.review({ cwd, mode: "uncommitted", serviceTier: "priority" });
+  assert.ok(configs.at(-1).cliArgs.includes('service_tier="priority"'));
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.rmSync(cwd, { recursive: true, force: true });
+});
+
+test("TaskManager validates Auto-model speed tiers, preserves history across store pruning, serializes re-rooted concurrency, and scopes cross-workspace rework sessions", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-v08-edge-"));
+  const repoA = fs.mkdtempSync(path.join(tmpDir, "repo-a-"));
+  const repoB = fs.mkdtempSync(path.join(tmpDir, "repo-b-"));
+
+  // 1. Auto/null model validates speed tiers against CLI default model (isDefault: true)
+  const store1 = new TaskStore({ dataDir: path.join(tmpDir, "data1") });
+  const sharedSessions = new SharedSessionStore({ dataDir: path.join(tmpDir, "data1") });
+  sharedSessions.upsertBrief("proj-a-slug", { cwd: repoA, goal: "Repo A goal" });
+  const defaultNoTiers = [
+    { id: "deepseek-v4-pro", isDefault: true, serviceTiers: [] },
+    { id: "gpt-6.2", isDefault: false, serviceTiers: [{ id: "priority", name: "Fast" }, { id: "ultrafast", name: "Ultrafast" }] },
+  ];
+  let modelListPayload = { ok: true, models: defaultNoTiers };
+  const manager1 = new TaskManager({
+    store: store1,
+    sharedSessions,
+    appServerClient: { listModels: async () => modelListPayload },
+  });
+  const cfgs1 = [];
+  manager1._spawnTask = async (cfg) => {
+    cfgs1.push(cfg);
+    const rec = { ...cfg, status: "completed", codexThreadId: "th-auto", createdAt: new Date().toISOString(), finishedAt: new Date().toISOString(), reworkHistory: [] };
+    store1.putTask(rec);
+    return rec;
+  };
+
+  // Explicit unsupported tier on Auto model MUST be rejected locally
+  await assert.rejects(
+    manager1.dispatch({ prompt: "auto reject", cwd: repoA, model: "auto", serviceTier: "ultrafast", reuseSession: false }),
+    /deepseek-v4-pro.*Available service tiers: standard \(default\), auto/
+  );
+  // Global unsupported tier on Auto model degrades visibly to standard
+  store1.updateSettings({ preferredServiceTier: "priority" });
+  const degradedAuto = await manager1.dispatch({ prompt: "auto degrade", cwd: repoA, reuseSession: false });
+  assert.equal(degradedAuto.serviceTier, "standard");
+  assert.equal(degradedAuto.serviceTierDegraded, true);
+  assert.match(degradedAuto.serviceTierWarning, /deepseek-v4-pro/);
+  assert.ok(cfgs1.at(-1).cliArgs.includes('service_tier="default"'));
+  store1.updateSettings({ preferredServiceTier: null });
+
+  // When model metadata is unavailable (listModels fails), tier is forwarded with explicit warning
+  modelListPayload = { ok: false, models: [] };
+  const unverifiedAuto = await manager1.dispatch({ prompt: "auto unverified", cwd: repoA, serviceTier: "fast", reuseSession: false });
+  assert.equal(unverifiedAuto.serviceTier, "priority");
+  assert.equal(unverifiedAuto.serviceTierDegraded, false);
+  assert.match(unverifiedAuto.serviceTierWarning, /unavailable.*unverified/i);
+
+  // Cross-workspace rework scopes sessionKey to repoB instead of inheriting repoA's session
+  const srcA = store1.putTask({
+    taskId: "src_repo_a",
+    status: "completed",
+    codexThreadId: "th-a",
+    cwd: repoA,
+    sessionKey: normalizeSessionKey(repoA),
+  });
+  const rwRepoB = await manager1.rework({ taskId: srcA.taskId, cwd: repoB, feedback: "Work in repo B" });
+  assert.equal(rwRepoB.sessionKey, normalizeSessionKey(repoB));
+  assert.notEqual(rwRepoB.sessionKey, normalizeSessionKey(repoA));
+  const rwRepoBExplicitKey = await manager1.rework({ taskId: srcA.taskId, cwd: repoB, sessionKey: "proj-a-slug", feedback: "Work in repo B with mismatched key" });
+  assert.equal(rwRepoBExplicitKey.sessionKey, normalizeSessionKey(repoB));
+
+  // 2. Store pruning at maxTasks=2 during rework spawn preserves rework history onto surviving task
+  const store2 = new TaskStore({ dataDir: path.join(tmpDir, "data2"), maxTasks: 2 });
+  const manager2 = new TaskManager({ store: store2 });
+  manager2._spawnTask = async (cfg) => {
+    const rec = { ...cfg, status: "running", codexThreadId: "th-prune", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), reworkHistory: [] };
+    store2.putTask(rec);
+    return rec;
+  };
+  store2.putTask({ taskId: "oldest_root", status: "completed", codexThreadId: "th-prune", cwd: repoA, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" });
+  store2.putTask({ taskId: "newer_other", status: "completed", codexThreadId: "th-other", cwd: repoA, createdAt: "2026-01-02T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z" });
+  const rwPruned = await manager2.rework({ taskId: "oldest_root", feedback: "Keep history after prune" });
+  assert.equal(store2.getTask("oldest_root"), null);
+  assert.equal(rwPruned.reworkRootTaskId, rwPruned.taskId);
+  const surviving = store2.getTask(rwPruned.taskId);
+  assert.ok(surviving);
+  assert.equal(surviving.reworkHistory.length, 1);
+  assert.equal(surviving.reworkHistory[0].round, 1);
+
+  // 3. Concurrent rework across root reassignment never allocates duplicate round numbers
+  const store3 = new TaskStore({ dataDir: path.join(tmpDir, "data3") });
+  const manager3 = new TaskManager({ store: store3 });
+  manager3._spawnTask = async (cfg) => {
+    await new Promise((r) => setTimeout(r, 20));
+    const rec = { ...cfg, status: "completed", codexThreadId: "th-conc", createdAt: new Date().toISOString(), finishedAt: new Date().toISOString(), reworkHistory: [] };
+    store3.putTask(rec);
+    return rec;
+  };
+  store3.putTask({ taskId: "child_1", status: "completed", codexThreadId: "th-conc", cwd: repoA, reworkRootTaskId: "gone_root", reworkRound: 1, createdAt: "2026-01-01T00:01:00.000Z" });
+  store3.putTask({ taskId: "child_2", status: "completed", codexThreadId: "th-conc", cwd: repoA, reworkRootTaskId: "gone_root", reworkRound: 1, createdAt: "2026-01-01T00:02:00.000Z" });
+  const [cA, cB] = await Promise.all([
+    manager3.rework({ taskId: "child_1", feedback: "Concurrent re-root A" }),
+    manager3.rework({ taskId: "child_2", feedback: "Concurrent re-root B" }),
+  ]);
+  assert.deepEqual([cA.reworkRound, cB.reworkRound].sort((a, b) => a - b), [2, 3]);
+  assert.equal(cA.reworkRootTaskId, cB.reworkRootTaskId);
+  const concRoot = store3.getTask(cA.reworkRootTaskId);
+  const newRounds = concRoot.reworkHistory.filter((h) => h.round >= 2).map((h) => h.round);
+  assert.deepEqual(newRounds, [2, 3]);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
 test("TaskManager dispatch, wait, resume, fork, and structured review end-to-end", async () => {
@@ -401,12 +750,24 @@ test("TaskManager ask() routes <provider>/<model> to enabled external provider w
     assert.equal(res.task.kind, "external_ask");
     assert.equal(res.task.provider, "deepseek");
     assert.equal(res.task.status, "completed");
+    assert.equal(res.task.serviceTierDegraded, false);
     assert.match(res.task.lastMessage, /HMAC signature/);
     assert.match(capturedPrompt, /verifyToken/);
 
     const tel = telemetry.summarize({ days: 7 });
     assert.equal(tel.totalRuns, 1);
     assert.equal(tel.totalTokens, 115);
+
+    store.updateSettings({ preferredServiceTier: "ultrafast" });
+    const degradedRes = await manager.ask({
+      prompt: "Another external question",
+      cwd: tmpDir,
+      model: "deepseek/deepseek-reasoner",
+      syncWaitMs: 5000,
+    });
+    assert.equal(degradedRes.task.serviceTierDegraded, true);
+    assert.match(degradedRes.task.serviceTierWarning, /not supported by external model/);
+    assert.equal(degradedRes.task.recentEvents[0].kind, "warning");
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
   }

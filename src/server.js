@@ -16,6 +16,7 @@ const {
   probeTcpLatency,
 } = require("./external-providers");
 const { inspectCodexHealth } = require("./codex-resolver");
+const { UpdateChecker } = require("./update-checker");
 const { buildConsoleHtml, buildSidebarHtml } = require("./ui-builder");
 const { truncateText } = require("./event-parser");
 
@@ -78,11 +79,17 @@ function isOpenWorldHintEnabled(env = process.env) {
 /**
  * Summarize a task cleanly without overflowing CallToolResult size limits.
  * @param {Record<string, any>} task
- * @param {{ includeEvents?: boolean, maxMessageChars?: number }} [opts]
+ * @param {{ includeEvents?: boolean, includeReworkHistory?: boolean, resolvedReworkHistory?: any[], maxMessageChars?: number, compactReview?: boolean }} [opts]
  */
 function sanitizeTaskSummary(task, opts = {}) {
   if (!task) return null;
   const maxMsg = typeof opts.maxMessageChars === "number" ? opts.maxMessageChars : MAX_RESULT_TEXT_CHARS;
+  const canonicalHistory = Array.isArray(opts.resolvedReworkHistory)
+    ? opts.resolvedReworkHistory
+    : Array.isArray(task.reworkHistory)
+      ? task.reworkHistory
+      : [];
+  const includeReworkHistory = opts.includeReworkHistory === true;
   const out = {
     taskId: task.taskId,
     kind: task.kind,
@@ -96,7 +103,13 @@ function sanitizeTaskSummary(task, opts = {}) {
     sandbox: task.sandbox,
     autoApprove: task.autoApprove,
     worktree: task.worktree,
+    ephemeral: Boolean(task.ephemeral),
     model: task.model,
+    reasoningEffort: task.reasoningEffort || null,
+    serviceTier: task.serviceTier || null,
+    requestedServiceTier: task.requestedServiceTier || null,
+    serviceTierDegraded: Boolean(task.serviceTierDegraded),
+    serviceTierWarning: task.serviceTierWarning || null,
     provider: task.provider || null,
     sessionKey: task.sessionKey || null,
     reusedSession: Boolean(task.reusedSession),
@@ -104,6 +117,13 @@ function sanitizeTaskSummary(task, opts = {}) {
     codexThreadId: task.codexThreadId,
     parentTaskId: task.parentTaskId,
     parentThreadId: task.parentThreadId,
+    reworkRootTaskId: task.reworkRootTaskId || null,
+    reworkRound: typeof task.reworkRound === "number" ? task.reworkRound : 0,
+    reworkFeedback: task.reworkFeedback ? truncateText(task.reworkFeedback, 1200) : null,
+    reworkFindings: includeReworkHistory && Array.isArray(task.reworkFindings) ? task.reworkFindings.slice(0, 20) : [],
+    reworkSourceReviewTaskId: task.reworkSourceReviewTaskId || null,
+    reworkHistoryCount: canonicalHistory.length,
+    reworkHistory: includeReworkHistory ? canonicalHistory.slice(-20) : [],
     exitCode: task.exitCode,
     createdAt: task.createdAt,
     startedAt: task.startedAt,
@@ -166,6 +186,11 @@ function compactReviewSummary(reviewResult, compact = false) {
  *   externalProviders?: ExternalProviderStore,
  *   appServerClient?: AppServerClient,
  *   taskManager?: TaskManager,
+ *   updateChecker?: UpdateChecker,
+ *   updateFetchFn?: typeof globalThis.fetch,
+ *   autoCheckUpdates?: boolean,
+ *   env?: Record<string, string | undefined>,
+ *   now?: () => number,
  *   healthInspector?: (opts?: any) => Promise<any>,
  *   version?: string,
  *   uiBaseDir?: string,
@@ -173,7 +198,7 @@ function compactReviewSummary(reviewResult, compact = false) {
  * }} [opts]
  */
 function createConductorServer(opts = {}) {
-  const version = String(opts.version || "0.7.2");
+  const version = String(opts.version || "0.8.0");
   const store = opts.store || new TaskStore({ dataDir: opts.dataDir });
   const telemetry = opts.telemetry || new TelemetryStore({ dataDir: store.dataDir });
   const sharedSessions = opts.sharedSessions || new SharedSessionStore({ dataDir: store.dataDir });
@@ -183,12 +208,27 @@ function createConductorServer(opts = {}) {
     opts.appServerClient ||
     new AppServerClient({ getProvider: () => store.getSettings().preferredProvider });
   const taskManager =
-    opts.taskManager || new TaskManager({ store, telemetry, externalProviders, sharedSessions });
+    opts.taskManager || new TaskManager({ store, telemetry, externalProviders, sharedSessions, appServerClient });
   if (!taskManager.externalProviders) {
     taskManager.externalProviders = externalProviders;
   }
   if (!taskManager.sharedSessions) {
     taskManager.sharedSessions = sharedSessions;
+  }
+  if (!taskManager.appServerClient) {
+    taskManager.appServerClient = appServerClient;
+  }
+  const updateChecker =
+    opts.updateChecker ||
+    new UpdateChecker({
+      dataDir: store.dataDir,
+      currentVersion: version,
+      env: opts.env,
+      fetchFn: opts.updateFetchFn,
+      now: opts.now,
+    });
+  if (opts.autoCheckUpdates !== false) {
+    updateChecker.triggerBackgroundCheck();
   }
   const healthInspector = opts.healthInspector || inspectCodexHealth;
   const openWorld = typeof opts.openWorldHint === "boolean" ? opts.openWorldHint : isOpenWorldHintEnabled();
@@ -219,6 +259,21 @@ function createConductorServer(opts = {}) {
     enum: ["low", "medium", "high", "xhigh"],
     description: "Optional CLI reasoning effort: low, medium, high or xhigh. Defaults to the saved preference, then CLI configuration.",
   };
+  const cliServiceTier = {
+    type: "string",
+    description: "Optional Codex speed tier override ('standard', 'priority' with alias 'fast', 'ultrafast', 'flex', or 'auto' to bypass saved preference). Validated locally against the selected model's serviceTiers; unsupported explicit tiers return isError: true listing available tiers.",
+  };
+  const savedServiceTier = {
+    type: "string",
+    description: "Optional default Codex speed tier: 'standard', 'priority' (alias 'fast'), 'ultrafast' or 'flex'. Omit to keep the current setting; 'auto' or '' clears the override. Incompatible models degrade explicitly to standard with a warning.",
+  };
+  const reworkFindingsSchema = {
+    type: "array",
+    items: {
+      description: "Finding string or object { severity?, file?, line?, title?, detail?, suggestion? } describing an acceptance issue to fix.",
+    },
+    description: "Optional list of structured review findings or issue strings to fix. When omitted and reviewTaskId is provided, imports findings from that review task.",
+  };
   const ephemeral = { type: "boolean", description: "Optional: omit the run from Codex CLI history, not local task records. Defaults to true if CODEX_EPHEMERAL=1, otherwise defaultEphemeral (initially false)." };
   const syncWaitMs = {
     type: "integer", minimum: 0, maximum: 150000,
@@ -247,6 +302,7 @@ function createConductorServer(opts = {}) {
     model: { type: "string", description: "Optional Codex CLI model ID, not an external model. Defaults to the parent task model, then saved preference; 'auto' follows CLI configuration." },
     provider: cliProvider,
     reasoningEffort: cliEffort,
+    serviceTier: cliServiceTier,
     worktree: { type: "boolean", description: "Optional: request an isolated Git working tree via --worktree (default false; edits may affect the current checkout)." },
     syncWaitMs,
     idleTimeoutMs,
@@ -256,7 +312,7 @@ function createConductorServer(opts = {}) {
   };
 
   const providerSetting = { type: "string", description: "Optional model_provider name from config.toml (letters, digits, _, . or -; e.g. 'magpie'). Omit, pass an empty string or 'auto' to clear the override." };
-  const collaboration = { type: "boolean", description: "Required: true allows new Codex runs; false blocks codex_ask, codex_dispatch, codex_resume, codex_fork and codex_review without stopping active tasks." };
+  const collaboration = { type: "boolean", description: "Required: true allows new Codex runs; false blocks codex_ask, codex_dispatch, codex_resume, codex_fork, codex_review and codex_rework without stopping active tasks." };
   const modelRefresh = { type: "boolean", description: "Optional: bypass the 60s Codex model cache (default false). External models come from local provider records." };
   const preferredModel = { type: "string", description: "Optional Codex CLI model ID, e.g. gpt-5-codex. Registered external IDs are rejected. Omit to keep the setting; 'auto' or empty clears it." };
   const fastModel = { type: "string", description: "Optional CLI ID or external providerId/modelId for codex_ask in Quota-Saver mode. Omit to keep; 'auto' or empty clears the override." };
@@ -288,7 +344,7 @@ function createConductorServer(opts = {}) {
   const snapshotDetails =
     "Server snapshot reads local state, 15s-cached health, Git diff, and cached quota/models without changing repository files or settings (opened UI views may separately call app-only tools for live quota/models). ";
   const snapshotFields =
-    "structuredContent with version, health, safetyAudit, settings, 7-day telemetry, sessions, externalProviders, providerPresets, quota, models, stats, tasks (up to 50), selectedTaskId, selectedTask and selectedDiff (16 KiB patch budget).";
+    "structuredContent with version, updateCheck, health, safetyAudit, settings, 7-day telemetry, sessions, externalProviders, providerPresets, quota, models, stats, tasks (up to 50), selectedTaskId, selectedTask and selectedDiff (16 KiB patch budget).";
 
   const tools = [
     {
@@ -297,8 +353,8 @@ function createConductorServer(opts = {}) {
       description:
         "Diagnose the local Codex CLI, authentication, relay readiness and Git installation. " +
         "Use before dispatch or after setup failures, not for model discovery (codex_list_models). " +
-        "Read-only, idempotent checks run local version, help and login status commands and probe loopback ports. Health is cached for 15s; no repository or config edits. " +
-        "Returns diagnostic text and structuredContent with ok, binary, version, auth, git, capabilities, warnings, settings and safetyAudit.",
+        "Read-only, idempotent checks run local version, help and login status commands, probe loopback ports and read cached update-check status without network blocking. Health is cached for 15s; no repository or config edits. " +
+        "Returns diagnostic text (including current vs cached latest version) and structuredContent with ok, binary, version, auth, git, capabilities, warnings, settings, safetyAudit and updateCheck.",
       inputSchema: {
         type: "object",
         properties: {
@@ -321,7 +377,7 @@ function createConductorServer(opts = {}) {
         "Ask Codex or an enabled external model a repository question. " +
         "Use for analysis or a second opinion, not edits (codex_dispatch) or a Git diff review (codex_review). " +
         "Read-only against the repository (sandbox='read-only'; never edits repository files or user configuration). Each non-idempotent external LLM call sends context to the provider and logs local run metadata (and shared context when enabled). " +
-        "Waits 45s by default, then continues in the background. Collaboration Mode OFF or a blank prompt returns isError: true. " +
+        "Waits 45s by default, then continues in the background. Collaboration Mode OFF, a blank prompt or an unsupported explicit serviceTier returns isError: true; incompatible saved preferredServiceTier degrades explicitly to standard with a warning. " +
         "Returns status or answer text and structuredContent {settled, timedOut, task} with taskId and lastMessage (4000 chars in Quota-Saver mode, 24000 otherwise).",
       inputSchema: {
         type: "object",
@@ -337,6 +393,7 @@ function createConductorServer(opts = {}) {
           model: { type: "string", description: "Optional CLI ID or enabled external providerId/modelId. Defaults to fastModel in Quota-Saver mode if set, then preferredModel. 'auto' follows CLI configuration." },
           provider: cliProvider,
           reasoningEffort: cliEffort,
+          serviceTier: cliServiceTier,
           files: { type: "array", items: { type: "string" }, description: "Optional focus paths relative to cwd, e.g. ['src/api.js']. External calls read up to the first 12 readable paths resolved lexically within cwd (approx. 64 KiB snippet budget). Default none." },
           extraContext,
           ...sharedContext,
@@ -372,7 +429,7 @@ function createConductorServer(opts = {}) {
         "Launch a Codex CLI worker for a role-based task. " +
         "Use for implementation or refactoring, not quick questions (codex_ask), diff reviews (codex_review) or an explicit thread continuation (codex_resume). " +
         "Each call starts a distinct task, sends context to the provider and records local run data. The default implementer can run commands and overwrite files. Writes outside isolated worktrees serialize per Git root. " +
-        "Returns immediately unless syncWaitMs is positive; timeout leaves work running. Collaboration Mode OFF, invalid cwd, exceeding the default 4-worker concurrency limit on immediate launch (queued writers fail later if full) or an external model returns isError: true. " +
+        "Returns immediately unless syncWaitMs is positive; timeout leaves work running. Collaboration Mode OFF, invalid cwd, exceeding the default 4-worker concurrency limit on immediate launch (queued writers fail later if full), an external model or an unsupported explicit serviceTier returns isError: true (incompatible saved preferredServiceTier degrades explicitly to standard with a warning). " +
         "Returns status or handoff text and structuredContent {settled, timedOut, task} with taskId and lastMessage (4000 chars in Quota-Saver mode, 24000 otherwise).",
       inputSchema: {
         type: "object",
@@ -402,6 +459,7 @@ function createConductorServer(opts = {}) {
           provider: cliProvider,
           profile: { type: "string", description: "Optional named CLI profile from ~/.codex/config.toml (-p). No override by default; specifying a profile prevents thread reuse." },
           reasoningEffort: cliEffort,
+          serviceTier: cliServiceTier,
           ...sharedContext,
           files: {
             type: "array",
@@ -483,7 +541,7 @@ function createConductorServer(opts = {}) {
         "Continue an existing Codex thread with a follow-up prompt. " +
         "Use to feed test failures back into the same conversation, not to explore an independent alternative (codex_fork). " +
         "Each call runs codex exec resume, contacts the provider, records a new local task and may overwrite workspace files. Returns immediately by default; a positive syncWaitMs waits without cancelling on expiry. " +
-        "Collaboration Mode OFF, missing thread information or an external model returns isError: true. " +
+        "Collaboration Mode OFF, missing thread information, an external model or an unsupported explicit serviceTier returns isError: true; incompatible saved preferredServiceTier degrades explicitly to standard with a warning. " +
         "Returns status or handoff text and structuredContent {settled, timedOut, task} with parentThreadId and a 24000-character lastMessage budget (Quota-Saver limits only the text handoff to 4000).",
       inputSchema: {
         type: "object",
@@ -511,7 +569,7 @@ function createConductorServer(opts = {}) {
         "Behavior: Requires Collaboration Mode ON, a resolvable Codex CLI and an existing cwd; validates inputs first, then spawns codex exec fork asynchronously against the provider (syncWaitMs timeout never cancels work). " +
         "Because fork passes no CLI sandbox flag, inherited parent sandbox metadata only controls local write-locking (not CLI permissions): non-read-only forks (including threadId-only calls) serialize per Git root and may edit the checkout, while worktree=true passes --worktree to request CLI isolation and skips locking. " +
         "For non-locking launches, 4 running workers reject before task creation and 3 running reject with isError: true after recording a failed task; locking forks queue behind a busy lock (failing later as status='failed' if full) or reject immediately when a free lock hits the 4-worker cap.\n" +
-        "Parameters: With both threadId and taskId, threadId picks the source thread while taskId supplies fallback cwd, model, role and sandbox metadata; provider and reasoningEffort never inherit from the parent, and model='auto' overrides parentTask.model. " +
+        "Parameters: With both threadId and taskId, threadId picks the source thread while taskId supplies fallback cwd, model, role and sandbox metadata; provider, reasoningEffort and serviceTier never inherit from the parent, model='auto' overrides parentTask.model, and serviceTier ('fast' aliases 'priority') validates locally against model serviceTiers (incompatible saved defaults degrade to standard with a warning). " +
         "syncWaitMs 1-99 clamps to 100ms; example: {taskId: 'cdx_20261212101500_a1b2c3', prompt: 'Try without cache', worktree: true, syncWaitMs: 30000}.\n" +
         "Returns: Status or handoff text (4000-char Quota-Saver message budget, 24000 otherwise, plus header and truncation marker) and structuredContent {settled, timedOut, task} with taskId, status, parentTaskId, parentThreadId, codexThreadId and lastMessage. " +
         "Collaboration Mode OFF, blank prompt, missing thread, invalid cwd or external models return isError: true.",
@@ -542,7 +600,7 @@ function createConductorServer(opts = {}) {
         "structured mode creates the task dir, collects git status plus up to 120 KiB of diff (untracked files in status only) and writes review-schema.json before spawning codex exec -s read-only --output-schema; native modes run codex exec review (tracked as read-only without -s) without Conductor's 120 KiB input-diff cap. " +
         "Reviews skip write locks: 4 running workers reject before task creation, while 3 running reject with isError: true after recording a failed task.\n" +
         "Parameters: Pick structured for JSON findings or custom prompt criteria, or native modes (uncommitted, base, commit) for native prose reviews. " +
-        "In structured mode, commitSha overrides baseBranch, then uncommitted changes (clean trees still run); in native modes, nonblank prompt returns isError: true and unused scope refs are ignored. " +
+        "In structured mode, commitSha overrides baseBranch, then uncommitted changes (clean trees still run); in native modes, nonblank prompt returns isError: true and unused scope refs are ignored. serviceTier ('fast' aliases 'priority') validates locally against model serviceTiers and incompatible saved defaults degrade to standard with a warning. " +
         "syncWaitMs 1-99 clamps to 100ms; example: {mode: 'structured', baseBranch: 'origin/main', prompt: 'Check error paths', syncWaitMs: 60000}.\n" +
         "Returns: Status or review text (4000-char Quota-Saver message budget, 24000 otherwise, plus header and truncation marker) and structuredContent {settled, timedOut, task} with reviewResult ({verdict, summary, riskLevel, findings} or null) and lastMessage. " +
         "Collaboration Mode OFF, invalid cwd, external models or missing required native refs return isError: true; later CLI errors set task.status='failed'.",
@@ -562,6 +620,7 @@ function createConductorServer(opts = {}) {
           model: cliModel,
           provider: cliProvider,
           reasoningEffort: cliEffort,
+          serviceTier: cliServiceTier,
           ephemeral,
           syncWaitMs,
           idleTimeoutMs,
@@ -573,6 +632,49 @@ function createConductorServer(opts = {}) {
         title: "Cross-Model Code Review",
         readOnlyHint: true,
         destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: openWorld,
+      },
+    },
+    {
+      name: "codex_rework",
+      title: "Rework Completed Codex Task",
+      description:
+        "Reject a completed Codex task and resume its original thread with structured rework instructions. " +
+        "Use to close the acceptance-review loop by feeding findings or rejection notes back to the same worker thread, not for open-ended follow-ups (codex_resume) or alternative branches (codex_fork).\n" +
+        "Behavior: Requires Collaboration Mode ON, a resolvable Codex CLI and an existing cwd; marked destructiveHint=true because codex exec resume runs on the original workspace thread and may modify repository files in-place unless worktree=true, and openWorldHint=true because it contacts the Codex provider. " +
+        "Validates task status and feedback before spawning: rejects running, queued, cancelled, non-completed, missing-threadId, empty-feedback, external-model or unsupported explicit serviceTier inputs with isError: true without allocating a round. " +
+        "Assembles a structured prompt containing the original task goal, numbered findings, reviewer feedback and verification checklist, passes -c service_tier when applicable (degrading incompatible global defaults explicitly to standard with a warning), and persists incrementing reworkRound, reworkRootTaskId and reworkHistory to state.json.\n" +
+        "Parameters: Supply taskId plus at least one of feedback, findings or reviewTaskId (which imports structured findings/summary from a prior codex_review task). " +
+        "model defaults to the parent task model then saved preference ('auto' follows CLI config); serviceTier overrides preferredServiceTier ('fast' aliases 'priority'). " +
+        "Example: {taskId: 'cdx_20261212101500_a1b2c3', reviewTaskId: 'cdx_20261212101800_d4e5f6', feedback: 'Add null guard and unit test', syncWaitMs: 60000}.\n" +
+        "Returns: Rework round status or handoff text (including any serviceTier degradation warning) and structuredContent {settled, timedOut, task} with reworkRound, reworkRootTaskId, reworkFeedback, reworkFindings, reworkHistory, serviceTier and lastMessage (4000-char Quota-Saver budget, 24000 otherwise).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          taskId: { type: "string", description: "Required Conductor task ID (cdx_...) of a completed task with a captured codexThreadId. Active, cancelled, failed or missing-thread tasks return isError: true." },
+          feedback: { type: "string", description: "Optional free-text acceptance feedback or rejection instructions. Required unless findings or a reviewTaskId with findings/summary is supplied." },
+          findings: reworkFindingsSchema,
+          reviewTaskId: { type: "string", description: "Optional Conductor task ID of a prior codex_review task; imports its structured findings (when findings is omitted) and summary fallback." },
+          cwd: { type: "string", description: "Optional existing working directory. Defaults to the source task's cwd, then the server cwd." },
+          title: taskTitle,
+          model: { type: "string", description: "Optional Codex CLI model ID, not an external model. Defaults to the source task model, then saved preference; 'auto' follows CLI configuration." },
+          provider: cliProvider,
+          reasoningEffort: cliEffort,
+          serviceTier: cliServiceTier,
+          worktree: { type: "boolean", description: "Optional: run the rework in an isolated Git working tree via --worktree (default false; in-place edits serialize per Git root)." },
+          syncWaitMs,
+          idleTimeoutMs,
+          skipGitRepoCheck,
+          images,
+        },
+        required: ["taskId"],
+        additionalProperties: false,
+      },
+      annotations: {
+        title: "Rework Completed Codex Task",
+        readOnlyHint: false,
+        destructiveHint: true,
         idempotentHint: false,
         openWorldHint: openWorld,
       },
@@ -695,7 +797,7 @@ function createConductorServer(opts = {}) {
       description:
         "Enable or disable Codex collaboration for future runs. " +
         "Use to allow delegation or work solo, not to stop an existing task (codex_cancel). " +
-        "Saves a reversible, idempotent flag in local state.json. With Collaboration Mode OFF, codex_ask, codex_dispatch, codex_resume, codex_fork and codex_review return isError: true; monitoring stays available. " +
+        "Saves a reversible, idempotent flag in local state.json. With Collaboration Mode OFF, codex_ask, codex_dispatch, codex_resume, codex_fork, codex_review and codex_rework return isError: true; monitoring stays available. " +
         "Returns ON/OFF confirmation and structuredContent {settings}.",
       inputSchema: {
         type: "object",
@@ -767,9 +869,9 @@ function createConductorServer(opts = {}) {
       name: "codex_set_model",
       title: "Switch Codex Default Model & Quota-Saver",
       description:
-        "Set Conductor's CLI model, fast ask model, reasoning effort, Quota-Saver and session sharing preferences. " +
+        "Set Conductor's CLI model, fast ask model, reasoning effort, speed tier, Quota-Saver and session sharing preferences. " +
         "Use for persistent defaults, not provider changes (codex_set_provider) or iframe selections (codex_ui_set_model). " +
-        "Applies an idempotent, reversible patch to local state.json, leaving omitted settings and ~/.codex/config.toml unchanged. Invalid IDs or a registered external model as the CLI default return isError: true; use fastModel for external routing. " +
+        "Applies an idempotent, reversible patch to local state.json, leaving omitted settings and ~/.codex/config.toml unchanged. Invalid model IDs, invalid serviceTier values or a registered external model as the CLI default return isError: true; use fastModel for external routing. " +
         "Returns a preference summary and structuredContent {settings}.",
       inputSchema: {
         type: "object",
@@ -780,6 +882,7 @@ function createConductorServer(opts = {}) {
             type: "string", enum: ["auto", "low", "medium", "high", "xhigh"],
             description: "Optional default CLI effort: low, medium, high or xhigh. 'auto' restores CLI defaults; omission preserves the current setting.",
           },
+          serviceTier: savedServiceTier,
           quotaSaverMode,
           autoShareSession,
         },
@@ -979,7 +1082,7 @@ function createConductorServer(opts = {}) {
       description:
         "Set Collaboration Mode from the console switch. " + appOnly +
         "Use for future runs, not cancellation; models use codex_set_collab_mode. " +
-        "Idempotently saves a reversible flag in local state.json. OFF blocks codex_ask, codex_dispatch, codex_resume, codex_fork and codex_review with isError: true. Active workers continue. " +
+        "Idempotently saves a reversible flag in local state.json. OFF blocks codex_ask, codex_dispatch, codex_resume, codex_fork, codex_review and codex_rework with isError: true. Active workers continue. " +
         "Returns 'collab_mode_updated' and a structuredContent snapshot including settings.collaborationEnabled, stats and tasks.",
       inputSchema: {
         type: "object",
@@ -998,7 +1101,7 @@ function createConductorServer(opts = {}) {
       description:
         "Update console privacy, telemetry, quota, sharing and model preferences. " + appOnly +
         "Use for settings, not erasing history (codex_ui_clear_telemetry); models use codex_set_model for routing and sharing. " +
-        "Applies an idempotent, reversible patch to local state.json without changing omitted fields or CLI config. Registered external IDs in preferredModel return isError: true before saving; use fastModel instead. " +
+        "Applies an idempotent, reversible patch to local state.json without changing omitted fields or CLI config. Invalid preferredServiceTier values or registered external IDs in preferredModel return isError: true before saving; use fastModel instead. " +
         "Returns 'settings_updated' and a refreshed structuredContent snapshot including settings, telemetry and tasks.",
       inputSchema: {
         type: "object",
@@ -1012,6 +1115,7 @@ function createConductorServer(opts = {}) {
           preferredModel,
           fastModel,
           preferredReasoningEffort: uiEffort,
+          preferredServiceTier: savedServiceTier,
         },
         additionalProperties: false,
       },
@@ -1124,11 +1228,11 @@ function createConductorServer(opts = {}) {
     },
     {
       name: "codex_ui_set_model",
-      title: "UI Set Default Model & Effort",
+      title: "UI Set Default Model, Effort & Speed Tier",
       description:
-        "Save the CLI model, fast ask model or reasoning effort from the picker. " + appOnly +
-        "Use for model selection, not provider switching (codex_ui_set_provider); models use codex_set_model. " +
-        "Idempotently patches local state.json without editing CLI config. Reset to auto to undo overrides. A registered external model as the CLI default returns isError: true; use fastModel instead. " +
+        "Save the CLI model, fast ask model, reasoning effort or speed tier from the picker. " + appOnly +
+        "Use for model and speed selection, not provider switching (codex_ui_set_provider); models use codex_set_model. " +
+        "Idempotently patches local state.json without editing CLI config. Reset to auto to undo overrides. Invalid serviceTier values or a registered external model as the CLI default return isError: true; use fastModel instead. " +
         "Returns 'model_updated' and a structuredContent snapshot including settings, models and tasks.",
       inputSchema: {
         type: "object",
@@ -1136,10 +1240,38 @@ function createConductorServer(opts = {}) {
           model: preferredModel,
           fastModel,
           reasoningEffort: uiEffort,
+          serviceTier: savedServiceTier,
         },
         additionalProperties: false,
       },
-      annotations: { title: "UI Set Default Model & Effort", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: { title: "UI Set Default Model, Effort & Speed Tier", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "codex_ui_rework",
+      title: "UI Rework Completed Task",
+      description:
+        "Dispatch an acceptance rework round from the console task detail or review panel. " + appOnly +
+        "Use for 1-click UI rework submission, not model-driven rework; models use codex_rework.\n" +
+        "Behavior: Requires Collaboration Mode ON; marked destructiveHint=true because resuming the worker thread may modify workspace files in-place, and openWorldHint=true because it contacts the Codex provider. " +
+        "Validates task status (completed with codexThreadId), non-empty feedback/findings and serviceTier before launching codex exec resume asynchronously (syncWaitMs=0), persists incrementing reworkRound and reworkHistory, then builds a refreshed UI snapshot selecting the new rework task.\n" +
+        "Parameters: Pass taskId plus feedback, findings and/or reviewTaskId; optional model, reasoningEffort and serviceTier override defaults. Example: {taskId: 'cdx_20261212101500_a1b2c3', reviewTaskId: 'cdx_20261212101800_d4e5f6', feedback: 'Fix boundary check'}.\n" +
+        "Returns: 'rework_dispatched' and a full structuredContent snapshot focused on the new rework task; Collaboration Mode OFF, invalid task state, empty feedback or unsupported explicit serviceTier return isError: true.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          taskId: { type: "string", description: "Required Conductor task ID (cdx_...) of a completed task with a captured codexThreadId." },
+          feedback: { type: "string", description: "Optional editable acceptance feedback text; required unless findings or reviewTaskId supplies issues." },
+          findings: reworkFindingsSchema,
+          reviewTaskId: { type: "string", description: "Optional source review task ID whose findings triggered this rework." },
+          model: { type: "string", description: "Optional Codex CLI model ID override for the rework run." },
+          reasoningEffort: cliEffort,
+          serviceTier: cliServiceTier,
+        },
+        required: ["taskId"],
+        additionalProperties: false,
+      },
+      annotations: { title: "UI Rework Completed Task", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: openWorld },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
@@ -1189,6 +1321,24 @@ function createConductorServer(opts = {}) {
     },
   ];
 
+  function resolveReworkHistory(task) {
+    if (!task) return [];
+    const root = task.reworkRootTaskId ? store.getTask(task.reworkRootTaskId) : null;
+    const raw = (root && Array.isArray(root.reworkHistory))
+      ? root.reworkHistory
+      : (Array.isArray(task.reworkHistory) ? task.reworkHistory : []);
+    return raw.map((entry) => {
+      if (!entry || !entry.taskId) return entry;
+      const live = store.getTask(entry.taskId);
+      if (!live) return entry;
+      return {
+        ...entry,
+        status: live.status,
+        finishedAt: live.finishedAt || entry.finishedAt || null,
+      };
+    });
+  }
+
   async function buildUiSnapshot(selectedId) {
     const health = await getHealth(false);
     const allTasks = store.listTasks({ limit: 50 });
@@ -1198,7 +1348,13 @@ function createConductorServer(opts = {}) {
         ? selectedId
         : (allTasks[0] && allTasks[0].taskId) || "";
     const selectedRaw = chosenId ? store.getTask(chosenId) : null;
-    const selectedTask = selectedRaw ? sanitizeTaskSummary(selectedRaw, { includeEvents: true }) : null;
+    const selectedTask = selectedRaw
+      ? sanitizeTaskSummary(selectedRaw, {
+          includeEvents: true,
+          includeReworkHistory: true,
+          resolvedReworkHistory: resolveReworkHistory(selectedRaw),
+        })
+      : null;
     let selectedDiff = null;
     if (selectedRaw) {
       try {
@@ -1209,6 +1365,7 @@ function createConductorServer(opts = {}) {
     }
     return {
       version,
+      updateCheck: updateChecker.getCachedState(),
       health,
       safetyAudit: buildSafetyAudit(health),
       settings: store.getSettings(),
@@ -1219,7 +1376,13 @@ function createConductorServer(opts = {}) {
       quota: appServerClient.getCachedQuota(),
       models: appServerClient.getCachedModels(),
       stats: { total: allTasks.length, running },
-      tasks: allTasks.map((t) => sanitizeTaskSummary(t, { includeEvents: false })),
+      tasks: allTasks.map((t) =>
+        sanitizeTaskSummary(t, {
+          includeEvents: false,
+          includeReworkHistory: false,
+          resolvedReworkHistory: resolveReworkHistory(t),
+        })
+      ),
       selectedTaskId: chosenId,
       selectedTask,
       selectedDiff,
@@ -1282,20 +1445,35 @@ function createConductorServer(opts = {}) {
   function formatTaskOutcomeText(prefix, task, settled) {
     const budget = store.getSettings().quotaSaverMode ? COMPACT_HANDOFF_CHARS : MAX_RESULT_TEXT_CHARS;
     const s = sanitizeTaskSummary(task, { includeEvents: false, maxMessageChars: budget });
+    const tierWarn = s.serviceTierWarning ? `\n[Service Tier Warning] ${s.serviceTierWarning}` : "";
+    const tierTag = s.serviceTier ? `, tier=${s.serviceTier}` : "";
+    const reworkTag = s.reworkRound > 0 ? `, rework=#${s.reworkRound}` : "";
     if (!settled) {
-      return `${prefix} ${s.taskId} [${s.status}] (phase=${s.phase}, sandbox=${s.sandbox}${s.worktree ? ", worktree=true" : ""}${s.reusedSession ? ", sharedSession=reused" : ""}${s.codexThreadId ? `, thread=${s.codexThreadId}` : ""}). Use codex_wait or codex_status to track completion.`;
+      return `${prefix} ${s.taskId} [${s.status}] (phase=${s.phase}, sandbox=${s.sandbox}${s.worktree ? ", worktree=true" : ""}${tierTag}${reworkTag}${s.reusedSession ? ", sharedSession=reused" : ""}${s.codexThreadId ? `, thread=${s.codexThreadId}` : ""}). Use codex_wait or codex_status to track completion.${tierWarn}`;
     }
     return [
-      `${prefix} ${s.taskId} [${s.status}]${s.reusedSession ? " (shared-session)" : ""}${s.codexThreadId ? ` thread=${s.codexThreadId}` : ""}`,
+      `${prefix} ${s.taskId} [${s.status}]${s.reusedSession ? " (shared-session)" : ""}${s.serviceTier ? ` [tier=${s.serviceTier}]` : ""}${s.reworkRound > 0 ? ` [rework=#${s.reworkRound}]` : ""}${s.codexThreadId ? ` thread=${s.codexThreadId}` : ""}`,
+      s.serviceTierWarning ? `[Service Tier Warning] ${s.serviceTierWarning}` : "",
       s.lastMessage ? `\n${s.lastMessage}` : s.error ? `\nError: ${s.error}` : "",
     ]
       .filter(Boolean)
       .join("\n");
   }
 
+  function formatUpdateVersionLine(uc) {
+    if (!uc) return `v${version}`;
+    if (uc.disabled) return `v${uc.currentVersion} (update check disabled)`;
+    if (uc.updateAvailable && uc.latestVersion) {
+      return `v${uc.currentVersion} -> v${uc.latestVersion} available (${uc.releaseUrl || ""})`;
+    }
+    if (uc.latestVersion) return `v${uc.currentVersion} (latest: v${uc.latestVersion}, up to date)`;
+    return `v${uc.currentVersion} (latest: unavailable)`;
+  }
+
   async function handleToolCall(name, args) {
     if (name === "codex_doctor") {
       const health = await getHealth(Boolean(args.refresh));
+      const updateCheck = updateChecker.getCachedState();
       const authed = Boolean(
         health.auth?.configured || health.auth?.cliLoggedIn || health.auth?.hasOpenAiApiKey
       );
@@ -1318,11 +1496,12 @@ function createConductorServer(opts = {}) {
           ? providersList.join(", ")
           : "";
       const summary = [
+        `Conductor Version: ${formatUpdateVersionLine(updateCheck)}`,
         `Codex Binary: ${health.ok ? `${health.version || "detected"} (${health.binary?.executable})` : "NOT FOUND"}`,
         `Collaboration Mode: ${settings.collaborationEnabled ? "ON (Antigravity × Codex)" : "OFF (Antigravity Solo)"}`,
         `Auth: ${authed ? `Configured (${authMethod})` : "Not configured"}`,
         `Preferred Provider: ${settings.preferredProvider || "auto (follow config.toml)"}`,
-        `Preferred Model: ${settings.preferredModel || "auto (follow config.toml)"}${settings.fastModel ? ` (fast ask: ${settings.fastModel})` : ""}${settings.preferredReasoningEffort ? ` | effort: ${settings.preferredReasoningEffort}` : ""}`,
+        `Preferred Model: ${settings.preferredModel || "auto (follow config.toml)"}${settings.fastModel ? ` (fast ask: ${settings.fastModel})` : ""}${settings.preferredReasoningEffort ? ` | effort: ${settings.preferredReasoningEffort}` : ""}${settings.preferredServiceTier ? ` | speedTier: ${settings.preferredServiceTier}` : ""}`,
         `Quota-Saver & Shared Session: quotaSaver=${settings.quotaSaverMode}, autoShareSession=${settings.autoShareSession}`,
         `Official Protocol Safety: officialCliOnly=true, zeroCookieOrSessionAccess=true`,
         providerDetails ? `Providers: ${providerDetails}` : "",
@@ -1331,7 +1510,7 @@ function createConductorServer(opts = {}) {
       ]
         .filter(Boolean)
         .join("\n");
-      return okResult(summary, { ...health, settings, safetyAudit: buildSafetyAudit(health) });
+      return okResult(summary, { ...health, settings, safetyAudit: buildSafetyAudit(health), updateCheck });
     }
 
     const requireCollabMode = () => {
@@ -1416,13 +1595,37 @@ function createConductorServer(opts = {}) {
       );
     }
 
+    if (name === "codex_rework") {
+      const blocked = requireCollabMode();
+      if (blocked) return blocked;
+      const spawned = await taskManager.rework(args);
+      const res = await taskManager.maybeSyncWait(spawned, args.syncWaitMs);
+      const budget = store.getSettings().quotaSaverMode ? COMPACT_HANDOFF_CHARS : MAX_RESULT_TEXT_CHARS;
+      return okResult(
+        formatTaskOutcomeText(`Dispatched Codex rework round #${spawned.reworkRound}`, res.task, res.settled),
+        {
+          settled: res.settled,
+          timedOut: res.timedOut,
+          task: sanitizeTaskSummary(res.task, {
+            maxMessageChars: budget,
+            includeReworkHistory: true,
+            resolvedReworkHistory: resolveReworkHistory(res.task),
+          }),
+        }
+      );
+    }
+
     if (name === "codex_status") {
       const task = store.getTask(String(args.taskId || ""));
       if (!task) return errResult(`Task not found: ${args.taskId}`);
       const includeEvents = args.includeEvents !== false;
       const includeDiff = Boolean(args.includeDiff);
       const diff = includeDiff ? await taskManager.getTaskDiff(task.taskId) : null;
-      const sanitized = sanitizeTaskSummary(task, { includeEvents });
+      const sanitized = sanitizeTaskSummary(task, {
+        includeEvents,
+        includeReworkHistory: true,
+        resolvedReworkHistory: resolveReworkHistory(task),
+      });
       const notableEvents = (Array.isArray(task.recentEvents) ? task.recentEvents : [])
         .filter((e) => e && (e.kind === "error" || e.kind === "command_execution" || e.kind === "agent_message"))
         .slice(-3)
@@ -1437,6 +1640,9 @@ function createConductorServer(opts = {}) {
       const text = [
         `Task ${sanitized.taskId}: ${sanitized.status} (phase=${sanitized.phase}, ${sanitized.roleLabel})`,
         sanitized.codexThreadId ? `Thread ID: ${sanitized.codexThreadId}` : "",
+        sanitized.serviceTier ? `Service Tier: ${sanitized.serviceTier}${sanitized.serviceTierDegraded ? " (degraded)" : ""}` : "",
+        sanitized.serviceTierWarning ? `[Service Tier Warning] ${sanitized.serviceTierWarning}` : "",
+        sanitized.reworkRound > 0 ? `Rework Round: #${sanitized.reworkRound} (root=${sanitized.reworkRootTaskId || sanitized.parentTaskId || ""})` : "",
         Array.isArray(touched) && touched.length > 0 ? `Delta files: ${touched.join(", ")}` : "",
         sanitized.lastMessage ? `\n${sanitized.lastMessage}` : sanitized.error ? `\nError: ${sanitized.error}` : "",
         shouldShowNotable ? `\nRecent events:\n${notableEvents.join("\n")}` : "",
@@ -1466,7 +1672,11 @@ function createConductorServer(opts = {}) {
 
     if (name === "codex_list_models") {
       const merged = await buildMergedModels(Boolean(args.refresh));
-      const lines = merged.models.slice(0, 30).map((m) => `- ${m.id} [${m.source}] (${m.displayName})`);
+      const lines = merged.models.slice(0, 30).map((m) => {
+        const tierIds = Array.isArray(m.serviceTiers) ? m.serviceTiers.map((t) => t.id).filter(Boolean) : [];
+        const tierSuffix = tierIds.length > 0 ? ` [tiers: ${tierIds.join(", ")}]` : "";
+        return `- ${m.id} [${m.source}] (${m.displayName})${tierSuffix}`;
+      });
       return okResult(
         merged.models.length > 0
           ? `Discovered ${merged.models.length} models:\n${lines.join("\n")}`
@@ -1502,7 +1712,7 @@ function createConductorServer(opts = {}) {
       if (errMsg) return errResult(errMsg);
       const settings = store.setModelSettings(args);
       return okResult(
-        `Model settings updated: default=${settings.preferredModel || "auto"}, fastAsk=${settings.fastModel || "auto"}, effort=${settings.preferredReasoningEffort || "auto"}, quotaSaver=${settings.quotaSaverMode}, autoShareSession=${settings.autoShareSession}`,
+        `Model settings updated: default=${settings.preferredModel || "auto"}, fastAsk=${settings.fastModel || "auto"}, effort=${settings.preferredReasoningEffort || "auto"}, serviceTier=${settings.preferredServiceTier || "auto"}, quotaSaver=${settings.quotaSaverMode}, autoShareSession=${settings.autoShareSession}`,
         { settings }
       );
     }
@@ -1677,6 +1887,28 @@ function createConductorServer(opts = {}) {
       return okResult("model_updated", snap);
     }
 
+    if (name === "codex_ui_rework") {
+      const blocked = requireCollabMode();
+      if (blocked) return blocked;
+      const spawned = await taskManager.rework(args);
+      let snap;
+      try {
+        snap = await buildUiSnapshot(spawned.taskId);
+      } catch (snapErr) {
+        snap = {
+          version,
+          selectedTaskId: spawned.taskId,
+          selectedTask: sanitizeTaskSummary(spawned, {
+            includeEvents: true,
+            includeReworkHistory: true,
+            resolvedReworkHistory: resolveReworkHistory(spawned),
+          }),
+          snapshotWarning: snapErr && /** @type {any} */ (snapErr).message ? /** @type {any} */ (snapErr).message : String(snapErr),
+        };
+      }
+      return okResult("rework_dispatched", snap);
+    }
+
     if (name === "codex_ui_session") {
       const action = String(args.action || "list");
       const key = args.key || args.cwd || process.cwd();
@@ -1842,7 +2074,11 @@ function createConductorServer(opts = {}) {
     externalProviders,
     appServerClient,
     taskManager,
-    close: () => appServerClient.close(),
+    updateChecker,
+    close: async () => {
+      updateChecker.abort();
+      await appServerClient.close();
+    },
     getClientState: () => ({ ...clientState }),
   };
 }
@@ -1860,7 +2096,11 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
   }
   const store = new TaskStore({ dataDir });
   const extStore = new ExternalProviderStore({ dataDir: store.dataDir });
-  const health = await inspectCodexHealth();
+  const updateChecker = new UpdateChecker({ dataDir: store.dataDir, currentVersion: "0.8.0" });
+  const [health, updateCheck] = await Promise.all([
+    inspectCodexHealth(),
+    updateChecker.check({ timeoutMs: 1800 }),
+  ]);
   const rootDir = path.resolve(__dirname, "..");
   const hooksPresent = fs.existsSync(path.join(rootDir, "hooks.json"));
   let uiHealthy = false;
@@ -1879,9 +2119,10 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
   }
 
   const report = {
-    version: "0.7.2",
+    version: "0.8.0",
     ok: Boolean(health.ok && uiHealthy),
     health,
+    updateCheck,
     safetyAudit: buildSafetyAudit(health),
     settings: store.getSettings(),
     externalProvidersCount: extStore.listSanitized().length,
@@ -1908,13 +2149,21 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
         return `${p.name} (${p.endpointType || "remote"})`;
       })
       .join(", ");
+    const updateSummary = updateCheck.disabled
+      ? `v${report.version} (update check disabled)`
+      : updateCheck.updateAvailable && updateCheck.latestVersion
+        ? `v${report.version} -> v${updateCheck.latestVersion} available (${updateCheck.releaseUrl || ""})`
+        : updateCheck.latestVersion
+          ? `v${report.version} (latest: v${updateCheck.latestVersion}, up to date)`
+          : `v${report.version} (latest: unavailable)`;
     console.log(`Antigravity × Codex Conductor v${report.version} — Doctor`);
+    console.log(`Version      : ${updateSummary}`);
     console.log(`Codex Binary : ${health.ok ? `${health.version} (${health.binary?.executable})` : "NOT FOUND"}`);
     console.log(`Dual Engine  : exec=${Boolean(health.capabilities?.exec)}, app-server=${Boolean(health.capabilities?.appServer)}`);
     console.log(`Auth         : ${health.auth?.configured ? `Configured (${health.auth.method})` : "Not configured"}`);
     console.log(`Collab Mode  : ${s.collaborationEnabled ? "ON (Dual-Agent)" : "OFF (Solo)"}`);
     console.log(`Provider     : ${s.preferredProvider || "auto (follow config.toml)"}`);
-    console.log(`Model        : ${s.preferredModel || "auto"}${s.fastModel ? ` (fast: ${s.fastModel})` : ""} | Effort: ${s.preferredReasoningEffort || "auto"}`);
+    console.log(`Model        : ${s.preferredModel || "auto"}${s.fastModel ? ` (fast: ${s.fastModel})` : ""} | Effort: ${s.preferredReasoningEffort || "auto"} | Speed: ${s.preferredServiceTier || "auto"}`);
     console.log(`Quota-Saver  : ${s.quotaSaverMode ? "ON" : "OFF"} | Shared Session: ${s.autoShareSession ? "ON" : "OFF"}`);
     console.log(`Safety Audit : officialCliOnly=true, zeroCookieOrSessionAccess=true`);
     if (providers) console.log(`Providers    : ${providers}`);

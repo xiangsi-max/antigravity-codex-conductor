@@ -5,6 +5,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
+const { validateSavedServiceTier } = require("./service-tier");
 
 const MAX_STORED_TASKS = 200;
 const TERMINAL_STATES = new Set(["completed", "failed", "cancelled", "interrupted"]);
@@ -42,12 +43,13 @@ class TaskStore {
     this.now = opts.now || Date.now;
     /** @type {Record<string, any>} */
     this.tasks = {};
-    /** @type {{ preferredProvider: string | null, preferredModel: string | null, fastModel: string | null, preferredReasoningEffort: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean, showQuotaBanner: boolean, autoShareSession: boolean, quotaSaverMode: boolean }} */
+    /** @type {{ preferredProvider: string | null, preferredModel: string | null, fastModel: string | null, preferredReasoningEffort: string | null, preferredServiceTier: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean, showQuotaBanner: boolean, autoShareSession: boolean, quotaSaverMode: boolean }} */
     this.settings = {
       preferredProvider: null,
       preferredModel: null,
       fastModel: null,
       preferredReasoningEffort: null,
+      preferredServiceTier: null,
       collaborationEnabled: false,
       defaultEphemeral: false,
       telemetryEnabled: true,
@@ -72,6 +74,7 @@ class TaskStore {
       preferredModel: null,
       fastModel: null,
       preferredReasoningEffort: null,
+      preferredServiceTier: null,
       collaborationEnabled: false,
       defaultEphemeral: false,
       telemetryEnabled: true,
@@ -113,6 +116,13 @@ class TaskStore {
           typeof s.preferredReasoningEffort === "string" && s.preferredReasoningEffort.trim()
             ? s.preferredReasoningEffort.trim()
             : null,
+        preferredServiceTier: (() => {
+          try {
+            return validateSavedServiceTier(s.preferredServiceTier);
+          } catch {
+            return null;
+          }
+        })(),
         collaborationEnabled: Boolean(s.collaborationEnabled),
         defaultEphemeral: Boolean(s.defaultEphemeral),
         telemetryEnabled: typeof s.telemetryEnabled === "boolean" ? s.telemetryEnabled : true,
@@ -210,6 +220,16 @@ class TaskStore {
           task.finishedAt = task.finishedAt || nowIso;
           task.updatedAt = nowIso;
           task.error = task.error || "Previous conductor server exited before task finished.";
+          if (task.reworkRootTaskId && task.reworkRound > 0) {
+            const root = this.tasks[task.reworkRootTaskId];
+            if (root && Array.isArray(root.reworkHistory)) {
+              const entry = root.reworkHistory.find((item) => item && item.taskId === task.taskId);
+              if (entry) {
+                entry.status = "interrupted";
+                entry.finishedAt = task.finishedAt;
+              }
+            }
+          }
           changed.push(task.taskId);
         }
       }
@@ -332,6 +352,7 @@ class TaskStore {
    *   preferredModel: string | null,
    *   fastModel: string | null,
    *   preferredReasoningEffort: string | null,
+   *   preferredServiceTier: string | null,
    *   collaborationEnabled: boolean,
    *   defaultEphemeral: boolean,
    *   telemetryEnabled: boolean,
@@ -347,6 +368,7 @@ class TaskStore {
       preferredModel: this.settings?.preferredModel || null,
       fastModel: this.settings?.fastModel || null,
       preferredReasoningEffort: this.settings?.preferredReasoningEffort || null,
+      preferredServiceTier: this.settings?.preferredServiceTier || null,
       collaborationEnabled: Boolean(this.settings?.collaborationEnabled),
       defaultEphemeral: Boolean(this.settings?.defaultEphemeral),
       telemetryEnabled:
@@ -371,7 +393,7 @@ class TaskStore {
 
   /**
    * Persist partial settings patch atomically.
-   * @param {Partial<{ preferredProvider: string | null, preferredModel: string | null, fastModel: string | null, preferredReasoningEffort: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean, showQuotaBanner: boolean, autoShareSession: boolean, quotaSaverMode: boolean }>} patch
+   * @param {Partial<{ preferredProvider: string | null, preferredModel: string | null, fastModel: string | null, preferredReasoningEffort: string | null, preferredServiceTier: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean, showQuotaBanner: boolean, autoShareSession: boolean, quotaSaverMode: boolean }>} patch
    */
   updateSettings(patch = {}) {
     const next = this.getSettings();
@@ -413,6 +435,9 @@ class TaskStore {
         throw new Error(`Invalid reasoningEffort: ${raw}`);
       }
     }
+    if (Object.prototype.hasOwnProperty.call(patch, "preferredServiceTier")) {
+      next.preferredServiceTier = validateSavedServiceTier(patch.preferredServiceTier);
+    }
     if (typeof patch.collaborationEnabled === "boolean") {
       next.collaborationEnabled = patch.collaborationEnabled;
     }
@@ -441,7 +466,7 @@ class TaskStore {
 
   /**
    * Update default model, fast ask model, reasoning effort, and quota-saver toggles together.
-   * @param {{ model?: string | null, fastModel?: string | null, reasoningEffort?: string | null, quotaSaverMode?: boolean, autoShareSession?: boolean }} [opts]
+   * @param {{ model?: string | null, fastModel?: string | null, reasoningEffort?: string | null, serviceTier?: string | null, quotaSaverMode?: boolean, autoShareSession?: boolean }} [opts]
    */
   setModelSettings(opts = {}) {
     /** @type {Record<string, any>} */
@@ -451,6 +476,7 @@ class TaskStore {
     if (Object.prototype.hasOwnProperty.call(opts, "reasoningEffort")) {
       patch.preferredReasoningEffort = opts.reasoningEffort;
     }
+    if (Object.prototype.hasOwnProperty.call(opts, "serviceTier")) patch.preferredServiceTier = opts.serviceTier;
     if (typeof opts.quotaSaverMode === "boolean") patch.quotaSaverMode = opts.quotaSaverMode;
     if (typeof opts.autoShareSession === "boolean") patch.autoShareSession = opts.autoShareSession;
     return this.updateSettings(patch);

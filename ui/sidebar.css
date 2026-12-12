@@ -234,7 +234,7 @@ html, body {
 
 .cs-deck-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
   gap: 6px;
   min-width: 0;
 }
@@ -317,6 +317,37 @@ html, body {
   background: rgba(251, 191, 36, 0.12);
   border-bottom: 1px solid rgba(251, 191, 36, 0.35);
   color: var(--cc-warning);
+}
+
+.cs-update-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 12px;
+  font-size: 11px;
+  background: rgba(56, 189, 248, 0.1);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.28);
+  color: var(--cc-text);
+}
+
+.cs-update-bar a {
+  color: var(--cc-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.cs-update-bar a:hover {
+  text-decoration: underline;
+}
+
+.cs-warn-callout {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(251, 191, 36, 0.42);
+  background: rgba(251, 191, 36, 0.1);
+  color: var(--cc-warning);
+  font-size: 11px;
 }
 
 .cs-workers-strip {

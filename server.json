@@ -3,7 +3,7 @@
   "name": "io.github.xiangsi-max/antigravity-codex-conductor",
   "title": "Antigravity × Codex Conductor",
   "description": "Orchestrate OpenAI Codex CLI from Antigravity with worktree workers, session sync, and reviews.",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "websiteUrl": "https://github.com/xiangsi-max/antigravity-codex-conductor#readme",
   "repository": {
     "url": "https://github.com/xiangsi-max/antigravity-codex-conductor",
@@ -15,7 +15,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "antigravity-codex-conductor",
-      "version": "0.7.2",
+      "version": "0.8.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -42,6 +42,12 @@
         {
           "name": "CODEX_TELEMETRY",
           "description": "Set to 0 to disable local usage telemetry.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK",
+          "description": "Set to 1 to completely disable the 6-hour cached GitHub Releases update check.",
           "isRequired": false,
           "isSecret": false
         }

@@ -4,6 +4,17 @@ All notable changes to **Antigravity × Codex Conductor** will be documented in 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-12
+
+### Added
+- **Silent Non-Blocking Update Checker (`src/update-checker.js`, `test/update-checker.test.js`, `src/server.js`, `ui/console.js`, `ui/sidebar.js`)**: Checks GitHub Releases asynchronously on startup with a 6-hour atomic disk cache (`<dataDir>/update-check.json`), fails silently on offline/rate-limit/timeout errors without blocking any tool call, surfaces a dismissible top update bar in Console and Sidebar when a newer release exists, adds current-vs-latest comparison to `codex_doctor` (reading local cache to preserve `openWorldHint: false`) and CLI `--doctor`, and supports complete opt-out via `CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK=1`.
+- **One-Click Acceptance Rework Loop (`codex_rework`, `codex_ui_rework`, `src/task-manager.js`, `ui/console.js`, `ui/bridge.js`)**: Adds model-visible `codex_rework` and app-only `codex_ui_rework` (bringing total MCP tools to **33**: 19 model-visible + 14 app-only) to resume a completed task's original Codex thread with structured acceptance rejection prompts (original goal, numbered findings, reviewer feedback, and verification checklist). Tracks incrementing `reworkRound`, `reworkRootTaskId`, and `reworkHistory` on disk; rejects running, queued, cancelled, non-completed, missing-thread, or empty-feedback requests with `isError: true`; and adds an editable **Rework** drawer (pre-filling findings from review results) plus round history in the Console UI.
+- **Model-Aware `service_tier` Speed Tiers (`src/service-tier.js`, `test/service-tier.test.js`, `src/app-server-client.js`, `src/store.js`, `src/task-manager.js`, `ui/console.js`, `ui/sidebar.js`)**: Parses per-model `serviceTiers` and `defaultServiceTier` from `codex app-server` `model/list`; adds persistent `preferredServiceTier` (`codex_set_model`, `codex_ui_set_model`, `codex_ui_update_settings`, Console & Sidebar pickers) and per-call `serviceTier` overrides on `codex_dispatch`, `codex_ask`, `codex_resume`, `codex_fork`, `codex_review`, and `codex_rework` (`fast` aliases `priority`). Explicitly invalid or unsupported tiers are rejected locally listing available tiers; incompatible global defaults degrade visibly to `standard` with explicit warnings in task metadata, text responses, and UI.
+
+### Changed
+- **Quota-Saver Positioning & Bilingual Documentation (`README.md`, `docs/README.zh-CN.md`, `package.json`, `plugin.json`, `server.json`)**: Elevated Quota-Saver mechanisms (`reusedSession` prompt-cache reuse, `fastModel` routing, `4 KB` compact handoffs, `0-token` app-only UI polling) to the opening paragraph, added a factual comparison column with `agy-whip-codex`, documented the single optional GitHub Releases update-check request and opt-out switch in the privacy FAQ and environment variable tables, and synchronized version strings to `0.8.0`.
+- **Locked v0.8.0 MCP Tool Metadata & Annotations (`test/mcp-server.test.js`, `scripts/smoke-test.mjs`)**: Updated SHA-256 metadata lock and tests for 33 tools (181 documented parameters, `title` 33/33, `openWorldHint: true` on 11 networked tools, `destructiveHint: true` on 14 mutating tools, and 4-section Glama TDQS descriptions on both new rework tools).
+
 ## [0.7.2] - 2026-12-12
 
 ### Changed

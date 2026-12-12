@@ -83,6 +83,7 @@ async function main() {
     env: {
       ...process.env,
       CODEX_PATH: shimPath,
+      CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK: "1",
     },
     windowsHide: true,
   });
@@ -103,7 +104,7 @@ async function main() {
     client.notify("notifications/initialized", {});
 
     const toolList = await client.request("tools/list");
-    assert.equal(toolList.tools.length, 31);
+    assert.equal(toolList.tools.length, 33);
 
     const resList = await client.request("resources/list");
     const uris = resList.resources.map((r) => r.uri);
@@ -142,13 +143,14 @@ async function main() {
 
     const setModel = await client.request("tools/call", {
       name: "codex_set_model",
-      arguments: { model: "gpt-5.3-codex", fastModel: "o3" },
+      arguments: { model: "gpt-5.3-codex", fastModel: "o3", serviceTier: "fast" },
     });
     assert.equal(setModel.structuredContent.settings.preferredModel, "gpt-5.3-codex");
+    assert.equal(setModel.structuredContent.settings.preferredServiceTier, "priority");
 
     await client.request("tools/call", {
       name: "codex_ui_set_model",
-      arguments: { model: "", fastModel: "" },
+      arguments: { model: "", fastModel: "", serviceTier: "" },
     });
 
     await client.request("tools/call", {
@@ -215,6 +217,28 @@ async function main() {
       arguments: { taskIds: [revId], mode: "all", timeoutMs: 10000 },
     });
     assert.equal(revWait.structuredContent.tasks[0].reviewResult.verdict, "approve");
+
+    const reworked = await client.request("tools/call", {
+      name: "codex_rework",
+      arguments: { taskId, reviewTaskId: revId, feedback: "Address review nit" },
+    });
+    const reworkId = reworked.structuredContent.task.taskId;
+    assert.equal(reworked.structuredContent.task.reworkRound, 1);
+    const rwWait = await client.request("tools/call", {
+      name: "codex_wait",
+      arguments: { taskIds: [reworkId], mode: "all", timeoutMs: 10000 },
+    });
+    assert.equal(rwWait.structuredContent.tasks[0].status, "completed");
+
+    const uiRework = await client.request("tools/call", {
+      name: "codex_ui_rework",
+      arguments: { taskId: reworkId, feedback: "Second polish round" },
+    });
+    assert.equal(uiRework.structuredContent.selectedTask.reworkRound, 2);
+    await client.request("tools/call", {
+      name: "codex_wait",
+      arguments: { taskIds: [uiRework.structuredContent.selectedTask.taskId], mode: "all", timeoutMs: 10000 },
+    });
 
     const openedStatus = await client.request("tools/call", {
       name: "codex_open_status",
@@ -300,7 +324,7 @@ async function main() {
     });
     assert.equal(collabOff.structuredContent.settings.collaborationEnabled, false);
 
-    console.log("Smoke test passed: all 31 tools, shared session sync, 1-click model switch, dual-engine app-server + exec, dual UI resources, codex_ask, collaboration toggle, and Codex lifecycle verified.");
+    console.log("Smoke test passed: all 33 tools, rework loop, service_tier routing, shared session sync, 1-click model switch, dual-engine app-server + exec, dual UI resources, codex_ask, collaboration toggle, and Codex lifecycle verified.");
   } finally {
     try { proc.stdin.end(); } catch {}
     await new Promise((r) => setTimeout(r, 150));

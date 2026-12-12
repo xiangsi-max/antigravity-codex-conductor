@@ -75,6 +75,7 @@ test("TaskStore persists preferredProvider and collaborationEnabled independentl
     const store1 = new TaskStore({ dataDir: tmpDir });
     assert.equal(store1.getSettings().preferredProvider, null);
     assert.equal(store1.getSettings().collaborationEnabled, false);
+    assert.equal(store1.getSettings().preferredServiceTier, null);
     assert.equal(store1.setPreferredProvider("magpie").preferredProvider, "magpie");
     assert.equal(store1.setCollaborationEnabled(true).collaborationEnabled, true);
     assert.equal(store1.setPreferredProvider("auto").preferredProvider, null);
@@ -105,10 +106,12 @@ test("TaskStore persists preferredProvider and collaborationEnabled independentl
       model: "gpt-5.3-codex",
       fastModel: "deepseek/deepseek-reasoner",
       reasoningEffort: "high",
+      serviceTier: "fast",
     });
     assert.equal(modelUpdated.preferredModel, "gpt-5.3-codex");
     assert.equal(modelUpdated.fastModel, "deepseek/deepseek-reasoner");
     assert.equal(modelUpdated.preferredReasoningEffort, "high");
+    assert.equal(modelUpdated.preferredServiceTier, "priority");
 
     const store3 = new TaskStore({ dataDir: tmpDir });
     assert.equal(store3.getSettings().defaultEphemeral, true);
@@ -120,6 +123,8 @@ test("TaskStore persists preferredProvider and collaborationEnabled independentl
     assert.equal(store3.getSettings().preferredModel, "gpt-5.3-codex");
     assert.equal(store3.getSettings().fastModel, "deepseek/deepseek-reasoner");
     assert.equal(store3.getSettings().preferredReasoningEffort, "high");
+    assert.equal(store3.getSettings().preferredServiceTier, "priority");
+    assert.throws(() => store3.updateSettings({ preferredServiceTier: "speedy" }), /Valid tiers/);
 
     store3.putTask({ taskId: "projA_done", status: "completed", cwd: path.join(tmpDir, "alpha"), createdAt: "2026-01-01T00:00:00Z" });
     store3.putTask({ taskId: "projB_done", status: "completed", cwd: path.join(tmpDir, "beta"), createdAt: "2026-01-01T00:00:01Z" });
