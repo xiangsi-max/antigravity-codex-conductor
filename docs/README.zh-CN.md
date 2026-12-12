@@ -9,9 +9,11 @@
 [![Official CLI Safe](https://img.shields.io/badge/安全合规-官方协议零封号风险-10b981.svg)](#官方协议支持与零封号保障)
 [![GitHub Stars](https://img.shields.io/github/stars/xiangsi-max/antigravity-codex-conductor?style=flat&color=38bdf8)](https://github.com/xiangsi-max/antigravity-codex-conductor/stargazers)
 [![CI](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml/badge.svg)](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/antigravity-codex-conductor?color=cb3837&logo=npm)](https://www.npmjs.com/package/antigravity-codex-conductor)
+[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.7.2-6366f1.svg)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xiangsi-max%2Fantigravity-codex-conductor/versions/latest)
 [![Glama MCP Server](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor/badges/score.svg)](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor)
 
-**Antigravity 总控验收，Codex 沙箱干活（Antigravity conducts, Codex works）—— 支持双方会话需求自动共享、插件内一键切换模型与省额缓存复用。** 零运行时依赖的 Antigravity 原生插件、双引擎 MCP 编排器（`codex app-server --stdio` + `codex exec`）、多模型源路由器（Magpie / CC Switch / DeepSeek / OpenRouter / Ollama）、官方额度监控以及全新 `v0.7.0` 舒适双端控制台。  
+**Antigravity 总控验收，Codex 沙箱干活（Antigravity conducts, Codex works）—— 支持双方会话需求自动共享、插件内一键切换模型与省额缓存复用。** 零运行时依赖的 Antigravity 原生插件、双引擎 MCP 编排器（`codex app-server --stdio` + `codex exec`）、多模型源路由器（Magpie / CC Switch / DeepSeek / OpenRouter / Ollama）、官方额度监控以及全新 `v0.7.2` 舒适双端控制台。  
 **一行命令安装**：`git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git ~/.gemini/config/plugins/codex-conductor`  
 **查看演示**：[实时动态演示与界面预览 →](#demo)
 
@@ -39,7 +41,11 @@
 
 ---
 
-## `v0.7.0` 核心升级亮点
+## `v0.7.2` 核心升级亮点
+
+### `v0.7.1`–`v0.7.2` 工具定义质量升级与官方分发上线
+- **全部 31 个 MCP 工具定义重写（`v0.7.1` → `v0.7.2`）**：补齐全部 151 个参数语义与精准 `annotations`（`title` 31/31、`openWorldHint` 9 个联网工具、`destructiveHint` 12 个变更工具），并在 `v0.7.2` 零破坏性重构 11 个低分工具的 `Behavior` / `Parameters` / `Returns` 结构化说明；`v0.7.1` 已在 [Glama TDQS](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor) 达成 **31 个工具全 A 级、平均 4.6/5**（`v0.7.2` 已发布 Release 等待重评）。
+- **npm 与官方 MCP Registry 同步上线**：已发布 [`antigravity-codex-conductor@0.7.2`](https://www.npmjs.com/package/antigravity-codex-conductor)（支持 `npx -y antigravity-codex-conductor` 直接运行），并正式收录于 [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xiangsi-max%2Fantigravity-codex-conductor/versions/latest)（`io.github.xiangsi-max/antigravity-codex-conductor`）。
 
 ### 共享会话连续性 & 插件内一键模型切换
 - **需求与共识自动共享（`SharedSessionStore` + `codex_sync_context`）**：Antigravity 自动同步工作区目标、已达成架构决策与约束，在调起 Codex 时自动注入 `[Shared Antigravity × Codex Session Context]`，也可在总览页「共享会话简报」卡片内直接编辑，确保 Codex 始终清楚最新要求。
@@ -60,9 +66,9 @@
 
 ---
 
-## 能力对比：为什么选择 Codex Conductor `v0.7.0`？
+## 能力对比：为什么选择 Codex Conductor `v0.7.2`？
 
-| 维度 | **Codex Conductor `v0.7.0`** | 直接使用 Codex CLI | 普通单 Worker MCP 包装器 |
+| 维度 | **Codex Conductor `v0.7.2`** | 直接使用 Codex CLI | 普通单 Worker MCP 包装器 |
 | :--- | :--- | :--- | :--- |
 | **Antigravity 原生插件** | 内置 `plugin.json`、`hooks.json` 与 Skills，零配置自动发现 | 无 | 需手动改 `mcp_config.json` 并复制规则 |
 | **Antigravity × Codex 会话共享** | 按工作区持久化目标/决策/约束简报 + 自动热线程接力 | 各自隔离上下文 | 单次提示词无状态 |

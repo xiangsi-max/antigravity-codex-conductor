@@ -9,9 +9,11 @@
 [![Official CLI Safe](https://img.shields.io/badge/Safety-Official%20CLI%20Only-10b981.svg)](#official-protocol--account-safety-guarantee)
 [![GitHub Stars](https://img.shields.io/github/stars/xiangsi-max/antigravity-codex-conductor?style=flat&color=38bdf8)](https://github.com/xiangsi-max/antigravity-codex-conductor/stargazers)
 [![CI](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml/badge.svg)](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/antigravity-codex-conductor?color=cb3837&logo=npm)](https://www.npmjs.com/package/antigravity-codex-conductor)
+[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.7.2-6366f1.svg)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xiangsi-max%2Fantigravity-codex-conductor/versions/latest)
 [![Glama MCP Server](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor/badges/score.svg)](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor)
 
-**Antigravity conducts, Codex works — with shared session memory, 1-click model switching, and Quota-Saver prompt caching.** Zero-dependency native Antigravity plugin, dual-engine MCP orchestrator (`codex app-server --stdio` + `codex exec`), multi-provider router (Magpie / CC Switch / DeepSeek / OpenRouter / Ollama), official quota monitor, and comfortable `v0.7.0` 5-tab console + 7-state particle orb sidebar.  
+**Antigravity conducts, Codex works — with shared session memory, 1-click model switching, and Quota-Saver prompt caching.** Zero-dependency native Antigravity plugin, dual-engine MCP orchestrator (`codex app-server --stdio` + `codex exec`), multi-provider router (Magpie / CC Switch / DeepSeek / OpenRouter / Ollama), official quota monitor, and comfortable `v0.7.2` 5-tab console + 7-state particle orb sidebar.  
 **Install in 1 command**: `git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git ~/.gemini/config/plugins/codex-conductor`  
 **See it in action**: [Live Animated Walkthrough & Interface Preview →](#demo)
 
@@ -39,7 +41,11 @@
 
 ---
 
-## What's New in `v0.7.0`
+## What's New in `v0.7.2`
+
+### `v0.7.1`–`v0.7.2` Tool Definition Quality & Official Registry Releases
+- **All 31 MCP Tool Definitions Rewritten (`v0.7.1` → `v0.7.2`)**: Completed descriptions for all 151 parameters, aligned `annotations` (`title` 31/31, `openWorldHint` 9 networked tools, `destructiveHint` 12 mutating tools), and structured the 11 lowest-scoring tools into `Behavior` / `Parameters` / `Returns` sections with zero schema breakage — reaching **all 31 tools Grade A (4.6/5 average)** on [Glama TDQS](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor) in `v0.7.1` (with `v0.7.2` released for rescoring).
+- **Published on npm & Official MCP Registry**: Available as [`antigravity-codex-conductor@0.7.2`](https://www.npmjs.com/package/antigravity-codex-conductor) (`npx -y antigravity-codex-conductor`) and listed in the [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xiangsi-max%2Fantigravity-codex-conductor/versions/latest) as `io.github.xiangsi-max/antigravity-codex-conductor`.
 
 ### Shared Session Continuity & 1-Click Model Switching
 - **Automatic Requirements Sync (`SharedSessionStore` + `codex_sync_context`)**: Antigravity records workspace goals, shared architectural decisions, constraints, and compact handoffs, automatically injecting `[Shared Antigravity × Codex Session Context]` into fresh Codex runs and editing live via the Overview **Shared Session Brief** card.
@@ -60,9 +66,9 @@ Running two agents should **reduce**, not double, combined token/credit usage. E
 
 ---
 
-## Comparison: Why Codex Conductor `v0.7.0`?
+## Comparison: Why Codex Conductor `v0.7.2`?
 
-| Capability | **Codex Conductor `v0.7.0`** | Direct Codex CLI | Single-Worker MCP Wrappers |
+| Capability | **Codex Conductor `v0.7.2`** | Direct Codex CLI | Single-Worker MCP Wrappers |
 | :--- | :--- | :--- | :--- |
 | **Native Antigravity Plugin** | Built-in `plugin.json`, `hooks.json` & skills — auto-discovered, zero manual `mcp_config.json` | N/A | Manual `mcp_config.json` & rule copy |
 | **Shared Antigravity × Codex Session** | Persistent per-workspace goal/decisions/constraints brief + warm thread auto-resume | Separate history | Stateless single prompt per call |
