@@ -3,7 +3,7 @@
   "name": "io.github.xiangsi-max/antigravity-codex-conductor",
   "title": "Antigravity × Codex Conductor",
   "description": "Orchestrate OpenAI Codex CLI from Antigravity with worktree workers, session sync, and reviews.",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "websiteUrl": "https://github.com/xiangsi-max/antigravity-codex-conductor#readme",
   "repository": {
     "url": "https://github.com/xiangsi-max/antigravity-codex-conductor",
@@ -15,7 +15,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "antigravity-codex-conductor",
-      "version": "0.7.1",
+      "version": "0.7.2",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

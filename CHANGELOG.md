@@ -4,6 +4,13 @@ All notable changes to **Antigravity × Codex Conductor** will be documented in 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.2] - 2026-12-12
+
+### Changed
+- **Targeted Glama TDQS Description & Behavioral Transparency Upgrade (`src/server.js`, `test/mcp-server.test.js`)**: Upgraded the 11 lowest-scoring MCP tool descriptions (`codex_cancel`, `codex_fork`, `codex_list_models`, `codex_sync_context`, `codex_list_tasks`, `codex_open_status`, `codex_review`, `codex_ui_providers`, `codex_ui_session`, `codex_ui_set_provider`, `codex_wait`) into a structured 4-section layout (`Purpose/Usage`, `Behavior:`, `Parameters:`, `Returns:`), adding non-redundant parameter semantics beyond `inputSchema` (cross-parameter interactions, boundary values, concrete examples, selection guidance), step-by-step side-effect ordering, permission and concurrency disclosures, non-rollback caveats, and complete `structuredContent` / `isError` documentation.
+- **Zero Schema Breakage vs v0.7.1**: Kept all 20 remaining tool descriptions byte-for-byte identical, and preserved all 31 tool names, titles, `inputSchema` definitions (151 parameters), `annotations` (`openWorldHint`: 9 true, `destructiveHint`: 12 true, `title`: 31/31), `_meta`, and runtime handlers unchanged (locked by SHA-256 metadata/description digests and 6 new behavioral regression tests in `test/mcp-server.test.js`).
+- **Synchronized v0.7.2 Version Identifiers**: Updated version strings across `package.json`, `server.json`, `plugin.json`, `src/server.js`, `src/app-server-client.js`, and `ui/bridge.js`.
+
 ## [0.7.1] - 2026-12-11
 
 ### Changed

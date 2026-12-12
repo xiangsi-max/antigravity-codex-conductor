@@ -2,6 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -24,20 +25,367 @@ const { ExternalProviderStore } = require("../src/external-providers");
 const MOCK_CODEX = path.resolve(__dirname, "fixtures", "mock-codex.mjs");
 const SERVER_PATH = path.resolve(__dirname, "..", "src", "server.js");
 
+const mockResolver = () => ({
+  ok: true,
+  executable: process.execPath,
+  spawnCommand: process.execPath,
+  spawnPrefixArgs: [MOCK_CODEX],
+  needsShellFallback: false,
+  source: "test",
+});
+
+async function withToolFixture(optionsOrFn, maybeFn) {
+  const options = typeof optionsOrFn === "function" ? {} : (optionsOrFn || {});
+  const fn = typeof optionsOrFn === "function" ? optionsOrFn : maybeFn;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-tools-"));
+  const store = options.store || new TaskStore({ dataDir });
+  const sharedSessions = options.sharedSessions || new SharedSessionStore({ dataDir });
+  const externalProviders = options.externalProviders || new ExternalProviderStore({ dataDir });
+  const workerArgs = [];
+  const taskManager =
+    options.taskManager ||
+    new TaskManager({
+      store,
+      sharedSessions,
+      externalProviders,
+      resolver: mockResolver,
+      spawnFn(command, args, spawnOptions) {
+        workerArgs.push(args);
+        return spawn(command, args, spawnOptions);
+      },
+    });
+  const server = createConductorServer({
+    store,
+    sharedSessions,
+    externalProviders,
+    taskManager,
+    healthInspector: async () => ({ ok: true }),
+    openWorldHint: true,
+    ...options,
+  });
+  let id = 0;
+  async function call(name, args = {}) {
+    const response = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: ++id,
+      method: "tools/call",
+      params: { name, arguments: args },
+    });
+    assert.equal(response.error, undefined, name);
+    return response.result;
+  }
+  try {
+    return await fn({ call, server, store, sharedSessions, externalProviders, dataDir, workerArgs });
+  } finally {
+    await server.close();
+    try {
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch {}
+  }
+}
+
+test("tools/list preserves v0.7.1 metadata and scopes structured updates to the 11 target tools", async () => {
+  await withToolFixture(async ({ server }) => {
+    const { result: { tools } } = await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    const targets = new Set([
+      "codex_cancel", "codex_fork", "codex_list_models", "codex_sync_context", "codex_list_tasks",
+      "codex_open_status", "codex_review", "codex_ui_providers", "codex_ui_session",
+      "codex_ui_set_provider", "codex_wait",
+    ]);
+    assert.equal(tools.length, 31);
+    assert.equal(tools.flatMap((tool) => Object.keys(tool.inputSchema.properties)).length, 151);
+    assert.equal(tools.filter((tool) => tool.annotations.openWorldHint).length, 9);
+    assert.equal(tools.filter((tool) => tool.annotations.destructiveHint).length, 12);
+    assert.equal(tools.filter((tool) => tool.annotations.title).length, 31);
+    for (const tool of tools) {
+      assert.ok(!Object.hasOwn(tool, "outputSchema"), tool.name);
+      if (!targets.has(tool.name)) continue;
+      for (const section of ["Collaboration Mode", "structuredContent", "\nBehavior:", "\nParameters:", "\nReturns:"]) {
+        assert.ok(tool.description.includes(section), `${tool.name} missing ${section}`);
+      }
+    }
+    const unchanged = tools.filter((tool) => !targets.has(tool.name));
+    assert.equal(unchanged.length, 20);
+    const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+    assert.equal(
+      digest(tools.map(({ description, ...metadata }) => metadata)),
+      "448f556d3bece5cb8e7ca1c95c317956752775f25814a583649f078a0923b8fc",
+      "v0.7.1 ordered tool metadata"
+    );
+    assert.equal(
+      digest(unchanged.map((tool) => tool.description)),
+      "a12fa868032c5c2b9b77a1a0c63d15637ecd7c00901ba45339f637c4ef7a4474",
+      "v0.7.1 untouched descriptions"
+    );
+  });
+});
+
+test("codex_wait distinguishes all-missing IDs and codex_cancel stops live workers and preserves empty reason", async () => {
+  await withToolFixture(async ({ call, store, dataDir }) => {
+    for (const mode of ["all", "any"]) {
+      const result = await call("codex_wait", { taskIds: ["missing"], mode, timeoutMs: 500 });
+      assert.deepEqual(result.structuredContent, {
+        settled: mode === "all", timedOut: mode === "any", mode, tasks: [], missingTaskIds: ["missing"],
+      });
+    }
+    for (const result of [await call("codex_wait", { taskIds: [""] }), await call("codex_cancel", { taskId: "missing" })]) {
+      assert.equal(result.isError, true);
+      assert.ok(!Object.hasOwn(result, "structuredContent"));
+    }
+    const taskId = "cdx_queued";
+    store.putTask({ taskId, status: "queued" });
+    const waiting = call("codex_wait", { taskIds: [taskId, taskId], timeoutMs: 1000 });
+    const first = (await call("codex_cancel", { taskId, reason: "" })).structuredContent;
+    assert.equal(first.cancelled, true);
+    assert.equal(first.alreadyFinished, false);
+    assert.equal(first.task.error, null);
+    const finished = (await waiting).structuredContent;
+    assert.equal(finished.timedOut, false);
+    assert.deepEqual(finished.tasks.map((task) => task.status), ["cancelled", "cancelled"]);
+    const repeat = (await call("codex_cancel", { taskId, reason: "ignored" })).structuredContent;
+    assert.equal(repeat.cancelled, false);
+    assert.equal(repeat.alreadyFinished, true);
+    assert.equal(store.getTask(taskId).error, "");
+
+    // Live delayed worker cancellation with PID termination and concurrent waiter unblocking
+    store.setCollaborationEnabled(true);
+    const slowMarker = ["SLOW", "TASK"].join("_");
+    const slow = await call("codex_dispatch", {
+      prompt: `${slowMarker} cancel verification`,
+      cwd: dataDir,
+      role: "reviewer",
+      syncWaitMs: 0,
+    });
+    const slowId = slow.structuredContent.task.taskId;
+    const liveTask = store.getTask(slowId);
+    assert.equal(liveTask.status, "running");
+    assert.ok(typeof liveTask.pid === "number" && liveTask.pid > 0);
+    const liveWait = call("codex_wait", { taskIds: [slowId], mode: "all", timeoutMs: 5000 });
+    const cancelled = await call("codex_cancel", { taskId: slowId, reason: "Superseded" });
+    assert.equal(cancelled.structuredContent.cancelled, true);
+    assert.equal(cancelled.structuredContent.task.status, "cancelled");
+    assert.equal(cancelled.structuredContent.task.error, "Superseded");
+    const liveWaitRes = (await liveWait).structuredContent;
+    assert.equal(liveWaitRes.settled, true);
+    assert.equal(liveWaitRes.timedOut, false);
+    assert.equal(liveWaitRes.tasks[0].status, "cancelled");
+  });
+});
+
+test("task list preserves equal-timestamp ties, sidebar selects older tasks and unchecked fallbacks behave defensively", async () => {
+  await withToolFixture(async ({ call, store }) => {
+    store.putTask({ taskId: "old", createdAt: "2025-01-01", status: "failed", recentEvents: Array(42).fill({}) });
+    const ids = Array.from({ length: 101 }, (_, index) => `cdx_${index}`);
+    for (const taskId of ids) {
+      store.tasks[taskId] = { taskId, createdAt: "2026-01-01", status: taskId === ids[0] ? "queued" : "completed" };
+    }
+    const list = async (args) => (await call("codex_list_tasks", args)).structuredContent.tasks.map((task) => task.taskId);
+    // Schema-valid calls
+    assert.deepEqual(await list({}), ids.slice(0, 50));
+    assert.deepEqual(await list({ limit: 100 }), ids.slice(0, 100));
+    assert.deepEqual(await list({ status: "failed", limit: 1 }), ["old"]);
+    // Defensive unchecked-input fallbacks documented for direct handler calls
+    assert.deepEqual(await list({ limit: 0 }), ids.slice(0, 50));
+    assert.deepEqual(await list({ limit: 101 }), ids);
+    assert.deepEqual(await list({ status: "unknown" }), []);
+
+    const snapshot = (await call("codex_open_status", { taskId: "old" })).structuredContent;
+    assert.deepEqual(snapshot.stats, { total: 50, running: 1 });
+    assert.deepEqual(snapshot.tasks.map((task) => task.taskId), ids.slice(0, 50));
+    assert.equal(snapshot.selectedTask.taskId, "old");
+    assert.equal(snapshot.selectedTask.recentEvents.length, 40);
+    assert.equal(snapshot.selectedDiff.available, false);
+    assert.equal((await call("codex_open_status", { taskId: "missing" })).structuredContent.selectedTaskId, ids[0]);
+  });
+});
+
+test("context key normalization, deduplicated appends, UI replacement and snapshot-failure non-rollback", async () => {
+  await withToolFixture(async ({ call, dataDir }) => {
+    const patch = { action: "update", sessionKey: "API-V2", cwd: dataDir, constraints: ["one"], appendConstraint: "one" };
+    const { session } = (await call("codex_sync_context", patch)).structuredContent;
+    assert.equal(session.key, "api-v2");
+    assert.deepEqual(session.constraints, ["one"]);
+    assert.equal(session.cwd, dataDir);
+    const revision = session.briefRevision;
+
+    // Empty sessionKey falls through to cwd; whitespace maps to 'default'
+    const emptyKey = (await call("codex_sync_context", { action: "update", sessionKey: "", cwd: dataDir, goal: "cwd goal" })).structuredContent.session;
+    assert.notEqual(emptyKey.key, "default");
+    const wsKey = (await call("codex_sync_context", { action: "update", sessionKey: "   ", cwd: dataDir, goal: "default goal" })).structuredContent.session;
+    assert.equal(wsKey.key, "default");
+
+    const updated = await call("codex_ui_session", { action: "update", key: "api-v2", constraints: ["two"] });
+    assert.deepEqual(updated.structuredContent.sessions.find((s) => s.key === "api-v2").constraints, ["two"]);
+    assert.equal(updated.structuredContent.sessions.find((s) => s.key === "api-v2").briefRevision, revision + 1);
+
+    const cleared = await call("codex_ui_session", { action: "clear", key: "api-v2" });
+    assert.equal(cleared.content[0].text, "session_updated");
+    assert.deepEqual((await call("codex_sync_context", { action: "get", sessionKey: "api-v2" })).structuredContent, { session: null });
+  });
+
+  // Fresh fixture (empty health cache) verifies codex_ui_session persists even if snapshot health probe throws
+  let healthCalls = 0;
+  await withToolFixture({
+    healthInspector: async () => {
+      healthCalls += 1;
+      throw new Error("health probe failed");
+    },
+  }, async ({ call, dataDir }) => {
+    await call("codex_sync_context", { action: "update", sessionKey: "api-v2", cwd: dataDir, goal: "initial" });
+    const failedSnap = await call("codex_ui_session", { action: "update", key: "api-v2", goal: "persisted despite snap err" });
+    assert.equal(failedSnap.isError, true);
+    assert.equal(healthCalls, 1);
+    const reloaded = new SharedSessionStore({ dataDir });
+    assert.equal(reloaded.getSession("api-v2").goal, "persisted despite snap err");
+  });
+});
+
+test("fork thread precedence, native review criteria rejection and 2/3/4 worker admission boundaries", async () => {
+  await withToolFixture(async ({ call, store, dataDir, workerArgs }) => {
+    const args = { taskId: "parent", threadId: "explicit", prompt: "Try without cache", syncWaitMs: 10000 };
+    assert.equal((await call("codex_fork", args)).isError, true);
+    store.setCollaborationEnabled(true);
+    store.putTask({
+      taskId: args.taskId, status: "completed", cwd: dataDir, codexThreadId: "original",
+      model: "parent-model", provider: "parent-provider", sandbox: "read-only",
+    });
+    const fork = (await call("codex_fork", args)).structuredContent.task;
+    assert.equal(fork.status, "completed");
+    assert.equal(fork.parentThreadId, args.threadId);
+    assert.equal(fork.parentTaskId, args.taskId);
+    assert.equal(fork.model, "parent-model");
+    assert.equal(fork.provider, null);
+    assert.equal(fork.cwd, dataDir);
+    assert.equal((await call("codex_review", { mode: "uncommitted", prompt: "Check errors" })).isError, true);
+
+    // 2 existing running workers -> non-locking review succeeds
+    for (const id of ["run_1", "run_2"]) store.tasks[id] = { taskId: id, status: "running" };
+    const allowedAt2 = await call("codex_review", { mode: "uncommitted", cwd: dataDir, syncWaitMs: 10000 });
+    assert.equal(allowedAt2.isError, undefined);
+    assert.equal(allowedAt2.structuredContent.task.status, "completed");
+    assert.ok(workerArgs.at(-1).includes("--uncommitted"));
+
+    // 3 existing running workers -> non-locking review rejects AFTER recording a failed task
+    store.tasks.run_3 = { taskId: "run_3", status: "running" };
+    const countBefore3 = Object.keys(store.tasks).length;
+    const rejectedAt3 = await call("codex_review", { mode: "uncommitted", cwd: dataDir, syncWaitMs: 1000 });
+    assert.equal(rejectedAt3.isError, true);
+    assert.match(rejectedAt3.content[0].text, /Max concurrent/);
+    assert.equal(Object.keys(store.tasks).length, countBefore3 + 1);
+    const failedRec = Object.values(store.tasks).find((t) => t.status === "failed" && /Max concurrent/.test(t.error || ""));
+    assert.ok(failedRec);
+
+    // 4 existing running workers -> non-locking review rejects BEFORE creating a new task record
+    store.tasks.run_4 = { taskId: "run_4", status: "running" };
+    const countBefore4 = Object.keys(store.tasks).length;
+    const rejectedAt4 = await call("codex_review", { mode: "uncommitted", cwd: dataDir, syncWaitMs: 1000 });
+    assert.equal(rejectedAt4.isError, true);
+    assert.equal(Object.keys(store.tasks).length, countBefore4);
+
+    // Locking fork (threadId-only -> workspace-write) with a free lock rejects immediately at 4 running workers
+    const lockingForkFail = await call("codex_fork", { threadId: "explicit", cwd: dataDir, prompt: "Locking fork" });
+    assert.equal(lockingForkFail.isError, true);
+    assert.equal(Object.keys(store.tasks).length, countBefore4 + 1);
+  });
+});
+
+test("persistent model refresh failure preserves valid cache, provider ping race and ui_set_provider non-rollback", async () => {
+  let failHealth = false;
+  let resolvePingFetch;
+  const pingStarted = new Promise((r) => { resolvePingFetch = r; });
+  let releasePingFetch;
+  const pingGate = new Promise((r) => { releasePingFetch = r; });
+
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-edge-"));
+  const store = new TaskStore({ dataDir });
+  const externalProviders = new ExternalProviderStore({
+    dataDir,
+    fetchFn: async () => {
+      resolvePingFetch();
+      await pingGate;
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({ data: [{ id: "remote-1" }] }) };
+    },
+  });
+  let appServerSpawns = 0;
+  const appServerClient = new AppServerClient({
+    resolver: mockResolver,
+    spawnFn(command, args, opts) {
+      appServerSpawns += 1;
+      return spawn(command, args, opts);
+    },
+    getProvider: () => store.getSettings().preferredProvider,
+  });
+
+  try {
+    await withToolFixture({
+      store,
+      externalProviders,
+      appServerClient,
+      healthInspector: async () => {
+        if (failHealth) throw new Error("forced health failure");
+        return { ok: true };
+      },
+    }, async ({ call }) => {
+      // Seed valid model cache via real persistent app-server, then fail next model/list RPC on the same process
+      const firstModels = await call("codex_list_models", { refresh: true });
+      assert.equal(firstModels.structuredContent.codex.ok, true);
+      assert.equal(appServerSpawns, 1);
+      const origRpc = appServerClient._rpc.bind(appServerClient);
+      appServerClient._rpc = async (method, params) => {
+        if (method === "model/list") throw new Error("transient model/list error");
+        return origRpc(method, params);
+      };
+      const failedRefresh = await call("codex_list_models", { refresh: true });
+      assert.equal(appServerSpawns, 1, "refresh=true reuses running app-server");
+      assert.equal(failedRefresh.structuredContent.codex.ok, false);
+      assert.equal(failedRefresh.structuredContent.codex.error, "transient model/list error");
+      appServerClient._rpc = origRpc;
+
+      // Prior valid cache entry survives the failed refresh
+      const cachedAfterFail = await call("codex_list_models", { refresh: false });
+      assert.equal(cachedAfterFail.structuredContent.codex.ok, true);
+      assert.deepEqual(cachedAfterFail.structuredContent.codex.models, firstModels.structuredContent.codex.models);
+
+      // models=[] clears cached list while keeping omitted defaultModel
+      const endpoint = { action: "upsert", id: "sample", baseUrl: "https://example.invalid/v1" };
+      await call("codex_ui_providers", { ...endpoint, defaultModel: "main", models: ["other"] });
+      const clearedModels = await call("codex_ui_providers", { ...endpoint, models: [] });
+      assert.deepEqual(clearedModels.structuredContent.actionResult.models, []);
+      assert.equal(clearedModels.structuredContent.actionResult.defaultModel, "main");
+
+      // In-process upsert during awaited ping keeps newer manual models instead of detached ping results
+      const pingPromise = call("codex_ui_providers", { action: "ping", id: "sample" });
+      await pingStarted;
+      await call("codex_ui_providers", { ...endpoint, defaultModel: "main", models: ["manual-override"] });
+      releasePingFetch();
+      const pingResult = await pingPromise;
+      assert.equal(pingResult.structuredContent.actionResult.ok, true);
+      assert.deepEqual(pingResult.structuredContent.actionResult.models, ["remote-1"]);
+      assert.deepEqual(pingResult.structuredContent.providers[0].models, ["manual-override"]);
+
+      // codex_ui_set_provider rejects pending app-server RPCs and preserves state.json if forced health probe fails
+      let rpcPendingReject = null;
+      const pendingRpc = new Promise((_, reject) => { rpcPendingReject = reject; });
+      const pendingAssertion = assert.rejects(pendingRpc, /closed/i);
+      appServerClient.pending.set(999, { resolve: () => {}, reject: rpcPendingReject, timer: setTimeout(() => {}, 5000) });
+      failHealth = true;
+      const setProvFail = await call("codex_ui_set_provider", { provider: "magpie" });
+      assert.equal(setProvFail.isError, true);
+      assert.equal(store.getSettings().preferredProvider, "magpie");
+      await pendingAssertion;
+    });
+  } finally {
+    await appServerClient.close();
+    try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
+  }
+});
+
 test("MCP server handles initialize, tools/list, resources/read, and error codes", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-mcp-"));
   let server = null;
   try {
     const store = new TaskStore({ dataDir: tmpDir });
     const sharedSessions = new SharedSessionStore({ dataDir: tmpDir });
-    const mockResolver = () => ({
-      ok: true,
-      executable: process.execPath,
-      spawnCommand: process.execPath,
-      spawnPrefixArgs: [MOCK_CODEX],
-      needsShellFallback: false,
-      source: "test",
-    });
     const externalProviders = new ExternalProviderStore({
       dataDir: tmpDir,
       fetchFn: async (url) => {
@@ -99,7 +447,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       },
     });
     assert.equal(init.result.serverInfo.name, "codex-conductor");
-    assert.equal(init.result.serverInfo.version, "0.7.1");
+    assert.equal(init.result.serverInfo.version, "0.7.2");
     assert.equal(server.getClientState().supportsUi, true);
 
     const list = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
@@ -205,7 +553,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       method: "tools/call",
       params: { name: "codex_open_status", arguments: {} },
     });
-    assert.equal(openedStatus.result.structuredContent.version, "0.7.1");
+    assert.equal(openedStatus.result.structuredContent.version, "0.7.2");
     assert.ok(openedStatus.result.structuredContent.telemetry);
     assert.equal(openedStatus.result.structuredContent.safetyAudit.officialCliOnly, true);
 
@@ -331,6 +679,15 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       params: { name: "codex_open_console", arguments: {} },
     });
     assert.ok(opened.result.structuredContent.health.ok);
+    assert.ok(opened.result.structuredContent.quota);
+    assert.ok(opened.result.structuredContent.models);
+    const reset = await server.handleMessage({
+      jsonrpc: "2.0", id: 39, method: "tools/call",
+      params: { name: "codex_ui_set_provider", arguments: { provider: " magpie " } },
+    });
+    assert.equal(reset.result.structuredContent.settings.preferredProvider, "magpie");
+    assert.equal(reset.result.structuredContent.quota, null);
+    assert.equal(reset.result.structuredContent.models, null);
 
     const setProvRes = await server.handleMessage({
       jsonrpc: "2.0",
@@ -567,7 +924,7 @@ test("Stdio server supports Content-Length LSP framing", async () => {
   }
 });
 
-test("CLI --doctor --json exits cleanly and reports v0.7.1 diagnostics with safetyAudit", () => {
+test("CLI --doctor --json exits cleanly and reports v0.7.2 diagnostics with safetyAudit", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-cli-doc-"));
   const shimPath =
     process.platform === "win32"
@@ -591,7 +948,7 @@ test("CLI --doctor --json exits cleanly and reports v0.7.1 diagnostics with safe
       }
     );
     const parsed = JSON.parse(out);
-    assert.equal(parsed.version, "0.7.1");
+    assert.equal(parsed.version, "0.7.2");
     assert.equal(parsed.ok, true);
     assert.equal(parsed.safetyAudit.officialCliOnly, false);
     assert.equal(parsed.safetyAudit.customOverride, true);

@@ -173,7 +173,7 @@ function compactReviewSummary(reviewResult, compact = false) {
  * }} [opts]
  */
 function createConductorServer(opts = {}) {
-  const version = String(opts.version || "0.7.1");
+  const version = String(opts.version || "0.7.2");
   const store = opts.store || new TaskStore({ dataDir: opts.dataDir });
   const telemetry = opts.telemetry || new TelemetryStore({ dataDir: store.dataDir });
   const sharedSessions = opts.sharedSessions || new SharedSessionStore({ dataDir: store.dataDir });
@@ -435,10 +435,15 @@ function createConductorServer(opts = {}) {
       name: "codex_wait",
       title: "Wait for Codex Workers",
       description:
-        "Wait for any or all known Codex tasks to finish. " +
-        "Use after dispatch, not for an immediate snapshot (codex_status) or ID discovery (codex_list_tasks). " +
-        "This read-only, idempotent local wait listens for completion for 25s by default. Timeout never cancels work; empty input returns isError: true. " +
-        "Returns status lines with 600-character message previews and structuredContent {settled, timedOut, mode, tasks, missingTaskIds}. Each lastMessage has a 24000-character budget, reduced to 4000 in Quota-Saver mode, which also compacts large reviews.",
+        "Wait via in-process events for specified Codex tasks to reach a terminal state (completed, failed, cancelled or interrupted). " +
+        "Use after dispatch, fork or review, not for an immediate snapshot (codex_status) or ID lookup (codex_list_tasks).\n" +
+        "Behavior: Read-only, idempotent and local-only (no network I/O or file writes); works with Collaboration Mode OFF. " +
+        "Checks current states first and returns immediately if satisfied; otherwise listens on task_finished without polling. " +
+        "Timeout never cancels workers, and concurrent waits on overlapping taskIds do not interfere.\n" +
+        "Parameters: Pick mode='all' for parallel fan-in or mode='any' for the first finish/failure; example: {taskIds: ['cdx_20261212101500_a1b2c3'], mode: 'all', timeoutMs: 60000}. " +
+        "When every ID is missing, mode='all' settles immediately (settled=true, tasks=[]) while mode='any' waits until timeoutMs expires. " +
+        "Duplicate taskIds yield duplicate entries; out-of-range timeoutMs clamps to 500-120000ms; [] or [''] returns isError: true without structuredContent.\n" +
+        "Returns: Status lines (600-char lastMessage preview and 4000-char error budgets, plus truncation markers) and structuredContent {settled, timedOut, mode, tasks, missingTaskIds}; tasks omit recentEvents and use a 24000-char lastMessage budget (4000 in Quota-Saver mode, which compacts large reviewResult objects with truncated=true).",
       inputSchema: {
         type: "object",
         properties: {
@@ -501,11 +506,15 @@ function createConductorServer(opts = {}) {
       name: "codex_fork",
       title: "Fork Codex Thread",
       description:
-        "Branch a Codex conversation into a new thread with its own follow-up. " +
-        "Use to compare approaches, not to extend the original thread (codex_resume). " +
-        "Each codex exec fork contacts the provider and records a distinct task. Forking history does not isolate files: the worker may overwrite the same checkout unless worktree is requested. " +
-        "Returns immediately by default; syncWaitMs expiry leaves work running. Collaboration Mode OFF, missing thread information or an external model returns isError: true. " +
-        "Returns status or handoff text and structuredContent {settled, timedOut, task} with parentThreadId and a 24000-character lastMessage budget (Quota-Saver limits only the text handoff to 4000).",
+        "Branch a Codex thread into a new conversation with its own follow-up prompt. " +
+        "Use to test an alternative approach, not to extend the original thread (codex_resume).\n" +
+        "Behavior: Requires Collaboration Mode ON, a resolvable Codex CLI and an existing cwd; validates inputs first, then spawns codex exec fork asynchronously against the provider (syncWaitMs timeout never cancels work). " +
+        "Because fork passes no CLI sandbox flag, inherited parent sandbox metadata only controls local write-locking (not CLI permissions): non-read-only forks (including threadId-only calls) serialize per Git root and may edit the checkout, while worktree=true passes --worktree to request CLI isolation and skips locking. " +
+        "For non-locking launches, 4 running workers reject before task creation and 3 running reject with isError: true after recording a failed task; locking forks queue behind a busy lock (failing later as status='failed' if full) or reject immediately when a free lock hits the 4-worker cap.\n" +
+        "Parameters: With both threadId and taskId, threadId picks the source thread while taskId supplies fallback cwd, model, role and sandbox metadata; provider and reasoningEffort never inherit from the parent, and model='auto' overrides parentTask.model. " +
+        "syncWaitMs 1-99 clamps to 100ms; example: {taskId: 'cdx_20261212101500_a1b2c3', prompt: 'Try without cache', worktree: true, syncWaitMs: 30000}.\n" +
+        "Returns: Status or handoff text (4000-char Quota-Saver message budget, 24000 otherwise, plus header and truncation marker) and structuredContent {settled, timedOut, task} with taskId, status, parentTaskId, parentThreadId, codexThreadId and lastMessage. " +
+        "Collaboration Mode OFF, blank prompt, missing thread, invalid cwd or external models return isError: true.",
       inputSchema: {
         type: "object",
         properties: {
@@ -527,11 +536,16 @@ function createConductorServer(opts = {}) {
       name: "codex_review",
       title: "Cross-Model Code Review",
       description:
-        "Review uncommitted changes, a branch diff or a commit with Codex. " +
-        "Use for findings, not general advice (codex_ask) or fixes (codex_dispatch). " +
-        "Read-only against the repository (sandbox='read-only'; never edits repository files or user configuration). Each non-idempotent external LLM call sends context to the provider and logs local review metadata (and a shared handoff when autoShareSession is enabled); structured mode includes up to 120 KiB of Git diff. " +
-        "Returns immediately unless syncWaitMs is positive. Collaboration Mode OFF, missing native scope or custom criteria in native modes returns isError: true. " +
-        "Returns status or review text and structuredContent {settled, timedOut, task} with parsed reviewResult when available and a 24000-character lastMessage budget (4000 for Quota-Saver text only).",
+        "Run an independent Codex code review on uncommitted changes, a branch diff or a commit. " +
+        "Use for code findings, not general Q&A (codex_ask) or fixes (codex_dispatch).\n" +
+        "Behavior: Requires Collaboration Mode ON, a resolvable Codex CLI and an existing cwd; read-only against the repository, while contacting the provider and recording local task metadata, telemetry when enabled, and (on completed runs with autoShareSession ON) a shared-session handoff. " +
+        "structured mode creates the task dir, collects git status plus up to 120 KiB of diff (untracked files in status only) and writes review-schema.json before spawning codex exec -s read-only --output-schema; native modes run codex exec review (tracked as read-only without -s) without Conductor's 120 KiB input-diff cap. " +
+        "Reviews skip write locks: 4 running workers reject before task creation, while 3 running reject with isError: true after recording a failed task.\n" +
+        "Parameters: Pick structured for JSON findings or custom prompt criteria, or native modes (uncommitted, base, commit) for native prose reviews. " +
+        "In structured mode, commitSha overrides baseBranch, then uncommitted changes (clean trees still run); in native modes, nonblank prompt returns isError: true and unused scope refs are ignored. " +
+        "syncWaitMs 1-99 clamps to 100ms; example: {mode: 'structured', baseBranch: 'origin/main', prompt: 'Check error paths', syncWaitMs: 60000}.\n" +
+        "Returns: Status or review text (4000-char Quota-Saver message budget, 24000 otherwise, plus header and truncation marker) and structuredContent {settled, timedOut, task} with reviewResult ({verdict, summary, riskLevel, findings} or null) and lastMessage. " +
+        "Collaboration Mode OFF, invalid cwd, external models or missing required native refs return isError: true; later CLI errors set task.status='failed'.",
       inputSchema: {
         type: "object",
         properties: {
@@ -593,10 +607,15 @@ function createConductorServer(opts = {}) {
       name: "codex_list_tasks",
       title: "List Codex Tasks",
       description:
-        "List local Conductor tasks by creation time, newest first. " +
-        "Use to find task IDs or filter the queue, not to inspect events or diffs (codex_status) or await completion (codex_wait). " +
-        "This immediate, read-only and idempotent lookup returns up to 50 tasks by default without changing files or settings. " +
-        "Returns ID, status, role and title lines or an empty-list message plus structuredContent {tasks} without event timelines.",
+        "List local Conductor tasks newest first. " +
+        "Use to discover task IDs or filter by state, not to inspect events or diffs (codex_status) or await completion (codex_wait).\n" +
+        "Behavior: Synchronous, read-only, idempotent local lookup; works regardless of Collaboration Mode and reads in-memory state (oldest finished tasks prune toward a 200-task limit). " +
+        "Filters by exact status first, sorts descending by parsed createdAt (preserving insertion order on equal timestamps), then slices limit entries.\n" +
+        "Parameters: Omitted, '' or 'all' skips status filtering; unrecognized nonempty status returns [] without error. " +
+        "Omitted, 0 or negative limit falls back to 50; values above 100 are not clamped server-side, though clients may enforce schema bounds (1-100). " +
+        "Example: {status: 'running', limit: 10} or {status: 'failed', limit: 5}.\n" +
+        "Returns: Task lines (or 'No Codex tasks recorded.') and structuredContent {tasks} with sanitized summaries (taskId, status, phase, role, title, cwd, model, codexThreadId, timestamps, lastMessage/error budgets, gitDelta, reviewResult; no recentEvents). " +
+        "No cursor/offset pagination or total count exists; isError: true fires only on internal errors.",
       inputSchema: {
         type: "object",
         properties: {
@@ -621,10 +640,15 @@ function createConductorServer(opts = {}) {
       name: "codex_cancel",
       title: "Cancel Codex Task",
       description:
-        "Cancel a queued or running Conductor task. " +
-        "Use to stop work, not to check progress (codex_status) or clear history (codex_manage_threads). " +
-        "Marks the local task cancelled and attempts to stop its process tree. Partial edits remain and external requests may finish. Repeating on a terminal task does nothing; unknown IDs return isError: true. " +
-        "Returns cancellation or prior status text and structuredContent {cancelled, alreadyFinished, task}.",
+        "Cancel a queued or running Conductor task locally. " +
+        "Use to halt active work, not to inspect status (codex_status) or delete history (codex_manage_threads).\n" +
+        "Behavior: Works regardless of Collaboration Mode; updating status needs write access to local state.json, and stopping a running worker needs OS permission to signal its PID. " +
+        "Verifies existence first; already terminal tasks (completed, failed, cancelled, interrupted) return immediately without modifying state or overwriting task.error with reason. " +
+        "For active tasks, persists status='cancelled' first, then attempts best-effort termination (Windows taskkill /T /F up to 4s; POSIX SIGTERM to the PID, escalating to SIGKILL after 400ms if still alive); waiters unblock as worker exit or cancellation completes. " +
+        "Partial workspace edits remain, external HTTP asks cannot be aborted in flight, and failed kills do not roll back cancellation.\n" +
+        "Parameters: Example: {taskId: 'cdx_20261212101500_a1b2c3', reason: 'Superseded'}. " +
+        "Passing reason='' stores an empty string (returned as task.error=null; only omission uses the default); empty, whitespace, unknown or thread IDs return isError: true without structuredContent.\n" +
+        "Returns: Confirmation text and structuredContent {cancelled, alreadyFinished, task} with boolean flags and a sanitized task summary (24000-char lastMessage budget, no recentEvents).",
       inputSchema: {
         type: "object",
         properties: {
@@ -693,10 +717,15 @@ function createConductorServer(opts = {}) {
       name: "codex_list_models",
       title: "List Available Codex & External Models",
       description:
-        "List Codex CLI models alongside enabled external models for codex_ask. " +
-        "Use to discover IDs, not to change defaults (codex_set_model) or diagnose setup (codex_doctor). " +
-        "This idempotent, read-only lookup may start codex app-server and contact the provider via model/list (60s cache). It reads external IDs locally without changing repository files or configuration. " +
-        "Returns up to 30 text entries or an empty-list explanation and structuredContent {ok, codex, external, models}; codex.error reports CLI lookup failures.",
+        "List available Codex CLI models alongside enabled external models for codex_ask. " +
+        "Use to discover valid model IDs, not to change defaults (codex_set_model) or diagnose setup (codex_doctor).\n" +
+        "Behavior: Read-only and idempotent; works regardless of Collaboration Mode without editing files or config. " +
+        "When refresh is false/omitted and a 60s cache matches preferredProvider, returns immediately with no subprocess or network I/O. " +
+        "Otherwise runs model/list (8s timeout) over persistent local codex app-server --stdio (started lazily, restarted on provider change, kept alive until reset or shutdown), which may contact the provider. " +
+        "Failed lookups never cache errors or clear an earlier valid cache entry and report codex.error inside a normal response; external IDs come from local providers.json.\n" +
+        "Parameters: Keep refresh=false normally; pass {refresh: true} to re-query model/list (use codex_manage_threads action='reset_app_server' to reload config.toml, and codex_ui_providers ping for external endpoints). " +
+        "External IDs (e.g. 'deepseek/deepseek-reasoner') work only in codex_ask or fastModel.\n" +
+        "Returns: Up to 30 text lines (plus heading or empty message) and structuredContent {ok, codex, external, models} (models untruncated; ok is true if codex.ok or external is non-empty).",
       inputSchema: {
         type: "object",
         properties: {
@@ -769,9 +798,14 @@ function createConductorServer(opts = {}) {
       title: "Sync Shared Antigravity × Codex Session Context",
       description:
         "Read, update or clear a shared workspace brief for future Codex runs. " +
-        "Use for goals, decisions and constraints, not thread archival (codex_manage_threads) or dashboard edits (codex_ui_session). " +
-        "Get and list read local sessions.json state. Updates can overwrite fields and refresh timestamps; clear permanently removes the brief, handoffs and thread binding, not the Codex thread. Repeated mutations can change history. " +
-        "Returns summary text and structuredContent {session} (null if absent), {sessions} for list or {cleared} for clear.",
+        "Use for goals, decisions and constraints, not thread archival (codex_manage_threads) or dashboard edits (codex_ui_session).\n" +
+        "Behavior: Local-only (no network I/O), works regardless of Collaboration Mode; update and clear require write access to sessions.json. " +
+        "get and list read memory; update applies goal, replaces supplied arrays before deduplicated appends (max 12), bumps briefRevision on changes, prunes past 40 sessions and saves; clear deletes the brief, handoffs and thread binding (not the Codex CLI thread). " +
+        "Mutations update memory before saving (disk errors leave memory changed), sessions.json has no cross-process lock (last write wins), and completing workers with autoShareSession ON may recreate cleared entries.\n" +
+        "Parameters: Empty sessionKey falls through to cwd then server cwd; whitespace or reserved keys ('__proto__', 'constructor', 'prototype') map to 'default'; 2-64 char slugs lowercase and paths resolve with platform casing. " +
+        "list ignores other fields; get/clear ignore brief fields; both sessionKey and cwd on update keys by sessionKey while binding cwd. " +
+        "Empty updates refresh updatedAt; example: {action: 'update', sessionKey: 'api-v2', cwd: '/repo/app', goal: 'Migrate auth', appendConstraint: 'No new deps'}.\n" +
+        "Returns: Summary text and structuredContent {session}, {sessions} for list, or {cleared} for clear; unknown keys return {session: null} or {cleared: false}, and isError: true fires only on persistence errors.",
       inputSchema: {
         type: "object",
         properties: {
@@ -803,9 +837,15 @@ function createConductorServer(opts = {}) {
       name: "codex_open_status",
       title: "Codex Status",
       description:
-        "Open the Codex Status sidebar in a compatible host. " +
-        "Use for a compact live timeline, not the full dashboard (codex_open_console) or text-only checks (codex_status). " +
-        snapshotDetails + "Returns task counts and " + snapshotFields,
+        "Open the Codex Status sidebar in an MCP Apps-compatible host and return its live snapshot. " +
+        "Use for a compact live timeline, not the full dashboard (codex_open_console) or text-only inspection (codex_status).\n" +
+        "Behavior: Read-only, idempotent and local-only; works regardless of Collaboration Mode, and non-UI hosts still receive the text summary and snapshot. " +
+        "Awaits 15s-cached health (CLI, Git and loopback TCP probes on miss) and a read-only Git diff (16 KiB patch-body budget) for the selected task, plus the 50 newest tasks, settings, retained telemetry totals with a 7-day trend, sessions, sanitized external providers and cached quota/models (opened views may separately call app-only tools for live quota/models). " +
+        "Unavailable diffs return available=false, thrown diff errors yield selectedDiff: null, and thrown health errors return isError: true.\n" +
+        "Parameters: Omitted, '' or unknown taskId falls back to the newest task without error (selectedTaskId: '', selectedTask: null when empty). " +
+        "A valid taskId older than the newest 50 still loads selectedTask (up to 40 recentEvents) and selectedDiff while tasks caps at 50. " +
+        "Example: {} for latest activity, or {taskId: 'cdx_20261212101500_a1b2c3'} to pin one worker.\n" +
+        "Returns: Task counts (over those 50 tasks, counting queued+running as running) and structuredContent snapshot (version, health, safetyAudit, settings, telemetry, sessions, externalProviders, providerPresets, cached quota/models, stats, tasks, selectedTaskId, selectedTask, selectedDiff).",
       inputSchema: {
         type: "object",
         properties: {
@@ -915,10 +955,14 @@ function createConductorServer(opts = {}) {
       name: "codex_ui_set_provider",
       title: "UI Set Preferred Provider",
       description:
-        "Switch the preferred Codex CLI provider from the header. " + appOnly +
-        "Use for routing, not external endpoint edits (codex_ui_providers); models use codex_set_provider. " +
-        "Each call saves the same reversible choice in state.json, resets the cached codex app-server and forces a local health re-probe without editing ~/.codex/config.toml. Invalid names return isError: true. " +
-        "Returns 'provider_updated' and a structuredContent snapshot with settings, health and tasks.",
+        "Switch or clear the preferred Codex CLI provider from the console header. " + appOnly +
+        "Use for CLI routing, not external endpoints (codex_ui_providers); models use codex_set_provider.\n" +
+        "Behavior: Works regardless of Collaboration Mode and never edits ~/.codex/config.toml; needs write access to state.json and OS permission for best-effort codex app-server shutdown. " +
+        "Runs in order: (1) validates syntax only (^[A-Za-z0-9_.-]+$, without checking config.toml) and saves state.json; (2) resets codex app-server, clearing model/quota caches and rejecting pending app-server RPCs without stopping active codex exec workers; (3) awaits a forced health probe (bypassing 15s cache) and builds a snapshot. " +
+        "Syntax errors fail at step 1 with isError: true before side effects; step 2/3 errors do not roll back the saved preference.\n" +
+        "Parameters: Omitted, '', whitespace or case-insensitive 'auto' clears the override to null; surrounding whitespace on valid names is trimmed, and unknown-but-valid names save and may fail when Codex CLI runs. " +
+        "Example: {provider: 'magpie'} or {provider: 'auto'}.\n" +
+        "Returns: 'provider_updated' and a structuredContent snapshot with updated settings.preferredProvider, refreshed health, tasks (up to 50), selectedTask, selectedDiff, and quota/models reset to null.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1030,10 +1074,15 @@ function createConductorServer(opts = {}) {
       name: "codex_ui_providers",
       title: "UI External Provider Manager",
       description:
-        "Manage external OpenAI-compatible endpoints and probe relay availability. " + appOnly +
-        "Use for endpoint edits or latency checks, not CLI routing (codex_set_provider). Models can discover enabled IDs via codex_list_models. " +
-        "List reads sanitized records. Edits can overwrite or delete providers and keys in providers.json. Ping sends GET /models with the saved key if set (6s timeout) and may replace cached IDs; ping_local checks loopback ports. Repeats can change results. Invalid configurations return isError: true. " +
-        "Returns 'providers' and structuredContent {action, actionResult, providers, presets} with masked key previews.",
+        "Manage external OpenAI-compatible endpoints and probe relay latency. " + appOnly +
+        "Use for external CRUD or probes, not CLI routing (codex_set_provider); models read enabled IDs via codex_list_models.\n" +
+        "Behavior: Works regardless of Collaboration Mode; mutations and ping write providers.json (0600, no cross-process lock, so cross-process writes are last-write-wins). " +
+        "In-process, overlapping upsert or remove during an awaited ping can make ping results stale or prevent them from persisting. " +
+        "list reads memory; ping sends GET <baseUrl>/models (6s timeout, saved Bearer key if set), replaces up to 100 cached models on non-empty 2xx lists (filling empty defaultModel) and persists latency/error; ping_local forces a health refresh and TCP-probes config.toml loopback relays (1200ms timeout) without writing providers.json.\n" +
+        "Parameters: list/ping_local ignore id and upsert fields; enable/disable/remove/ping use only id. " +
+        "On upsert, id lowercases, baseUrl is always required (no user:pass@), omitted name resets to id, blank apiKey keeps the saved secret (remove to clear), and models=[] clears cached IDs while keeping omitted defaultModel. " +
+        "Example: {action: 'upsert', id: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-reasoner'}, then {action: 'ping', id: 'deepseek'}.\n" +
+        "Returns: 'providers' and structuredContent {action, actionResult, providers, presets} with masked apiKeyPreview; invalid config or unknown id on enable/disable/ping returns isError: true, unknown remove returns removed=false, and ping HTTP/timeout failures return actionResult.ok=false.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1098,9 +1147,16 @@ function createConductorServer(opts = {}) {
       title: "UI Shared Session Context Manager",
       description:
         "List, edit or clear shared workspace briefs from the dashboard. " + appOnly +
-        "Use for goals and constraints, not thread archival (codex_ui_threads); models use codex_sync_context. " +
-        "List reads local session state. Updates replace supplied fields in sessions.json and can refresh timestamps on repeat. Clear permanently removes the brief, handoffs and binding without deleting the Codex thread. " +
-        "Returns 'session_updated' and a structuredContent snapshot with sessions, settings and tasks, even for list.",
+        "Use for goals and constraints, not thread archival (codex_ui_threads); models use codex_sync_context.\n" +
+        "Behavior: Works regardless of Collaboration Mode; update and clear need write access to sessions.json. " +
+        "Applies the action, then awaits a full snapshot (15s-cached health with possible loopback TCP probes, up to 50 tasks, retained telemetry totals with a 7-day trend, 16 KiB patch-body diff); snapshot errors do not roll back saved mutations, and failed saves leave memory mutated. " +
+        "update bumps briefRevision on changes and prunes past 40 sessions; clear removes the brief, handoffs and binding (not the Codex CLI thread). " +
+        "No cross-process lock guards sessions.json (last write wins), and completing workers with autoShareSession ON can recreate cleared entries.\n" +
+        "Parameters: Empty key falls through to cwd then server cwd; whitespace or reserved keys ('__proto__') map to 'default'; 2-64 char slugs lowercase and paths resolve with platform casing. " +
+        "list ignores other fields; clear ignores brief fields; schema exposes whole-array replacement only (use codex_sync_context for appends). " +
+        "Both key and cwd on update keys by key while binding cwd; empty updates refresh updatedAt, and unknown clear keys no-op. " +
+        "Example: {action: 'update', key: 'api-v2', cwd: '/repo/app', goal: 'Ship auth', constraints: ['No new deps']}.\n" +
+        "Returns: 'session_updated' (even on list/clear) and a full structuredContent snapshot; write or snapshot errors return isError: true.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1823,7 +1879,7 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
   }
 
   const report = {
-    version: "0.7.1",
+    version: "0.7.2",
     ok: Boolean(health.ok && uiHealthy),
     health,
     safetyAudit: buildSafetyAudit(health),

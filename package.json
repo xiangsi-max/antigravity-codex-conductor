@@ -1,7 +1,7 @@
 {
   "name": "antigravity-codex-conductor",
   "mcpName": "io.github.xiangsi-max/antigravity-codex-conductor",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "Deep Antigravity + OpenAI Codex orchestration plugin: shared session sync, 1-click model switcher, Quota-Saver cache reuse, official CLI safety, parallel worktree workers & MCP App console.",
   "main": "src/server.js",
   "bin": {
