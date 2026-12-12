@@ -101,6 +101,21 @@ test("disabled checking never calls fetch", async () => {
   });
 });
 
+function hangingFetchPromise(signal) {
+  return new Promise(() => {
+    // Real fetch holds a ref'd socket handle while in flight; keep the event loop alive
+    // until UpdateChecker aborts the request (Node 20/22 exit early if only unref'd timers remain).
+    const keepAlive = setTimeout(() => {}, 60_000);
+    if (signal) {
+      if (signal.aborted) {
+        clearTimeout(keepAlive);
+      } else {
+        signal.addEventListener("abort", () => clearTimeout(keepAlive), { once: true });
+      }
+    }
+  });
+}
+
 test("network failures, rate limits, and timeouts return error states and preserve cache", async () => {
   await withTempDir(async (dataDir) => {
     let now = 10_000;
@@ -110,12 +125,12 @@ test("network failures, rate limits, and timeouts return error states and preser
       currentVersion: "0.7.2",
       now: () => now,
       cacheTtlMs: 100,
-      fetchFn: async () => {
+      fetchFn: async (_url, options) => {
         calls += 1;
         if (calls === 1) return releaseResponse({ tag_name: "0.8.0" });
         if (calls === 2) throw new Error("offline");
         if (calls === 3) return releaseResponse({}, false);
-        return new Promise(() => {});
+        return hangingFetchPromise(options?.signal);
       },
     });
     await checker.check();
@@ -145,7 +160,7 @@ test("abort cancels a hanging request without leaving its timer active", async (
       timeoutMs: 60_000,
       fetchFn: async (_url, options) => {
         requestSignal = options.signal;
-        return new Promise(() => {});
+        return hangingFetchPromise(options?.signal);
       },
     });
     const pending = checker.check();
