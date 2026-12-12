@@ -4,6 +4,17 @@ All notable changes to **Antigravity × Codex Conductor** will be documented in 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-11
+
+### Changed
+- **Comprehensive MCP Tool Definition & Metadata Upgrade (`src/server.js`, `test/mcp-server.test.js`)**: Rewrote all **31 MCP tool descriptions** (18 model-visible + 13 app-only `codex_ui_*`) into a concise, front-loaded structure covering purpose, when-to-use / when-not-to-use disambiguation across sibling and paired tools, verified runtime behavior (side effects, caching, budgets, error returns), and structured return payloads — keeping tool names, parameter names, parameter types, and runtime handlers unchanged.
+- **100% Parameter Semantics & Enum Alignment**: Completed `description` metadata for all **151 parameters** across all 31 tools (up from 69/151), unified `reasoningEffort` enums with `"xhigh"` on `codex_resume`, `codex_fork`, and `codex_review`, added `["", "auto", "low", "medium", "high", "xhigh"]` enums to `codex_ui_set_model.reasoningEffort` and `codex_ui_update_settings.preferredReasoningEffort`, documented both string and object shapes for `sessionContext`, and aligned `codex_sync_context.action` and `codex_set_collab_mode` descriptions with actual runtime enforcement.
+- **Accurate MCP Tool Annotations**: Added `annotations.title` to all 31 tools; set `openWorldHint: true` by default on the **9 networked/external-call tools** (`codex_ask`, `codex_dispatch`, `codex_resume`, `codex_fork`, `codex_review`, `codex_list_models`, `codex_ui_models`, `codex_ui_quota`, `codex_ui_providers`, opt-out via `CODEX_OPEN_WORLD_HINT=0` / `false` / `no`) with the remaining 22 local tools set to `false`; and set `destructiveHint: true` on the **12 tools** that delete persisted records, modify workspace files, or terminate worker processes.
+- **Synchronized v0.7.1 Version Identifiers**: Aligned server, CLI `--doctor`, MCP App bridge (`ui/bridge.js`), and `codex app-server` client (`src/app-server-client.js`) version strings with `package.json`, `server.json`, and `plugin.json`.
+
+### Fixed
+- **npm Package English README Packaging (`package.json`, `README.md`, `docs/README.zh-CN.md`)**: Moved `README.zh-CN.md` to `docs/README.zh-CN.md` and removed it from `package.json`'s `files` list (updating links in `README.md` and `scripts/install.mjs`) so `@npmcli/package-json` and `npm-packlist` package and render only the root English `README.md` on npmjs.com.
+
 ## [0.7.0] - 2026-12-11
 
 ### Added

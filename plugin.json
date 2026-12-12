@@ -1,7 +1,7 @@
 {
   "name": "codex-conductor",
   "displayName": "Codex Conductor",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Deep Antigravity + OpenAI Codex orchestration: shared session sync, 1-click model switching, Quota-Saver cache reuse, official CLI safety, parallel worktree workers, and a live MCP App sidecar console.",
   "logo": "assets/logo.svg",
   "author": {

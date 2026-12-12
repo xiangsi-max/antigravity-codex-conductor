@@ -78,4 +78,4 @@ This script is designed for a crisp **60-second** demo showcasing the core value
 ## After Recording
 
 1. Export the recording to `./docs/demo.gif` (keep under ~8–10 MB for fast GitHub README rendering; speed up waiting sections 2×–3× if needed).
-2. In [README.md](../README.md) and [README.zh-CN.md](../README.zh-CN.md), under `## Demo`, uncomment the `docs/demo.gif` image block (and optionally remove the social-preview banner inside the Demo section).
+2. In [README.md](../README.md) and [docs/README.zh-CN.md](./README.zh-CN.md), under `## Demo`, uncomment the `docs/demo.gif` image block (and optionally remove the social-preview banner inside the Demo section).

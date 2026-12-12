@@ -61,7 +61,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       getProvider: () => store.getSettings().preferredProvider,
     });
     const manager = new TaskManager({ store, sharedSessions, externalProviders, resolver: mockResolver });
-    server = createConductorServer({
+    const serverOptions = {
       store,
       sharedSessions,
       externalProviders,
@@ -75,7 +75,14 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
         capabilities: { exec: true, appServer: true },
         warnings: [],
       }),
-    });
+    };
+    const priorHint = process.env.CODEX_OPEN_WORLD_HINT;
+    try {
+      delete process.env.CODEX_OPEN_WORLD_HINT;
+      server = createConductorServer(serverOptions);
+    } finally {
+      if (priorHint !== undefined) process.env.CODEX_OPEN_WORLD_HINT = priorHint;
+    }
 
     const init = await server.handleMessage({
       jsonrpc: "2.0",
@@ -92,16 +99,84 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       },
     });
     assert.equal(init.result.serverInfo.name, "codex-conductor");
+    assert.equal(init.result.serverInfo.version, "0.7.1");
     assert.equal(server.getClientState().supportsUi, true);
 
     const list = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(list.result.tools.length, 31);
-    for (const tool of list.result.tools) {
-      assert.ok(tool.annotations && typeof tool.annotations === "object", `${tool.name} missing annotations`);
-      assert.equal(tool.annotations.openWorldHint, false, `${tool.name} should default openWorldHint to false`);
+    const { tools } = list.result;
+    const expectedNames = [
+      "codex_doctor", "codex_ask", "codex_dispatch", "codex_wait", "codex_resume", "codex_fork",
+      "codex_review", "codex_status", "codex_list_tasks", "codex_cancel", "codex_set_provider",
+      "codex_set_collab_mode", "codex_list_models", "codex_manage_threads", "codex_set_model",
+      "codex_sync_context", "codex_open_status", "codex_open_console", "codex_ui_snapshot",
+      "codex_ui_cancel_task", "codex_ui_clear_finished", "codex_ui_set_provider", "codex_ui_set_collab_mode",
+      "codex_ui_update_settings", "codex_ui_clear_telemetry", "codex_ui_quota", "codex_ui_models",
+      "codex_ui_providers", "codex_ui_threads", "codex_ui_set_model", "codex_ui_session",
+    ];
+    const networked = new Set([
+      "codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review", "codex_list_models",
+      "codex_ui_models", "codex_ui_quota", "codex_ui_providers",
+    ]);
+    const destructive = new Set([
+      "codex_dispatch", "codex_resume", "codex_fork", "codex_cancel", "codex_manage_threads", "codex_sync_context",
+      "codex_ui_cancel_task", "codex_ui_clear_finished", "codex_ui_clear_telemetry", "codex_ui_providers",
+      "codex_ui_threads", "codex_ui_session",
+    ]);
+    const readOnly = new Set([
+      "codex_doctor", "codex_ask", "codex_wait", "codex_review", "codex_status", "codex_list_tasks",
+      "codex_list_models", "codex_open_status", "codex_open_console", "codex_ui_snapshot",
+      "codex_ui_quota", "codex_ui_models",
+    ]);
+    const nonIdempotent = new Set([
+      "codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review",
+      "codex_manage_threads", "codex_sync_context", "codex_ui_providers", "codex_ui_threads", "codex_ui_session",
+    ]);
+    assert.deepEqual(tools.map((tool) => tool.name).sort(), expectedNames.sort());
+    let parameterCount = 0;
+    for (const { name, title, description, annotations, inputSchema, _meta } of tools) {
+      assert.ok(annotations.title.trim(), `${name} missing annotation title`);
+      assert.equal(annotations.title, title, name);
+      assert.equal(annotations.readOnlyHint, readOnly.has(name), name);
+      assert.equal(annotations.idempotentHint, !nonIdempotent.has(name), name);
+      assert.equal(annotations.openWorldHint, networked.has(name), name);
+      assert.equal(annotations.destructiveHint, destructive.has(name), name);
+      assert.ok(!(annotations.readOnlyHint && annotations.destructiveHint), name);
+      assert.equal(inputSchema.additionalProperties, false, name);
+      if (name.startsWith("codex_ui_")) {
+        assert.deepEqual(_meta.ui.visibility, ["app"]);
+        assert.ok(description.includes('App-only UI tool (visibility: ["app"], 0 LLM tokens)'), name);
+      }
+      for (const [key, schema] of Object.entries(inputSchema.properties)) {
+        assert.ok(schema.description?.trim(), `${name}.${key} missing description`);
+        parameterCount++;
+      }
     }
-    assert.equal(isOpenWorldHintEnabled({}), false);
-    assert.equal(isOpenWorldHintEnabled({ CODEX_OPEN_WORLD_HINT: "1" }), true);
+    assert.equal(parameterCount, 151);
+    const properties = (name) => tools.find((tool) => tool.name === name).inputSchema.properties;
+    const efforts = ["low", "medium", "high", "xhigh"];
+    for (const name of ["codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review"]) {
+      assert.deepEqual(properties(name).reasoningEffort.enum, efforts, name);
+    }
+    const uiEfforts = ["", "auto", ...efforts];
+    assert.deepEqual(properties("codex_ui_set_model").reasoningEffort.enum, uiEfforts);
+    assert.deepEqual(properties("codex_ui_update_settings").preferredReasoningEffort.enum, uiEfforts);
+    assert.equal(isOpenWorldHintEnabled({}), true);
+    for (const value of ["0", "false", "no", " NO ", " False "]) {
+      assert.equal(isOpenWorldHintEnabled({ CODEX_OPEN_WORLD_HINT: value }), false);
+    }
+    for (const value of ["1", "", "other"]) {
+      assert.equal(isOpenWorldHintEnabled({ CODEX_OPEN_WORLD_HINT: value }), true);
+    }
+    const localServer = createConductorServer({ dataDir: tmpDir, openWorldHint: false });
+    try {
+      const localList = await localServer.handleMessage({ jsonrpc: "2.0", id: 4, method: "tools/list" });
+      assert.equal(localList.result.tools.length, 31);
+      for (const tool of localList.result.tools) {
+        assert.equal(tool.annotations.openWorldHint, false, tool.name);
+      }
+    } finally {
+      await localServer.close();
+    }
 
     const consoleTool = list.result.tools.find((t) => t.name === "codex_open_console");
     assert.equal(consoleTool._meta.ui.resourceUri, CONSOLE_RESOURCE_URI);
@@ -130,7 +205,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       method: "tools/call",
       params: { name: "codex_open_status", arguments: {} },
     });
-    assert.equal(openedStatus.result.structuredContent.version, "0.7.0");
+    assert.equal(openedStatus.result.structuredContent.version, "0.7.1");
     assert.ok(openedStatus.result.structuredContent.telemetry);
     assert.equal(openedStatus.result.structuredContent.safetyAudit.officialCliOnly, true);
 
@@ -492,7 +567,7 @@ test("Stdio server supports Content-Length LSP framing", async () => {
   }
 });
 
-test("CLI --doctor --json exits cleanly and reports v0.7.0 diagnostics with safetyAudit", () => {
+test("CLI --doctor --json exits cleanly and reports v0.7.1 diagnostics with safetyAudit", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-cli-doc-"));
   const shimPath =
     process.platform === "win32"
@@ -516,7 +591,7 @@ test("CLI --doctor --json exits cleanly and reports v0.7.0 diagnostics with safe
       }
     );
     const parsed = JSON.parse(out);
-    assert.equal(parsed.version, "0.7.0");
+    assert.equal(parsed.version, "0.7.1");
     assert.equal(parsed.ok, true);
     assert.equal(parsed.safetyAudit.officialCliOnly, false);
     assert.equal(parsed.safetyAudit.customOverride, true);

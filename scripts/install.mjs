@@ -15,7 +15,7 @@ const COPY_ITEMS = [
   "hooks.json",
   "LICENSE",
   "README.md",
-  "README.zh-CN.md",
+  "docs/README.zh-CN.md",
   "assets",
   "hooks",
   "rules",

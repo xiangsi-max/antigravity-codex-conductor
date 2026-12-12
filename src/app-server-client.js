@@ -247,7 +247,7 @@ class AppServerClient {
       });
 
       await this._rpc("initialize", {
-        clientInfo: { name: "codex-conductor", version: "0.6.0" },
+        clientInfo: { name: "codex-conductor", version: "0.7.1" },
         capabilities: {},
       });
       this._sendLine({ jsonrpc: "2.0", method: "initialized", params: {} });

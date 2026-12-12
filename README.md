@@ -1,4 +1,4 @@
-[English](./README.md) | [简体中文](./README.zh-CN.md)
+[English](./README.md) | [简体中文](https://github.com/xiangsi-max/antigravity-codex-conductor/blob/main/docs/README.zh-CN.md)
 
 # Antigravity × Codex Conductor
 
@@ -186,7 +186,7 @@ Run these commands from the cloned repository root. Merge the JSON printed by `-
 | `CODEX_EPHEMERAL` | `0` | Set `1` to pass `--ephemeral` to `codex exec` by default |
 | `CODEX_TELEMETRY` | `1` | Set `0` to disable writing `<dataDir>/telemetry.jsonl` (`PLUGIN_DATA/telemetry.jsonl`) |
 | `CODEX_TELEMETRY_CONTENT` | `1` | Set `0` to scrub task titles from local telemetry records |
-| `CODEX_OPEN_WORLD_HINT` | `0` | Set `1` or `true` to declare `openWorldHint: true` in MCP tool annotations (defaults to `false`) |
+| `CODEX_OPEN_WORLD_HINT` | `1` | Networked tools (9 tools) declare `openWorldHint: true` by default; set `0`, `false`, or `no` to force `false` across all tools for strict sandbox clients |
 
 ---
 

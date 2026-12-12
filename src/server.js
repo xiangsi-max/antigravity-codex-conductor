@@ -67,12 +67,12 @@ function buildSafetyAudit(health) {
 }
 
 /**
- * Determine whether `openWorldHint` should be true (defaults to `false` for strict sandbox compatibility).
+ * Advertise network access by default unless explicitly disabled.
  * @param {Record<string, string | undefined>} [env]
  */
 function isOpenWorldHintEnabled(env = process.env) {
   const v = String(env.CODEX_OPEN_WORLD_HINT || "").trim().toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return v !== "0" && v !== "false" && v !== "no";
 }
 
 /**
@@ -173,7 +173,7 @@ function compactReviewSummary(reviewResult, compact = false) {
  * }} [opts]
  */
 function createConductorServer(opts = {}) {
-  const version = String(opts.version || "0.7.0");
+  const version = String(opts.version || "0.7.1");
   const store = opts.store || new TaskStore({ dataDir: opts.dataDir });
   const telemetry = opts.telemetry || new TelemetryStore({ dataDir: store.dataDir });
   const sharedSessions = opts.sharedSessions || new SharedSessionStore({ dataDir: store.dataDir });
@@ -210,20 +210,104 @@ function createConductorServer(opts = {}) {
     return cachedHealth;
   }
 
+  const workspace = { type: "string", description: "Optional existing working directory, absolute or relative to the server cwd (default: server cwd)." };
+  const taskTitle = { type: "string", description: "Optional short console label; defaults to a prompt excerpt." };
+  const cliModel = { type: "string", description: "Optional Codex CLI model ID from codex_list_models. Defaults to the saved preference; 'auto' uses CLI configuration. External IDs are rejected." };
+  const cliProvider = { type: "string", description: "Optional CLI model_provider name (letters, digits, _, . or -). Defaults to the saved provider; 'auto' follows config.toml." };
+  const cliEffort = {
+    type: "string",
+    enum: ["low", "medium", "high", "xhigh"],
+    description: "Optional CLI reasoning effort: low, medium, high or xhigh. Defaults to the saved preference, then CLI configuration.",
+  };
+  const ephemeral = { type: "boolean", description: "Optional: omit the run from Codex CLI history, not local task records. Defaults to true if CODEX_EPHEMERAL=1, otherwise defaultEphemeral (initially false)." };
+  const syncWaitMs = {
+    type: "integer", minimum: 0, maximum: 150000,
+    description: "Optional foreground wait in ms (0-150000, default 0 for immediate handoff; positive waits start at 100). Expiry does not cancel the worker.",
+  };
+  const idleTimeoutMs = {
+    type: "integer", minimum: 0,
+    description: "Optional CLI inactivity limit in ms before termination (>=0; 0 disables). Defaults to CODEX_IDLE_TIMEOUT_MS or 300000.",
+  };
+  const skipGitRepoCheck = { type: "boolean", description: "Optional: bypass the CLI Git repository check for a trusted directory (default false)." };
+  const images = { type: "array", items: { type: "string" }, description: "Optional local image paths to attach via CLI -i, e.g. ['ui.png']; none by default." };
+  const outputSchema = { type: "object", description: "Optional JSON Schema for the final response, saved in the task directory and passed via --output-schema. Omit for ordinary text." };
+  const extraContext = { type: "string", description: "Optional background text for this prompt only; omitted by default." };
+  const sharedContext = {
+    sessionKey: { type: "string", description: "Optional workspace path or session slug (e.g. 'api-v2'); defaults to cwd and falls back to it on workspace mismatch." },
+    sessionContext: {
+      description: 'Optional plain string note (appended as a decision when sharing is on) or object { goal?, decisions?, constraints?, appendDecision?, appendConstraint? }. Use strings except for the two string arrays, e.g. {"goal":"Fix CI","constraints":["No new dependencies"]}. Omit for no brief change.',
+    },
+    reuseSession: { type: "boolean", description: "Optional: allow reuse of a compatible CLI thread when autoShareSession is on (default true). False starts fresh without disabling brief sharing." },
+  };
+  const threadRun = {
+    taskId: { type: "string", description: "Prior Conductor task ID (cdx_...) with a captured codexThreadId. Required unless threadId is supplied; also supplies cwd and model defaults." },
+    threadId: { type: "string", description: "Codex thread ID from codex_status, required without taskId. Takes precedence over the task's captured thread ID." },
+    cwd: { type: "string", description: "Optional existing directory path. Defaults to the parent task's cwd, then the server cwd." },
+    title: taskTitle,
+    model: { type: "string", description: "Optional Codex CLI model ID, not an external model. Defaults to the parent task model, then saved preference; 'auto' follows CLI configuration." },
+    provider: cliProvider,
+    reasoningEffort: cliEffort,
+    worktree: { type: "boolean", description: "Optional: request an isolated Git working tree via --worktree (default false; edits may affect the current checkout)." },
+    syncWaitMs,
+    idleTimeoutMs,
+    skipGitRepoCheck,
+    images,
+    outputSchema,
+  };
+
+  const providerSetting = { type: "string", description: "Optional model_provider name from config.toml (letters, digits, _, . or -; e.g. 'magpie'). Omit, pass an empty string or 'auto' to clear the override." };
+  const collaboration = { type: "boolean", description: "Required: true allows new Codex runs; false blocks codex_ask, codex_dispatch, codex_resume, codex_fork and codex_review without stopping active tasks." };
+  const modelRefresh = { type: "boolean", description: "Optional: bypass the 60s Codex model cache (default false). External models come from local provider records." };
+  const preferredModel = { type: "string", description: "Optional Codex CLI model ID, e.g. gpt-5-codex. Registered external IDs are rejected. Omit to keep the setting; 'auto' or empty clears it." };
+  const fastModel = { type: "string", description: "Optional CLI ID or external providerId/modelId for codex_ask in Quota-Saver mode. Omit to keep; 'auto' or empty clears the override." };
+  const uiEffort = {
+    type: "string", enum: ["", "auto", "low", "medium", "high", "xhigh"],
+    description: "Optional CLI effort: low, medium, high or xhigh. Omit to keep the current setting; 'auto' or an empty string restores CLI defaults.",
+  };
+  const quotaSaverMode = { type: "boolean", description: "Optional: request concise handoffs, shorten results and use fastModel for codex_ask when set. Omit to keep current setting (initially true)." };
+  const autoShareSession = { type: "boolean", description: "Optional: share workspace briefs and allow compatible thread reuse across runs. Omit to keep current setting (initially true)." };
+  const threadManagement = {
+    action: {
+      type: "string", enum: ["list", "archive", "clear_project", "reset_app_server"],
+      description: "Required: list threads and tasks, archive one thread, clear_project to delete finished project tasks, or reset_app_server to drop the local connection and caches.",
+    },
+    threadId: { type: "string", description: "Required for archive only: nonblank Codex thread ID from appServer.threads, not a Conductor task ID." },
+    projectPath: { type: "string", description: "For clear_project, supply the exact task cwd path. Omitted or blank removes nothing; subdirectories are not matched." },
+    archived: { type: "boolean", description: "Optional: list archived Codex threads instead of active ones (default false). Does not filter local tasks." },
+    limit: { type: "integer", minimum: 1, maximum: 100, description: "Optional maximum Codex threads to list (1-100, default 30). The local list is independently capped at 50." },
+  };
+  const briefFields = {
+    cwd: { type: "string", description: "Optional workspace directory path. Used as the lookup key if no explicit key is provided (default: server cwd); stored on update when supplied." },
+    goal: { type: "string", description: "Optional replacement goal on update, trimmed to 600 characters. Empty clears it; omission leaves it unchanged." },
+    decisions: { type: "array", items: { type: "string" }, description: "Optional replacement decisions on update. Keeps the last 12 nonblank strings. [] clears; omission preserves existing entries." },
+    constraints: { type: "array", items: { type: "string" }, description: "Optional replacement constraints on update. Keeps the last 12 nonblank strings. [] clears; omission preserves existing entries." },
+  };
+  const briefKey = { type: "string", description: "Optional session slug (e.g. 'api-v2') or workspace path; overrides cwd for lookup. Defaults to cwd, then the server directory." };
+  const focusTask = { type: "string", description: "Optional Conductor task ID (cdx_...) to select. Missing or unknown IDs select the newest task, if any." };
+  const appOnly = 'App-only UI tool (visibility: ["app"], 0 LLM tokens); invoked by the MCP App iframe UI rather than the model. ';
+  const snapshotDetails =
+    "Server snapshot reads local state, 15s-cached health, Git diff, and cached quota/models without changing repository files or settings (opened UI views may separately call app-only tools for live quota/models). ";
+  const snapshotFields =
+    "structuredContent with version, health, safetyAudit, settings, 7-day telemetry, sessions, externalProviders, providerPresets, quota, models, stats, tasks (up to 50), selectedTaskId, selectedTask and selectedDiff (16 KiB patch budget).";
+
   const tools = [
     {
       name: "codex_doctor",
       title: "Codex Environment Doctor",
       description:
-        "Inspect local OpenAI Codex CLI installation, Windows shim/binary resolution, authentication/relay providers, local port readiness, collaboration mode, Git availability, and supported subcommands.",
+        "Diagnose the local Codex CLI, authentication, relay readiness and Git installation. " +
+        "Use before dispatch or after setup failures, not for model discovery (codex_list_models). " +
+        "Read-only, idempotent checks run local version, help and login status commands and probe loopback ports. Health is cached for 15s; no repository or config edits. " +
+        "Returns diagnostic text and structuredContent with ok, binary, version, auth, git, capabilities, warnings, settings and safetyAudit.",
       inputSchema: {
         type: "object",
         properties: {
-          refresh: { type: "boolean", description: "Force fresh probe instead of short cache." },
+          refresh: { type: "boolean", description: "Optional: force fresh local health probes instead of using the 15s cache (default false)." },
         },
         additionalProperties: false,
       },
       annotations: {
+        title: "Codex Environment Doctor",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -234,49 +318,47 @@ function createConductorServer(opts = {}) {
       name: "codex_ask",
       title: "Ask Codex (Fast Read-Only Consultation)",
       description:
-        "Fast read-only consultation, architectural second opinion, or root-cause analysis (`sandbox='read-only'`). Waits up to `syncWaitMs` (default 45s) so short questions finish in 1 call; automatically hands off to background `running` state if `syncWaitMs` expires.",
+        "Ask Codex or an enabled external model a repository question. " +
+        "Use for analysis or a second opinion, not edits (codex_dispatch) or a Git diff review (codex_review). " +
+        "Read-only against the repository (sandbox='read-only'; never edits repository files or user configuration). Each non-idempotent external LLM call sends context to the provider and logs local run metadata (and shared context when enabled). " +
+        "Waits 45s by default, then continues in the background. Collaboration Mode OFF or a blank prompt returns isError: true. " +
+        "Returns status or answer text and structuredContent {settled, timedOut, task} with taskId and lastMessage (4000 chars in Quota-Saver mode, 24000 otherwise).",
       inputSchema: {
         type: "object",
         properties: {
-          prompt: { type: "string", description: "Question or analysis prompt for Codex." },
-          cwd: { type: "string", description: "Working directory (repository root)." },
+          prompt: { type: "string", description: "Required nonblank question, e.g. 'Why can this request time out?'" },
+          cwd: workspace,
           role: {
             type: "string",
             enum: ["second_opinion", "reviewer", "debugger", "custom"],
-            description: "Read-only role preset (default: second_opinion).",
+            description: "Optional analysis preset: second_opinion (default), reviewer, debugger or custom. All are read-only.",
           },
-          title: { type: "string" },
-          model: { type: "string" },
-          provider: { type: "string", description: "Optional custom model_provider name." },
-          reasoningEffort: { type: "string", enum: ["low", "medium", "high", "xhigh"] },
-          files: { type: "array", items: { type: "string" } },
-          extraContext: { type: "string" },
-          sessionKey: { type: "string", description: "Optional shared session key (defaults to workspace cwd)." },
-          sessionContext: {
-            description: "Shared user requirements/goal or decisions/constraints object to sync with Codex.",
-          },
-          reuseSession: {
-            type: "boolean",
-            description: "Reuse compatible warm Codex thread for this workspace when autoShareSession is enabled (default true).",
-          },
-          ephemeral: { type: "boolean", description: "Run without persisting session to Codex history." },
+          title: taskTitle,
+          model: { type: "string", description: "Optional CLI ID or enabled external providerId/modelId. Defaults to fastModel in Quota-Saver mode if set, then preferredModel. 'auto' follows CLI configuration." },
+          provider: cliProvider,
+          reasoningEffort: cliEffort,
+          files: { type: "array", items: { type: "string" }, description: "Optional focus paths relative to cwd, e.g. ['src/api.js']. External calls read up to the first 12 readable paths resolved lexically within cwd (approx. 64 KiB snippet budget). Default none." },
+          extraContext,
+          ...sharedContext,
+          ephemeral,
           syncWaitMs: {
             type: "integer",
             minimum: 0,
             maximum: 150000,
-            description: "Sync wait budget in ms before returning background taskId (default: 45000).",
+            description: "Optional foreground wait in ms (0-150000, default 45000). Zero returns immediately; positive waits start at 100. Expiry leaves the task running.",
           },
           idleTimeoutMs: {
             type: "integer",
             minimum: 0,
-            description: "Kill hung worker after N ms with no output (0 disables).",
+            description: "Optional nonnegative ms. CLI idle limit defaults to CODEX_IDLE_TIMEOUT_MS or 300000 (0 disables). External request timeout defaults to 120000 on omission or 0; positive values have a 1000 ms floor.",
           },
-          skipGitRepoCheck: { type: "boolean" },
+          skipGitRepoCheck,
         },
         required: ["prompt"],
         additionalProperties: false,
       },
       annotations: {
+        title: "Ask Codex (Fast Read-Only Consultation)",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: false,
@@ -287,89 +369,64 @@ function createConductorServer(opts = {}) {
       name: "codex_dispatch",
       title: "Dispatch Codex Worker",
       description:
-        "Launch a Codex CLI worker (`codex exec`) with a role preset (`implementer`, `refactorer`, `reviewer`, `debugger`, `second_opinion`, `custom`), sandbox policy, and optional isolated `--worktree`. Unisolated writes serialize per Git root automatically. Optional `syncWaitMs` waits briefly before returning background `taskId`.",
+        "Launch a Codex CLI worker for a role-based task. " +
+        "Use for implementation or refactoring, not quick questions (codex_ask), diff reviews (codex_review) or an explicit thread continuation (codex_resume). " +
+        "Each call starts a distinct task, sends context to the provider and records local run data. The default implementer can run commands and overwrite files. Writes outside isolated worktrees serialize per Git root. " +
+        "Returns immediately unless syncWaitMs is positive; timeout leaves work running. Collaboration Mode OFF, invalid cwd, exceeding the default 4-worker concurrency limit on immediate launch (queued writers fail later if full) or an external model returns isError: true. " +
+        "Returns status or handoff text and structuredContent {settled, timedOut, task} with taskId and lastMessage (4000 chars in Quota-Saver mode, 24000 otherwise).",
       inputSchema: {
         type: "object",
         properties: {
-          prompt: { type: "string", description: "Clear task specification for Codex." },
-          cwd: { type: "string", description: "Working directory (repository root)." },
+          prompt: { type: "string", description: "Required nonblank task instructions with scope and expected outcome, e.g. 'Fix the parser and run its tests'." },
+          cwd: workspace,
           role: {
             type: "string",
             enum: ["implementer", "refactorer", "reviewer", "debugger", "second_opinion", "custom"],
-            description: "Collaboration role preset (default: implementer).",
+            description: "Optional prompt and permission preset: implementer (default), refactorer, reviewer, debugger, second_opinion or custom.",
           },
-          title: { type: "string", description: "Short human-readable task title for the console." },
+          title: taskTitle,
           sandbox: {
             type: "string",
             enum: ["read-only", "workspace-write", "danger-full-access"],
-            description: "Override role default sandbox policy.",
+            description: "Optional CLI access policy. Defaults to workspace-write for implementer/refactorer and read-only otherwise. danger-full-access removes sandbox restrictions.",
           },
           autoApprove: {
             type: "boolean",
-            description: "Only applies when sandbox='workspace-write' (passes --approve-for-me).",
+            description: "Optional: pass --approve-for-me only for workspace-write. Defaults to true for implementer/refactorer, false otherwise.",
           },
           worktree: {
             type: "boolean",
-            description: "Run Codex in a new managed Git worktree to prevent concurrent edit conflicts.",
+            description: "Optional: request an isolated Git checkout via --worktree. Defaults to true for refactorer, false otherwise.",
           },
-          model: { type: "string", description: "Optional Codex model override (e.g. o3, gpt-5-codex)." },
-          provider: {
-            type: "string",
-            description: "Optional custom model_provider name from ~/.codex/config.toml (e.g. CC Switch provider).",
-          },
-          profile: { type: "string", description: "Optional ~/.codex profile name (-p)." },
-          reasoningEffort: {
-            type: "string",
-            enum: ["low", "medium", "high", "xhigh"],
-            description: "Optional model_reasoning_effort override.",
-          },
-          sessionKey: { type: "string", description: "Optional shared session key (defaults to workspace cwd)." },
-          sessionContext: {
-            description: "Shared goal, decisions, or constraints passed to Codex so requirements stay aligned.",
-          },
-          reuseSession: {
-            type: "boolean",
-            description: "Reuse active warm Codex thread when unisolated and autoShareSession is ON (default true).",
-          },
+          model: cliModel,
+          provider: cliProvider,
+          profile: { type: "string", description: "Optional named CLI profile from ~/.codex/config.toml (-p). No override by default; specifying a profile prevents thread reuse." },
+          reasoningEffort: cliEffort,
+          ...sharedContext,
           files: {
             type: "array",
             items: { type: "string" },
-            description: "Optional focus file paths to highlight in the prompt.",
+            description: "Optional file paths to highlight in the prompt, e.g. ['src/parser.js']. Defaults to none; not an access restriction.",
           },
           acceptanceCriteria: {
             type: "string",
-            description: "Concrete checks/tests Antigravity expects Codex to satisfy before finishing.",
+            description: "Optional text specifying checks for the worker, e.g. 'npm test passes'. No extra checks requested by default.",
           },
-          extraContext: { type: "string", description: "Additional background context." },
-          images: {
-            type: "array",
-            items: { type: "string" },
-            description: "Optional image file paths (-i) attached to the prompt.",
-          },
-          ephemeral: { type: "boolean", description: "Pass --ephemeral to avoid polluting Codex history." },
-          syncWaitMs: {
-            type: "integer",
-            minimum: 0,
-            maximum: 150000,
-            description: "Optional sync wait ms (0 = immediate async dispatch).",
-          },
-          idleTimeoutMs: {
-            type: "integer",
-            minimum: 0,
-            description: "Optional inactivity timeout override in ms.",
-          },
-          skipGitRepoCheck: { type: "boolean", description: "Allow running outside a Git repository." },
-          outputSchema: {
-            type: "object",
-            description: "Optional JSON Schema enforcing structured final output.",
-          },
+          extraContext,
+          images,
+          ephemeral,
+          syncWaitMs,
+          idleTimeoutMs,
+          skipGitRepoCheck,
+          outputSchema,
         },
         required: ["prompt"],
         additionalProperties: false,
       },
       annotations: {
+        title: "Dispatch Codex Worker",
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: false,
         openWorldHint: openWorld,
       },
@@ -378,7 +435,10 @@ function createConductorServer(opts = {}) {
       name: "codex_wait",
       title: "Wait for Codex Workers",
       description:
-        "Event-driven fan-in wait on one or more dispatched Codex `taskIds` until `all` or `any` reach a terminal state, or `timeoutMs` elapses.",
+        "Wait for any or all known Codex tasks to finish. " +
+        "Use after dispatch, not for an immediate snapshot (codex_status) or ID discovery (codex_list_tasks). " +
+        "This read-only, idempotent local wait listens for completion for 25s by default. Timeout never cancels work; empty input returns isError: true. " +
+        "Returns status lines with 600-character message previews and structuredContent {settled, timedOut, mode, tasks, missingTaskIds}. Each lastMessage has a 24000-character budget, reduced to 4000 in Quota-Saver mode, which also compacts large reviews.",
       inputSchema: {
         type: "object",
         properties: {
@@ -386,24 +446,25 @@ function createConductorServer(opts = {}) {
             type: "array",
             items: { type: "string" },
             minItems: 1,
-            description: "List of taskIds to await.",
+            description: "Required nonempty array of Conductor task IDs (cdx_...), not thread IDs. Unknown IDs appear in missingTaskIds.",
           },
           mode: {
             type: "string",
             enum: ["all", "any"],
-            description: "Wait for all tasks or first task to finish (default: all).",
+            description: "Optional completion condition: all known tasks (all, default) or the first terminal task (any), including failures and cancellations.",
           },
           timeoutMs: {
             type: "integer",
             minimum: 500,
             maximum: 120000,
-            description: "Wait timeout in milliseconds (default: 25000).",
+            description: "Optional maximum wait in milliseconds (500-120000; default 25000).",
           },
         },
         required: ["taskIds"],
         additionalProperties: false,
       },
       annotations: {
+        title: "Wait for Codex Workers",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -414,34 +475,24 @@ function createConductorServer(opts = {}) {
       name: "codex_resume",
       title: "Resume Codex Thread",
       description:
-        "Continue a previous Codex worker session (`codex exec resume`) with warm context — ideal for verify-then-fix loops where Antigravity feeds test/browser failures back to Codex.",
+        "Continue an existing Codex thread with a follow-up prompt. " +
+        "Use to feed test failures back into the same conversation, not to explore an independent alternative (codex_fork). " +
+        "Each call runs codex exec resume, contacts the provider, records a new local task and may overwrite workspace files. Returns immediately by default; a positive syncWaitMs waits without cancelling on expiry. " +
+        "Collaboration Mode OFF, missing thread information or an external model returns isError: true. " +
+        "Returns status or handoff text and structuredContent {settled, timedOut, task} with parentThreadId and a 24000-character lastMessage budget (Quota-Saver limits only the text handoff to 4000).",
       inputSchema: {
         type: "object",
         properties: {
-          prompt: { type: "string", description: "Follow-up instructions or failure logs." },
-          taskId: { type: "string", description: "Prior Conductor taskId to inherit codexThreadId and cwd from." },
-          threadId: { type: "string", description: "Explicit Codex thread/session UUID (if taskId not provided)." },
-          cwd: { type: "string", description: "Optional working directory override." },
-          title: { type: "string" },
-          model: { type: "string" },
-          provider: {
-            type: "string",
-            description: "Optional custom model_provider name from ~/.codex/config.toml (e.g. CC Switch provider).",
-          },
-          reasoningEffort: { type: "string", enum: ["low", "medium", "high"] },
-          worktree: { type: "boolean" },
-          syncWaitMs: { type: "integer", minimum: 0, maximum: 150000 },
-          idleTimeoutMs: { type: "integer", minimum: 0 },
-          skipGitRepoCheck: { type: "boolean" },
-          images: { type: "array", items: { type: "string" } },
-          outputSchema: { type: "object" },
+          prompt: { type: "string", description: "Required nonblank follow-up instructions, e.g. 'Fix this failing test: ...'." },
+          ...threadRun,
         },
         required: ["prompt"],
         additionalProperties: false,
       },
       annotations: {
+        title: "Resume Codex Thread",
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: false,
         openWorldHint: openWorld,
       },
@@ -450,34 +501,24 @@ function createConductorServer(opts = {}) {
       name: "codex_fork",
       title: "Fork Codex Thread",
       description:
-        "Branch an existing Codex thread into a new independent session (`codex exec fork`) — useful for A/B exploration or second opinions from the same starting context.",
+        "Branch a Codex conversation into a new thread with its own follow-up. " +
+        "Use to compare approaches, not to extend the original thread (codex_resume). " +
+        "Each codex exec fork contacts the provider and records a distinct task. Forking history does not isolate files: the worker may overwrite the same checkout unless worktree is requested. " +
+        "Returns immediately by default; syncWaitMs expiry leaves work running. Collaboration Mode OFF, missing thread information or an external model returns isError: true. " +
+        "Returns status or handoff text and structuredContent {settled, timedOut, task} with parentThreadId and a 24000-character lastMessage budget (Quota-Saver limits only the text handoff to 4000).",
       inputSchema: {
         type: "object",
         properties: {
-          prompt: { type: "string", description: "New direction or alternative hypothesis to explore." },
-          taskId: { type: "string", description: "Prior Conductor taskId to fork from." },
-          threadId: { type: "string", description: "Explicit Codex thread UUID to fork from." },
-          cwd: { type: "string" },
-          title: { type: "string" },
-          model: { type: "string" },
-          provider: {
-            type: "string",
-            description: "Optional custom model_provider name from ~/.codex/config.toml (e.g. CC Switch provider).",
-          },
-          reasoningEffort: { type: "string", enum: ["low", "medium", "high"] },
-          worktree: { type: "boolean" },
-          syncWaitMs: { type: "integer", minimum: 0, maximum: 150000 },
-          idleTimeoutMs: { type: "integer", minimum: 0 },
-          skipGitRepoCheck: { type: "boolean" },
-          images: { type: "array", items: { type: "string" } },
-          outputSchema: { type: "object" },
+          prompt: { type: "string", description: "Required nonblank instructions for the new branch, e.g. 'Try an alternative without caching'." },
+          ...threadRun,
         },
         required: ["prompt"],
         additionalProperties: false,
       },
       annotations: {
+        title: "Fork Codex Thread",
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: false,
         openWorldHint: openWorld,
       },
@@ -486,34 +527,36 @@ function createConductorServer(opts = {}) {
       name: "codex_review",
       title: "Cross-Model Code Review",
       description:
-        "Run an independent read-only Codex code review against uncommitted changes, a base branch, or a commit. Supports `structured` mode (returns typed JSON findings via `--output-schema`) or native `codex exec review` (`uncommitted`, `base`, `commit`).",
+        "Review uncommitted changes, a branch diff or a commit with Codex. " +
+        "Use for findings, not general advice (codex_ask) or fixes (codex_dispatch). " +
+        "Read-only against the repository (sandbox='read-only'; never edits repository files or user configuration). Each non-idempotent external LLM call sends context to the provider and logs local review metadata (and a shared handoff when autoShareSession is enabled); structured mode includes up to 120 KiB of Git diff. " +
+        "Returns immediately unless syncWaitMs is positive. Collaboration Mode OFF, missing native scope or custom criteria in native modes returns isError: true. " +
+        "Returns status or review text and structuredContent {settled, timedOut, task} with parsed reviewResult when available and a 24000-character lastMessage budget (4000 for Quota-Saver text only).",
       inputSchema: {
         type: "object",
         properties: {
-          cwd: { type: "string", description: "Repository directory to review." },
+          cwd: workspace,
           mode: {
             type: "string",
             enum: ["structured", "uncommitted", "base", "commit"],
-            description: "Review mode (default: structured).",
+            description: "Optional: structured (default) requests JSON findings, reviewing uncommitted changes unless scoped. uncommitted, base and commit use native CLI review.",
           },
-          baseBranch: { type: "string", description: "Base branch name for mode='base' or structured diff against base." },
-          commitSha: { type: "string", description: "Commit SHA for mode='commit' or structured commit review." },
-          prompt: { type: "string", description: "Optional focus areas or review criteria. Custom criteria require mode='structured'." },
-          title: { type: "string" },
-          model: { type: "string" },
-          provider: {
-            type: "string",
-            description: "Optional custom model_provider name from ~/.codex/config.toml (e.g. CC Switch provider).",
-          },
-          reasoningEffort: { type: "string", enum: ["low", "medium", "high"] },
-          ephemeral: { type: "boolean" },
-          syncWaitMs: { type: "integer", minimum: 0, maximum: 150000 },
-          idleTimeoutMs: { type: "integer", minimum: 0 },
-          skipGitRepoCheck: { type: "boolean" },
+          baseBranch: { type: "string", description: "Branch ref such as origin/main. Required for base; optional for structured to compare baseBranch...HEAD unless commitSha is set." },
+          commitSha: { type: "string", description: "Git commit hash, e.g. a1b2c3d. Required for commit; optional for structured, where it overrides baseBranch." },
+          prompt: { type: "string", description: "Optional custom criteria for structured mode only, e.g. 'Check error handling'. Omit for standard review." },
+          title: { type: "string", description: "Optional review label, also passed as --title in native modes. Defaults to a mode-specific review title." },
+          model: cliModel,
+          provider: cliProvider,
+          reasoningEffort: cliEffort,
+          ephemeral,
+          syncWaitMs,
+          idleTimeoutMs,
+          skipGitRepoCheck,
         },
         additionalProperties: false,
       },
       annotations: {
+        title: "Cross-Model Code Review",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: false,
@@ -524,18 +567,22 @@ function createConductorServer(opts = {}) {
       name: "codex_status",
       title: "Get Codex Task Status & Diff",
       description:
-        "Inspect detailed status, live phase, thread ID, recent timeline events, handoff summary, and scoped git delta/diff for a specific Codex task.",
+        "Inspect one task's current phase, thread ID, events and optional Git diff. " +
+        "Use for immediate detail, not ID discovery (codex_list_tasks) or waiting (codex_wait). " +
+        "This idempotent local read changes no files or settings. Unknown task IDs return isError: true. " +
+        "Returns status text and structuredContent {task, diff} with up to 40 recentEvents by default, a 24000-character lastMessage budget and null diff unless requested.",
       inputSchema: {
         type: "object",
         properties: {
-          taskId: { type: "string", description: "Conductor taskId." },
-          includeEvents: { type: "boolean", description: "Include recent event timeline (default: true)." },
-          includeDiff: { type: "boolean", description: "Include scoped read-only git status/diff (default: false)." },
+          taskId: { type: "string", description: "Required Conductor task ID (cdx_...) from a worker or codex_list_tasks, not a thread ID." },
+          includeEvents: { type: "boolean", description: "Optional: include up to 40 recent events in the structured task (default true)." },
+          includeDiff: { type: "boolean", description: "Optional: read Git status and diff with a 32 KiB patch budget, scoped to touched files when a delta exists (default false)." },
         },
         required: ["taskId"],
         additionalProperties: false,
       },
       annotations: {
+        title: "Get Codex Task Status & Diff",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -545,19 +592,25 @@ function createConductorServer(opts = {}) {
     {
       name: "codex_list_tasks",
       title: "List Codex Tasks",
-      description: "List active and recent Codex Conductor tasks ordered newest first.",
+      description:
+        "List local Conductor tasks by creation time, newest first. " +
+        "Use to find task IDs or filter the queue, not to inspect events or diffs (codex_status) or await completion (codex_wait). " +
+        "This immediate, read-only and idempotent lookup returns up to 50 tasks by default without changing files or settings. " +
+        "Returns ID, status, role and title lines or an empty-list message plus structuredContent {tasks} without event timelines.",
       inputSchema: {
         type: "object",
         properties: {
           status: {
             type: "string",
             enum: ["all", "queued", "running", "completed", "failed", "cancelled", "interrupted"],
+            description: "Optional exact state filter: queued, running, completed, failed, cancelled or interrupted. Default all includes every state.",
           },
-          limit: { type: "integer", minimum: 1, maximum: 100 },
+          limit: { type: "integer", minimum: 1, maximum: 100, description: "Optional maximum number of matching tasks (1-100, default 50)." },
         },
         additionalProperties: false,
       },
       annotations: {
+        title: "List Codex Tasks",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -567,19 +620,24 @@ function createConductorServer(opts = {}) {
     {
       name: "codex_cancel",
       title: "Cancel Codex Task",
-      description: "Terminate a running or queued Codex worker process tree cleanly.",
+      description:
+        "Cancel a queued or running Conductor task. " +
+        "Use to stop work, not to check progress (codex_status) or clear history (codex_manage_threads). " +
+        "Marks the local task cancelled and attempts to stop its process tree. Partial edits remain and external requests may finish. Repeating on a terminal task does nothing; unknown IDs return isError: true. " +
+        "Returns cancellation or prior status text and structuredContent {cancelled, alreadyFinished, task}.",
       inputSchema: {
         type: "object",
         properties: {
-          taskId: { type: "string" },
-          reason: { type: "string" },
+          taskId: { type: "string", description: "Required Conductor task ID (cdx_...) from codex_list_tasks or dispatch, not a thread ID." },
+          reason: { type: "string", description: "Optional text stored as the task error; defaults to 'Cancelled by user or conductor'." },
         },
         required: ["taskId"],
         additionalProperties: false,
       },
       annotations: {
+        title: "Cancel Codex Task",
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: true,
         openWorldHint: false,
       },
@@ -588,18 +646,19 @@ function createConductorServer(opts = {}) {
       name: "codex_set_provider",
       title: "Set Preferred Codex Provider",
       description:
-        "Select or clear the persistent default custom model_provider used by Codex Conductor (e.g. 'magpie', 'custom', or 'auto' to follow ~/.codex/config.toml / CC Switch). Does not modify ~/.codex/config.toml.",
+        "Set or clear Conductor's default Codex CLI provider. " +
+        "Use for provider routing, not model selection (codex_set_model) or external endpoint management (codex_ui_providers). " +
+        "Saves a reversible preference in state.json, resets the cached codex app-server and forces a local health re-probe on every call without editing ~/.codex/config.toml. Repeating preserves the same preference; invalid names return isError: true. " +
+        "Returns the selected provider label and structuredContent {settings, providers}.",
       inputSchema: {
         type: "object",
         properties: {
-          provider: {
-            type: "string",
-            description: "Provider name from ~/.codex/config.toml, or 'auto' / empty string to follow config.toml.",
-          },
+          provider: providerSetting,
         },
         additionalProperties: false,
       },
       annotations: {
+        title: "Set Preferred Codex Provider",
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: true,
@@ -610,19 +669,20 @@ function createConductorServer(opts = {}) {
       name: "codex_set_collab_mode",
       title: "Toggle Collaboration Mode",
       description:
-        "Turn Antigravity × Codex Collaboration Mode ON or OFF (persisted across sessions). When OFF, Antigravity works solo and Codex dispatch/review tools are blocked. When ON, Antigravity defaults to dual-agent collaboration with Codex.",
+        "Enable or disable Codex collaboration for future runs. " +
+        "Use to allow delegation or work solo, not to stop an existing task (codex_cancel). " +
+        "Saves a reversible, idempotent flag in local state.json. With Collaboration Mode OFF, codex_ask, codex_dispatch, codex_resume, codex_fork and codex_review return isError: true; monitoring stays available. " +
+        "Returns ON/OFF confirmation and structuredContent {settings}.",
       inputSchema: {
         type: "object",
         properties: {
-          enabled: {
-            type: "boolean",
-            description: "true = Antigravity × Codex collaboration ON; false = Antigravity Solo mode.",
-          },
+          enabled: collaboration,
         },
         required: ["enabled"],
         additionalProperties: false,
       },
       annotations: {
+        title: "Toggle Collaboration Mode",
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: true,
@@ -633,45 +693,43 @@ function createConductorServer(opts = {}) {
       name: "codex_list_models",
       title: "List Available Codex & External Models",
       description:
-        "Discover Codex CLI models (via persistent `codex app-server` `model/list`) merged with enabled external OpenAI-compatible models (`<providerId>/<modelId>`, e.g. DeepSeek / OpenRouter / Ollama) for `codex_ask` routing.",
+        "List Codex CLI models alongside enabled external models for codex_ask. " +
+        "Use to discover IDs, not to change defaults (codex_set_model) or diagnose setup (codex_doctor). " +
+        "This idempotent, read-only lookup may start codex app-server and contact the provider via model/list (60s cache). It reads external IDs locally without changing repository files or configuration. " +
+        "Returns up to 30 text entries or an empty-list explanation and structuredContent {ok, codex, external, models}; codex.error reports CLI lookup failures.",
       inputSchema: {
         type: "object",
         properties: {
-          refresh: { type: "boolean", description: "Bypass 60s model list cache." },
+          refresh: modelRefresh,
         },
         additionalProperties: false,
       },
       annotations: {
+        title: "List Available Codex & External Models",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
-        openWorldHint: false,
+        openWorldHint: openWorld,
       },
     },
     {
       name: "codex_manage_threads",
       title: "Manage Codex Threads & History",
       description:
-        "List persistent Codex `app-server` threads alongside local Conductor sessions, archive a finished thread, clear finished tasks for a specific project directory, or reset the persistent `app-server` connection.",
+        "Manage local Codex threads and Conductor project history. " +
+        "Use for lifecycle actions, not simple task lookup (codex_list_tasks) or iframe controls (codex_ui_threads). " +
+        "List reads local app-server threads and up to 50 tasks. Other actions archive a thread, permanently remove finished task records and artifacts for one cwd, or stop the cached app-server and clear caches. Do not blindly retry mutations; archive errors return isError: true. " +
+        "Returns counts or confirmation and structuredContent {appServer, localTasks} for list (check appServer.ok), otherwise ok with threadId, removed or reset.",
       inputSchema: {
         type: "object",
-        properties: {
-          action: {
-            type: "string",
-            enum: ["list", "archive", "clear_project", "reset_app_server"],
-            description: "Lifecycle action to run.",
-          },
-          threadId: { type: "string", description: "Codex threadId to archive (for action='archive')." },
-          projectPath: { type: "string", description: "Workspace path to clear finished history for (for action='clear_project')." },
-          archived: { type: "boolean", description: "List archived threads instead of active ones." },
-          limit: { type: "integer", minimum: 1, maximum: 100 },
-        },
+        properties: threadManagement,
         required: ["action"],
         additionalProperties: false,
       },
       annotations: {
+        title: "Manage Codex Threads & History",
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: false,
         openWorldHint: false,
       },
@@ -680,19 +738,26 @@ function createConductorServer(opts = {}) {
       name: "codex_set_model",
       title: "Switch Codex Default Model & Quota-Saver",
       description:
-        "Persist the default Codex CLI model, optional fastModel (Codex CLI or external <provider>/<model>) for lightweight codex_ask, reasoningEffort, quotaSaverMode, and autoShareSession toggles without editing ~/.codex/config.toml.",
+        "Set Conductor's CLI model, fast ask model, reasoning effort, Quota-Saver and session sharing preferences. " +
+        "Use for persistent defaults, not provider changes (codex_set_provider) or iframe selections (codex_ui_set_model). " +
+        "Applies an idempotent, reversible patch to local state.json, leaving omitted settings and ~/.codex/config.toml unchanged. Invalid IDs or a registered external model as the CLI default return isError: true; use fastModel for external routing. " +
+        "Returns a preference summary and structuredContent {settings}.",
       inputSchema: {
         type: "object",
         properties: {
-          model: { type: "string", description: "Codex CLI model ID from codex_list_models (codex source), or 'auto' to follow config.toml." },
-          fastModel: { type: "string", description: "Optional lightweight model (Codex or external <provider>/<model>) for codex_ask in Quota-Saver mode, or 'auto'." },
-          reasoningEffort: { type: "string", enum: ["auto", "low", "medium", "high", "xhigh"] },
-          quotaSaverMode: { type: "boolean", description: "Enable concise handoffs, fast-tier routing, and warm prompt-cache reuse." },
-          autoShareSession: { type: "boolean", description: "Automatically share requirements and warm thread context across turns." },
+          model: preferredModel,
+          fastModel,
+          reasoningEffort: {
+            type: "string", enum: ["auto", "low", "medium", "high", "xhigh"],
+            description: "Optional default CLI effort: low, medium, high or xhigh. 'auto' restores CLI defaults; omission preserves the current setting.",
+          },
+          quotaSaverMode,
+          autoShareSession,
         },
         additionalProperties: false,
       },
       annotations: {
+        title: "Switch Codex Default Model & Quota-Saver",
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: true,
@@ -703,29 +768,33 @@ function createConductorServer(opts = {}) {
       name: "codex_sync_context",
       title: "Sync Shared Antigravity × Codex Session Context",
       description:
-        "Read or update the shared workspace goal, architectural decisions, constraints, and handoff brief so Antigravity and Codex stay aligned on requirements across calls.",
+        "Read, update or clear a shared workspace brief for future Codex runs. " +
+        "Use for goals, decisions and constraints, not thread archival (codex_manage_threads) or dashboard edits (codex_ui_session). " +
+        "Get and list read local sessions.json state. Updates can overwrite fields and refresh timestamps; clear permanently removes the brief, handoffs and thread binding, not the Codex thread. Repeated mutations can change history. " +
+        "Returns summary text and structuredContent {session} (null if absent), {sessions} for list or {cleared} for clear.",
       inputSchema: {
         type: "object",
         properties: {
           action: {
             type: "string",
             enum: ["get", "update", "clear", "list"],
-            description: "Operation on the shared session store (default: get).",
+            description: "Required: get one brief, update to create or patch one, clear to delete one, or list all saved sessions by most recent update.",
           },
-          cwd: { type: "string" },
-          sessionKey: { type: "string" },
-          goal: { type: "string" },
-          decisions: { type: "array", items: { type: "string" } },
-          constraints: { type: "array", items: { type: "string" } },
-          appendDecision: { type: "string" },
-          appendConstraint: { type: "string" },
+          cwd: briefFields.cwd,
+          sessionKey: briefKey,
+          goal: briefFields.goal,
+          decisions: briefFields.decisions,
+          constraints: briefFields.constraints,
+          appendDecision: { type: "string", description: "Optional decision to append after replacement on update. Blank, duplicate or omitted adds nothing; keeps the last 12 decisions." },
+          appendConstraint: { type: "string", description: "Optional constraint to append after replacement on update. Blank, duplicate or omitted adds nothing; keeps the last 12 constraints." },
         },
         required: ["action"],
         additionalProperties: false,
       },
       annotations: {
+        title: "Sync Shared Antigravity × Codex Session Context",
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: false,
         openWorldHint: false,
       },
@@ -734,15 +803,18 @@ function createConductorServer(opts = {}) {
       name: "codex_open_status",
       title: "Codex Status",
       description:
-        "Open the minimalist right-pane Codex Status view showing live 7-state particle orb, Collaboration Mode toggle, provider selector, active worker switcher, and step timeline.",
+        "Open the Codex Status sidebar in a compatible host. " +
+        "Use for a compact live timeline, not the full dashboard (codex_open_console) or text-only checks (codex_status). " +
+        snapshotDetails + "Returns task counts and " + snapshotFields,
       inputSchema: {
         type: "object",
         properties: {
-          taskId: { type: "string", description: "Optional taskId to focus." },
+          taskId: focusTask,
         },
         additionalProperties: false,
       },
       annotations: {
+        title: "Codex Status",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -759,15 +831,18 @@ function createConductorServer(opts = {}) {
       name: "codex_open_console",
       title: "Codex Conductor",
       description:
-        "Open the full Codex Conductor Monitor dashboard (KPIs, 7-day trends, parallel workers, scoped git delta, structured cross-review findings, provider & privacy settings, and health diagnostics). All parameters are optional.",
+        "Open the full Conductor dashboard in a compatible host. " +
+        "Use for trends, diffs, review findings and settings, not a compact timeline (codex_open_status) or a task list (codex_list_tasks). " +
+        snapshotDetails + "Returns task counts and " + snapshotFields,
       inputSchema: {
         type: "object",
         properties: {
-          taskId: { type: "string", description: "Optional taskId to pre-select in the console." },
+          taskId: focusTask,
         },
         additionalProperties: false,
       },
       annotations: {
+        title: "Codex Conductor",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -787,216 +862,256 @@ function createConductorServer(opts = {}) {
     {
       name: "codex_ui_snapshot",
       title: "UI Snapshot",
-      description: "App-only snapshot of Codex health, telemetry, task queue, selected task detail, and git diff.",
+      description:
+        "Refresh the current dashboard or sidebar snapshot. " + appOnly +
+        "Use for polling, not opening a view; models use codex_open_console or codex_open_status. " +
+        snapshotDetails + "Returns 'snapshot' and " + snapshotFields,
       inputSchema: {
         type: "object",
         properties: {
-          taskId: { type: "string" },
+          taskId: focusTask,
         },
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: { title: "UI Snapshot", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "codex_ui_cancel_task",
       title: "UI Cancel Task",
-      description: "App-only tool to cancel a running Codex task from the console.",
+      description:
+        "Stop a queued or running task from the console. " + appOnly +
+        "Use for cancellation, not deletion; models use codex_cancel. " +
+        "Marks the local task cancelled and attempts to terminate its process tree without reverting edits. Finished tasks are unchanged on retry; unknown IDs return isError: true. " +
+        "Returns 'cancelled' and a refreshed structuredContent snapshot with tasks, stats, selectedTask and selectedDiff.",
       inputSchema: {
         type: "object",
         properties: {
-          taskId: { type: "string" },
+          taskId: { type: "string", description: "Required Conductor task ID (cdx_...) from the UI snapshot. The refreshed view selects this task." },
         },
         required: ["taskId"],
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: { title: "UI Cancel Task", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "codex_ui_clear_finished",
       title: "UI Clear Finished",
-      description: "App-only tool to clear completed/failed/cancelled tasks from the console.",
+      description:
+        "Delete finished task history across all projects. " + appOnly +
+        "Use for console cleanup, not cancellation or telemetry removal. Models can use codex_manage_threads with clear_project for one directory. " +
+        "Permanently removes terminal records from state.json and attempts to delete their local task directories. Active work remains; repeating removes nothing unless more tasks finish. " +
+        "Returns 'cleared N' and a fresh structuredContent snapshot with tasks, stats and selectedTask.",
       inputSchema: {
         type: "object",
         properties: {},
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: { title: "UI Clear Finished", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "codex_ui_set_provider",
       title: "UI Set Preferred Provider",
-      description: "App-only tool to switch the preferred model_provider from the console header.",
+      description:
+        "Switch the preferred Codex CLI provider from the header. " + appOnly +
+        "Use for routing, not external endpoint edits (codex_ui_providers); models use codex_set_provider. " +
+        "Each call saves the same reversible choice in state.json, resets the cached codex app-server and forces a local health re-probe without editing ~/.codex/config.toml. Invalid names return isError: true. " +
+        "Returns 'provider_updated' and a structuredContent snapshot with settings, health and tasks.",
       inputSchema: {
         type: "object",
         properties: {
-          provider: { type: "string" },
+          provider: providerSetting,
         },
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: { title: "UI Set Preferred Provider", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "codex_ui_set_collab_mode",
       title: "UI Toggle Collaboration Mode",
-      description: "App-only tool to turn Antigravity × Codex collaboration mode ON or OFF from the console switch.",
+      description:
+        "Set Collaboration Mode from the console switch. " + appOnly +
+        "Use for future runs, not cancellation; models use codex_set_collab_mode. " +
+        "Idempotently saves a reversible flag in local state.json. OFF blocks codex_ask, codex_dispatch, codex_resume, codex_fork and codex_review with isError: true. Active workers continue. " +
+        "Returns 'collab_mode_updated' and a structuredContent snapshot including settings.collaborationEnabled, stats and tasks.",
       inputSchema: {
         type: "object",
         properties: {
-          enabled: { type: "boolean" },
+          enabled: collaboration,
         },
         required: ["enabled"],
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: { title: "UI Toggle Collaboration Mode", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "codex_ui_update_settings",
       title: "UI Update Settings",
-      description: "App-only tool to persist ephemeral/telemetry privacy toggles.",
+      description:
+        "Update console privacy, telemetry, quota, sharing and model preferences. " + appOnly +
+        "Use for settings, not erasing history (codex_ui_clear_telemetry); models use codex_set_model for routing and sharing. " +
+        "Applies an idempotent, reversible patch to local state.json without changing omitted fields or CLI config. Registered external IDs in preferredModel return isError: true before saving; use fastModel instead. " +
+        "Returns 'settings_updated' and a refreshed structuredContent snapshot including settings, telemetry and tasks.",
       inputSchema: {
         type: "object",
         properties: {
-          defaultEphemeral: { type: "boolean" },
-          telemetryEnabled: { type: "boolean" },
-          hideTelemetryContent: { type: "boolean" },
-          showQuotaBanner: { type: "boolean" },
-          autoShareSession: { type: "boolean" },
-          quotaSaverMode: { type: "boolean" },
-          preferredModel: { type: "string" },
-          fastModel: { type: "string" },
-          preferredReasoningEffort: { type: "string" },
+          defaultEphemeral: { type: "boolean", description: "Optional: default ask, dispatch and review CLI runs to --ephemeral, skipping CLI history but not local task records (initially false)." },
+          telemetryEnabled: { type: "boolean", description: "Optional: record future task metrics in local telemetry.jsonl (initially true). CODEX_TELEMETRY=0 overrides this; existing data stays intact." },
+          hideTelemetryContent: { type: "boolean", description: "Optional: omit task titles from new telemetry records, retaining metrics and project names (initially false). CODEX_TELEMETRY_CONTENT=0 forces hiding." },
+          showQuotaBanner: { type: "boolean", description: "Optional: show the console quota banner (initially true). Hiding it does not change account limits." },
+          autoShareSession,
+          quotaSaverMode,
+          preferredModel,
+          fastModel,
+          preferredReasoningEffort: uiEffort,
         },
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: { title: "UI Update Settings", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "codex_ui_clear_telemetry",
       title: "UI Clear Telemetry",
-      description: "App-only tool to clear local JSONL telemetry history.",
+      description:
+        "Erase saved local telemetry history. " + appOnly +
+        "Use to reset metrics, not to disable future collection (codex_ui_update_settings) or delete tasks (codex_ui_clear_finished). No model tool clears telemetry. " +
+        "Permanently clears telemetry.jsonl without changing settings or task history. Repeating on empty history has no further effect. " +
+        "Returns 'telemetry_cleared' and a structuredContent snapshot with refreshed telemetry, settings and tasks.",
       inputSchema: {
         type: "object",
         properties: {},
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      annotations: { title: "UI Clear Telemetry", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "codex_ui_quota",
       title: "UI Official Codex Quota",
-      description: "App-only tool to query official 5-hour and 7-day Codex rate limits via app-server (60s cached, zero LLM tokens).",
+      description:
+        "Read official Codex account rate limits for the quota banner. " + appOnly +
+        "Use for 5-hour and weekly windows, not usage trends (codex_ui_snapshot). Models can see cached quota via codex_open_console. " +
+        "This read-only, idempotent app-server account lookup may contact Codex (60s cache, 8s RPC timeout). No repository or config edits. " +
+        "Returns 'quota' and structuredContent {quota} with ok, available and usage windows or a reason when unavailable.",
       inputSchema: {
         type: "object",
         properties: {
-          refresh: { type: "boolean" },
+          refresh: { type: "boolean", description: "Optional: bypass the 60s account rate-limit cache (default false)." },
         },
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: { title: "UI Official Codex Quota", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: openWorld },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "codex_ui_models",
       title: "UI Model Discovery Matrix",
-      description: "App-only tool to list merged Codex app-server models and enabled external OpenAI-compatible models.",
+      description:
+        "Populate the model picker with Codex and enabled external models. " + appOnly +
+        "Use for discovery, not selection (codex_ui_set_model); models use codex_list_models. " +
+        "This read-only, idempotent app-server model/list lookup may contact the provider (60s cache, 8s RPC timeout). External IDs come from local records. No repository or config edits. " +
+        "Returns 'models' and structuredContent {ok, codex, external, models}; check codex.error for lookup failures.",
       inputSchema: {
         type: "object",
         properties: {
-          refresh: { type: "boolean" },
+          refresh: modelRefresh,
         },
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: { title: "UI Model Discovery Matrix", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: openWorld },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "codex_ui_providers",
       title: "UI External Provider Manager",
-      description: "App-only tool to CRUD, enable/disable, and benchmark external providers (DeepSeek / OpenRouter / Ollama) or ping local loopback relays.",
+      description:
+        "Manage external OpenAI-compatible endpoints and probe relay availability. " + appOnly +
+        "Use for endpoint edits or latency checks, not CLI routing (codex_set_provider). Models can discover enabled IDs via codex_list_models. " +
+        "List reads sanitized records. Edits can overwrite or delete providers and keys in providers.json. Ping sends GET /models with the saved key if set (6s timeout) and may replace cached IDs; ping_local checks loopback ports. Repeats can change results. Invalid configurations return isError: true. " +
+        "Returns 'providers' and structuredContent {action, actionResult, providers, presets} with masked key previews.",
       inputSchema: {
         type: "object",
         properties: {
           action: {
             type: "string",
             enum: ["list", "upsert", "enable", "disable", "remove", "ping", "ping_local"],
+            description: "Required: list records, upsert a configuration, enable or disable routing, remove a record, ping an endpoint or ping_local to probe configured loopback relays.",
           },
-          id: { type: "string" },
-          name: { type: "string" },
-          baseUrl: { type: "string" },
-          apiKey: { type: "string" },
-          defaultModel: { type: "string" },
-          models: { type: "array", items: { type: "string" } },
-          enabled: { type: "boolean" },
+          id: { type: "string", description: "Provider ID required to target a provider (all actions except list and ping_local). Use ^[a-z0-9][a-z0-9_-]{0,31}$, e.g. 'ollama'." },
+          name: { type: "string", description: "Optional upsert display label, e.g. 'Local Ollama'. Defaults to the provider ID even on updates." },
+          baseUrl: { type: "string", description: "Required for upsert: HTTP(S) API root without /models or /chat/completions, e.g. http://127.0.0.1:11434/v1." },
+          apiKey: { type: "string", description: "Optional upsert bearer key stored locally in providers.json. Omit or leave blank to keep the existing key (none for a new provider)." },
+          defaultModel: { type: "string", description: "Optional upsert model ID without provider prefix, e.g. 'deepseek-chat'. Omission preserves the current default or starts empty." },
+          models: { type: "array", items: { type: "string" }, description: "Optional upsert list of raw model IDs. Keeps up to 100 distinct nonblank IDs; defaults to the saved list or the supplied default model if any." },
+          enabled: { type: "boolean", description: "Optional upsert flag for discovery and external ask routing. Defaults to the saved value or true for a new provider." },
         },
         required: ["action"],
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: openWorld },
+      annotations: { title: "UI External Provider Manager", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: openWorld },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "codex_ui_threads",
       title: "UI Thread & History Manager",
-      description: "App-only tool to list, archive, clear per-project tasks, or reset app-server.",
+      description:
+        "Manage threads and project history from the dashboard. " + appOnly +
+        "Use for lifecycle actions, not shared brief edits (codex_ui_session); models use codex_manage_threads. " +
+        "Lists local app-server threads, archives one, permanently deletes finished tasks and artifacts for an exact cwd, or resets the app-server and caches. Refreshes the list after mutations, potentially restarting the process. Repeats can change state; archive failures return isError: true. " +
+        "Returns 'threads' and structuredContent {action, actionResult, appServer, localTasks} with up to 50 local tasks.",
       inputSchema: {
         type: "object",
-        properties: {
-          action: {
-            type: "string",
-            enum: ["list", "archive", "clear_project", "reset_app_server"],
-          },
-          threadId: { type: "string" },
-          projectPath: { type: "string" },
-          archived: { type: "boolean" },
-          limit: { type: "integer", minimum: 1, maximum: 100 },
-        },
+        properties: threadManagement,
         required: ["action"],
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      annotations: { title: "UI Thread & History Manager", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "codex_ui_set_model",
       title: "UI Set Default Model & Effort",
-      description: "App-only tool to switch preferred Codex model, fast ask model, or reasoning effort from the console or sidebar.",
+      description:
+        "Save the CLI model, fast ask model or reasoning effort from the picker. " + appOnly +
+        "Use for model selection, not provider switching (codex_ui_set_provider); models use codex_set_model. " +
+        "Idempotently patches local state.json without editing CLI config. Reset to auto to undo overrides. A registered external model as the CLI default returns isError: true; use fastModel instead. " +
+        "Returns 'model_updated' and a structuredContent snapshot including settings, models and tasks.",
       inputSchema: {
         type: "object",
         properties: {
-          model: { type: "string" },
-          fastModel: { type: "string" },
-          reasoningEffort: { type: "string" },
+          model: preferredModel,
+          fastModel,
+          reasoningEffort: uiEffort,
         },
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: { title: "UI Set Default Model & Effort", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "codex_ui_session",
       title: "UI Shared Session Context Manager",
-      description: "App-only tool to inspect, edit, or reset shared Antigravity × Codex session briefs from the dashboard.",
+      description:
+        "List, edit or clear shared workspace briefs from the dashboard. " + appOnly +
+        "Use for goals and constraints, not thread archival (codex_ui_threads); models use codex_sync_context. " +
+        "List reads local session state. Updates replace supplied fields in sessions.json and can refresh timestamps on repeat. Clear permanently removes the brief, handoffs and binding without deleting the Codex thread. " +
+        "Returns 'session_updated' and a structuredContent snapshot with sessions, settings and tasks, even for list.",
       inputSchema: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["list", "update", "clear"] },
-          key: { type: "string" },
-          cwd: { type: "string" },
-          goal: { type: "string" },
-          decisions: { type: "array", items: { type: "string" } },
-          constraints: { type: "array", items: { type: "string" } },
+          action: { type: "string", enum: ["list", "update", "clear"], description: "Required: list saved briefs, update to create or patch one brief, or clear to delete the selected session." },
+          key: briefKey,
+          ...briefFields,
         },
         required: ["action"],
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      annotations: { title: "UI Shared Session Context Manager", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       _meta: { ui: { visibility: ["app"] } },
     },
   ];
@@ -1708,7 +1823,7 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
   }
 
   const report = {
-    version: "0.7.0",
+    version: "0.7.1",
     ok: Boolean(health.ok && uiHealthy),
     health,
     safetyAudit: buildSafetyAudit(health),

@@ -45,7 +45,7 @@ This copies the plugin bundle in-place to `~/.gemini/config/plugins/codex-conduc
 5. **No Secret Leakage**:
    - Never log, return, or commit API keys, bearer tokens, private URLs, or personal user directories.
 6. **Bilingual Documentation**:
-   - Keep `README.md` and `README.zh-CN.md` synchronized when adding tools, changing CLI flags, or updating workflows.
+   - Keep `README.md` and `docs/README.zh-CN.md` synchronized when adding tools, changing CLI flags, or updating workflows.
 
 ---
 
@@ -55,5 +55,5 @@ This copies the plugin bundle in-place to `~/.gemini/config/plugins/codex-conduc
 - [ ] `npm run smoke` passes with 0 failures.
 - [ ] No new runtime dependencies were added to `package.json`.
 - [ ] New behavior includes unit tests using dependency injection or `test/fixtures/mock-codex.mjs`.
-- [ ] Both `README.md` and `README.zh-CN.md` (and `CHANGELOG.md` if user-facing) are updated.
+- [ ] Both `README.md` and `docs/README.zh-CN.md` (and `CHANGELOG.md` if user-facing) are updated.
 - [ ] Commit messages follow conventional prefixes (`feat:`, `fix:`, `docs:`, `test:`, `chore:`).

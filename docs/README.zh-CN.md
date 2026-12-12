@@ -1,10 +1,10 @@
-[English](./README.md) | [简体中文](./README.zh-CN.md)
+[English](../README.md) | [简体中文](./README.zh-CN.md)
 
 # Antigravity × Codex Conductor
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](./LICENSE)
-[![Node.js >= 18](https://img.shields.io/badge/Node-%3E%3D%2018-339933.svg?logo=node.js&logoColor=white)](./package.json)
-[![MCP](https://img.shields.io/badge/Protocol-MCP%20%2B%20MCP%20App-6366f1.svg)](./mcp_config.json)
+[![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](../LICENSE)
+[![Node.js >= 18](https://img.shields.io/badge/Node-%3E%3D%2018-339933.svg?logo=node.js&logoColor=white)](../package.json)
+[![MCP](https://img.shields.io/badge/Protocol-MCP%20%2B%20MCP%20App-6366f1.svg)](../mcp_config.json)
 [![Dual Engine](https://img.shields.io/badge/Engine-app--server%20%2B%20exec-0ea5e9.svg)](#双引擎架构)
 [![Official CLI Safe](https://img.shields.io/badge/安全合规-官方协议零封号风险-10b981.svg)](#官方协议支持与零封号保障)
 [![GitHub Stars](https://img.shields.io/github/stars/xiangsi-max/antigravity-codex-conductor?style=flat&color=38bdf8)](https://github.com/xiangsi-max/antigravity-codex-conductor/stargazers)
@@ -19,7 +19,7 @@
 
 ## Demo
 
-![Antigravity × Codex Conductor 实时演示](./docs/demo.gif)
+![Antigravity × Codex Conductor 实时演示](./demo.gif)
 
 ---
 
@@ -27,15 +27,15 @@
 
 | 极简右侧实时状态栏（`codex_open_status` · 模型快切 & 共享目标） | 全局控制台（`总览分析` · 省额效率与共享会话简报） |
 | :---: | :---: |
-| ![Codex 实时状态侧边栏](./docs/images/sidebar-dark.png) | ![全局分析控制台暗色主题](./docs/images/dashboard-dark.png) |
+| ![Codex 实时状态侧边栏](./images/sidebar-dark.png) | ![全局分析控制台暗色主题](./images/dashboard-dark.png) |
 
 | 清爽亮色主题（`总览分析` · 本地通道、当前模型与共享上下文） | 任务历史、热线程复用与交叉评审（`任务与历史`） |
 | :---: | :---: |
-| ![全局分析控制台亮色主题](./docs/images/dashboard-light.png) | ![任务队列与结构化评审结果](./docs/images/dashboard-review.png) |
+| ![全局分析控制台亮色主题](./images/dashboard-light.png) | ![任务队列与结构化评审结果](./images/dashboard-review.png) |
 
 | 一键模型切换矩阵与通道测速（`模型与通道`） | 共享工作区上下文与持久化线程管控（`线程与会话`） |
 | :---: | :---: |
-| ![模型源与通道页面](./docs/images/dashboard-providers.png) | ![线程管控页面](./docs/images/dashboard-threads.png) |
+| ![模型源与通道页面](./images/dashboard-providers.png) | ![线程管控页面](./images/dashboard-threads.png) |
 
 ---
 
@@ -186,7 +186,7 @@ node src/server.js --doctor
 | `CODEX_EPHEMERAL` | `0` | 设为 `1` 时默认传递 `--ephemeral` |
 | `CODEX_TELEMETRY` | `1` | 设为 `0` 时关闭 `<dataDir>/telemetry.jsonl`（`PLUGIN_DATA/telemetry.jsonl`）本地统计 |
 | `CODEX_TELEMETRY_CONTENT` | `1` | 设为 `0` 时从本地统计日志中脱敏任务标题 |
-| `CODEX_OPEN_WORLD_HINT` | `0` | 设为 `1` / `true` 时在 MCP tool annotations 中声明 `openWorldHint: true`（默认 `false`） |
+| `CODEX_OPEN_WORLD_HINT` | `1` | 9 个联网/外部调用工具默认声明 `openWorldHint: true`；设为 `0` / `false` / `no` 可在严格沙箱客户端下强制全部声明为 `false` |
 
 ---
 
@@ -230,4 +230,4 @@ npm run smoke
 npm run doctor
 ```
 
-- [贡献指南 (CONTRIBUTING)](./CONTRIBUTING.md) · [更新日志 (CHANGELOG)](./CHANGELOG.md) · [v0.7.0 发布草稿](./docs/release-v0.7.0.md) · [60 秒演示脚本](./docs/demo-script.md) · [MIT 开源协议](./LICENSE)
+- [贡献指南 (CONTRIBUTING)](../CONTRIBUTING.md) · [更新日志 (CHANGELOG)](../CHANGELOG.md) · [v0.7.0 发布草稿](./release-v0.7.0.md) · [60 秒演示脚本](./demo-script.md) · [MIT 开源协议](../LICENSE)
