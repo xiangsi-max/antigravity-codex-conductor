@@ -1,0 +1,36 @@
+{
+  "generatedAt": "2026-12-13T15:14:39.386Z",
+  "nodeVersion": "v26.13.1",
+  "platform": "win32",
+  "fixture": {
+    "tasks": 200,
+    "eventsPerTask": 60
+  },
+  "stateJsonBytes": 3097997,
+  "singleWrite": {
+    "samples": 20,
+    "medianMs": 7.792,
+    "p95Ms": 10.016
+  },
+  "burst": {
+    "events": 1000,
+    "saveDelayMs": 50,
+    "writeCount": 1,
+    "callerBlockingMs": 5.347,
+    "deferredWriteMs": 13.577,
+    "syncBlockingMs": 18.924,
+    "callerAvgUsPerEvent": 5.347,
+    "avgBlockingUsPerEvent": 18.924
+  },
+  "steadyState": {
+    "saveDelayMs": 400,
+    "eventsEmitted": 70,
+    "elapsedSec": 2.232,
+    "writeCount": 5,
+    "writesPerSec": 2.24
+  },
+  "terminalFlush": {
+    "durationMs": 14.153,
+    "immediateWriteDelta": 1
+  }
+}

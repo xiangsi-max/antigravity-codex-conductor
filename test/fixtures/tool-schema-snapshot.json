@@ -1,0 +1,925 @@
+{
+  "codex_ask": {
+    "cwd": {
+      "type": "string",
+      "required": false
+    },
+    "ephemeral": {
+      "type": "boolean",
+      "required": false
+    },
+    "extraContext": {
+      "type": "string",
+      "required": false
+    },
+    "files": {
+      "type": "array",
+      "required": false
+    },
+    "idleTimeoutMs": {
+      "type": "integer",
+      "required": false
+    },
+    "model": {
+      "type": "string",
+      "required": false
+    },
+    "prompt": {
+      "type": "string",
+      "required": true
+    },
+    "provider": {
+      "type": "string",
+      "required": false
+    },
+    "reasoningEffort": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "required": false
+    },
+    "reuseSession": {
+      "type": "boolean",
+      "required": false
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "second_opinion",
+        "reviewer",
+        "debugger",
+        "custom"
+      ],
+      "required": false
+    },
+    "serviceTier": {
+      "type": "string",
+      "required": false
+    },
+    "sessionContext": {
+      "type": "any",
+      "required": false
+    },
+    "sessionKey": {
+      "type": "string",
+      "required": false
+    },
+    "skipGitRepoCheck": {
+      "type": "boolean",
+      "required": false
+    },
+    "syncWaitMs": {
+      "type": "integer",
+      "required": false
+    },
+    "title": {
+      "type": "string",
+      "required": false
+    }
+  },
+  "codex_cancel": {
+    "reason": {
+      "type": "string",
+      "required": false
+    },
+    "taskId": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "codex_dispatch": {
+    "acceptanceCriteria": {
+      "type": "string",
+      "required": false
+    },
+    "autoApprove": {
+      "type": "boolean",
+      "required": false
+    },
+    "cwd": {
+      "type": "string",
+      "required": false
+    },
+    "ephemeral": {
+      "type": "boolean",
+      "required": false
+    },
+    "extraContext": {
+      "type": "string",
+      "required": false
+    },
+    "files": {
+      "type": "array",
+      "required": false
+    },
+    "idleTimeoutMs": {
+      "type": "integer",
+      "required": false
+    },
+    "images": {
+      "type": "array",
+      "required": false
+    },
+    "model": {
+      "type": "string",
+      "required": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": false
+    },
+    "profile": {
+      "type": "string",
+      "required": false
+    },
+    "prompt": {
+      "type": "string",
+      "required": true
+    },
+    "provider": {
+      "type": "string",
+      "required": false
+    },
+    "reasoningEffort": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "required": false
+    },
+    "reuseSession": {
+      "type": "boolean",
+      "required": false
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "implementer",
+        "refactorer",
+        "reviewer",
+        "debugger",
+        "second_opinion",
+        "custom"
+      ],
+      "required": false
+    },
+    "sandbox": {
+      "type": "string",
+      "enum": [
+        "read-only",
+        "workspace-write",
+        "danger-full-access"
+      ],
+      "required": false
+    },
+    "serviceTier": {
+      "type": "string",
+      "required": false
+    },
+    "sessionContext": {
+      "type": "any",
+      "required": false
+    },
+    "sessionKey": {
+      "type": "string",
+      "required": false
+    },
+    "skipGitRepoCheck": {
+      "type": "boolean",
+      "required": false
+    },
+    "syncWaitMs": {
+      "type": "integer",
+      "required": false
+    },
+    "title": {
+      "type": "string",
+      "required": false
+    },
+    "worktree": {
+      "type": "boolean",
+      "required": false
+    }
+  },
+  "codex_doctor": {
+    "refresh": {
+      "type": "boolean",
+      "required": false
+    }
+  },
+  "codex_fork": {
+    "cwd": {
+      "type": "string",
+      "required": false
+    },
+    "idleTimeoutMs": {
+      "type": "integer",
+      "required": false
+    },
+    "images": {
+      "type": "array",
+      "required": false
+    },
+    "model": {
+      "type": "string",
+      "required": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": false
+    },
+    "prompt": {
+      "type": "string",
+      "required": true
+    },
+    "provider": {
+      "type": "string",
+      "required": false
+    },
+    "reasoningEffort": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "required": false
+    },
+    "serviceTier": {
+      "type": "string",
+      "required": false
+    },
+    "skipGitRepoCheck": {
+      "type": "boolean",
+      "required": false
+    },
+    "syncWaitMs": {
+      "type": "integer",
+      "required": false
+    },
+    "taskId": {
+      "type": "string",
+      "required": false
+    },
+    "threadId": {
+      "type": "string",
+      "required": false
+    },
+    "title": {
+      "type": "string",
+      "required": false
+    },
+    "worktree": {
+      "type": "boolean",
+      "required": false
+    }
+  },
+  "codex_list_models": {
+    "refresh": {
+      "type": "boolean",
+      "required": false
+    }
+  },
+  "codex_list_tasks": {
+    "limit": {
+      "type": "integer",
+      "required": false
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "all",
+        "queued",
+        "running",
+        "completed",
+        "failed",
+        "cancelled",
+        "interrupted"
+      ],
+      "required": false
+    }
+  },
+  "codex_manage_threads": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "list",
+        "archive",
+        "clear_project",
+        "reset_app_server"
+      ],
+      "required": true
+    },
+    "archived": {
+      "type": "boolean",
+      "required": false
+    },
+    "limit": {
+      "type": "integer",
+      "required": false
+    },
+    "projectPath": {
+      "type": "string",
+      "required": false
+    },
+    "threadId": {
+      "type": "string",
+      "required": false
+    }
+  },
+  "codex_open_console": {
+    "taskId": {
+      "type": "string",
+      "required": false
+    }
+  },
+  "codex_open_status": {
+    "taskId": {
+      "type": "string",
+      "required": false
+    }
+  },
+  "codex_resume": {
+    "cwd": {
+      "type": "string",
+      "required": false
+    },
+    "idleTimeoutMs": {
+      "type": "integer",
+      "required": false
+    },
+    "images": {
+      "type": "array",
+      "required": false
+    },
+    "model": {
+      "type": "string",
+      "required": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": false
+    },
+    "prompt": {
+      "type": "string",
+      "required": true
+    },
+    "provider": {
+      "type": "string",
+      "required": false
+    },
+    "reasoningEffort": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "required": false
+    },
+    "serviceTier": {
+      "type": "string",
+      "required": false
+    },
+    "skipGitRepoCheck": {
+      "type": "boolean",
+      "required": false
+    },
+    "syncWaitMs": {
+      "type": "integer",
+      "required": false
+    },
+    "taskId": {
+      "type": "string",
+      "required": false
+    },
+    "threadId": {
+      "type": "string",
+      "required": false
+    },
+    "title": {
+      "type": "string",
+      "required": false
+    },
+    "worktree": {
+      "type": "boolean",
+      "required": false
+    }
+  },
+  "codex_review": {
+    "baseBranch": {
+      "type": "string",
+      "required": false
+    },
+    "commitSha": {
+      "type": "string",
+      "required": false
+    },
+    "cwd": {
+      "type": "string",
+      "required": false
+    },
+    "ephemeral": {
+      "type": "boolean",
+      "required": false
+    },
+    "idleTimeoutMs": {
+      "type": "integer",
+      "required": false
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "structured",
+        "uncommitted",
+        "base",
+        "commit"
+      ],
+      "required": false
+    },
+    "model": {
+      "type": "string",
+      "required": false
+    },
+    "prompt": {
+      "type": "string",
+      "required": false
+    },
+    "provider": {
+      "type": "string",
+      "required": false
+    },
+    "reasoningEffort": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "required": false
+    },
+    "serviceTier": {
+      "type": "string",
+      "required": false
+    },
+    "skipGitRepoCheck": {
+      "type": "boolean",
+      "required": false
+    },
+    "syncWaitMs": {
+      "type": "integer",
+      "required": false
+    },
+    "title": {
+      "type": "string",
+      "required": false
+    }
+  },
+  "codex_rework": {
+    "cwd": {
+      "type": "string",
+      "required": false
+    },
+    "feedback": {
+      "type": "string",
+      "required": false
+    },
+    "findings": {
+      "type": "array",
+      "required": false
+    },
+    "idleTimeoutMs": {
+      "type": "integer",
+      "required": false
+    },
+    "images": {
+      "type": "array",
+      "required": false
+    },
+    "model": {
+      "type": "string",
+      "required": false
+    },
+    "provider": {
+      "type": "string",
+      "required": false
+    },
+    "reasoningEffort": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "required": false
+    },
+    "reviewTaskId": {
+      "type": "string",
+      "required": false
+    },
+    "serviceTier": {
+      "type": "string",
+      "required": false
+    },
+    "skipGitRepoCheck": {
+      "type": "boolean",
+      "required": false
+    },
+    "syncWaitMs": {
+      "type": "integer",
+      "required": false
+    },
+    "taskId": {
+      "type": "string",
+      "required": true
+    },
+    "title": {
+      "type": "string",
+      "required": false
+    },
+    "worktree": {
+      "type": "boolean",
+      "required": false
+    }
+  },
+  "codex_set_collab_mode": {
+    "enabled": {
+      "type": "boolean",
+      "required": true
+    }
+  },
+  "codex_set_model": {
+    "autoShareSession": {
+      "type": "boolean",
+      "required": false
+    },
+    "fastModel": {
+      "type": "string",
+      "required": false
+    },
+    "model": {
+      "type": "string",
+      "required": false
+    },
+    "quotaSaverMode": {
+      "type": "boolean",
+      "required": false
+    },
+    "reasoningEffort": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "required": false
+    },
+    "serviceTier": {
+      "type": "string",
+      "required": false
+    }
+  },
+  "codex_set_provider": {
+    "provider": {
+      "type": "string",
+      "required": false
+    }
+  },
+  "codex_status": {
+    "includeDiff": {
+      "type": "boolean",
+      "required": false
+    },
+    "includeEvents": {
+      "type": "boolean",
+      "required": false
+    },
+    "taskId": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "codex_sync_context": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "get",
+        "update",
+        "clear",
+        "list"
+      ],
+      "required": true
+    },
+    "appendConstraint": {
+      "type": "string",
+      "required": false
+    },
+    "appendDecision": {
+      "type": "string",
+      "required": false
+    },
+    "constraints": {
+      "type": "array",
+      "required": false
+    },
+    "cwd": {
+      "type": "string",
+      "required": false
+    },
+    "decisions": {
+      "type": "array",
+      "required": false
+    },
+    "goal": {
+      "type": "string",
+      "required": false
+    },
+    "sessionKey": {
+      "type": "string",
+      "required": false
+    }
+  },
+  "codex_ui_cancel_task": {
+    "taskId": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "codex_ui_clear_finished": {},
+  "codex_ui_clear_telemetry": {},
+  "codex_ui_models": {
+    "refresh": {
+      "type": "boolean",
+      "required": false
+    }
+  },
+  "codex_ui_providers": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "list",
+        "upsert",
+        "enable",
+        "disable",
+        "remove",
+        "ping",
+        "ping_local"
+      ],
+      "required": true
+    },
+    "apiKey": {
+      "type": "string",
+      "required": false
+    },
+    "baseUrl": {
+      "type": "string",
+      "required": false
+    },
+    "defaultModel": {
+      "type": "string",
+      "required": false
+    },
+    "enabled": {
+      "type": "boolean",
+      "required": false
+    },
+    "id": {
+      "type": "string",
+      "required": false
+    },
+    "models": {
+      "type": "array",
+      "required": false
+    },
+    "name": {
+      "type": "string",
+      "required": false
+    }
+  },
+  "codex_ui_quota": {
+    "refresh": {
+      "type": "boolean",
+      "required": false
+    }
+  },
+  "codex_ui_rework": {
+    "feedback": {
+      "type": "string",
+      "required": false
+    },
+    "findings": {
+      "type": "array",
+      "required": false
+    },
+    "model": {
+      "type": "string",
+      "required": false
+    },
+    "reasoningEffort": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "required": false
+    },
+    "reviewTaskId": {
+      "type": "string",
+      "required": false
+    },
+    "serviceTier": {
+      "type": "string",
+      "required": false
+    },
+    "taskId": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "codex_ui_session": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "list",
+        "update",
+        "clear"
+      ],
+      "required": true
+    },
+    "constraints": {
+      "type": "array",
+      "required": false
+    },
+    "cwd": {
+      "type": "string",
+      "required": false
+    },
+    "decisions": {
+      "type": "array",
+      "required": false
+    },
+    "goal": {
+      "type": "string",
+      "required": false
+    },
+    "key": {
+      "type": "string",
+      "required": false
+    }
+  },
+  "codex_ui_set_collab_mode": {
+    "enabled": {
+      "type": "boolean",
+      "required": true
+    }
+  },
+  "codex_ui_set_model": {
+    "fastModel": {
+      "type": "string",
+      "required": false
+    },
+    "model": {
+      "type": "string",
+      "required": false
+    },
+    "reasoningEffort": {
+      "type": "string",
+      "enum": [
+        "",
+        "auto",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "required": false
+    },
+    "serviceTier": {
+      "type": "string",
+      "required": false
+    }
+  },
+  "codex_ui_set_provider": {
+    "provider": {
+      "type": "string",
+      "required": false
+    }
+  },
+  "codex_ui_snapshot": {
+    "taskId": {
+      "type": "string",
+      "required": false
+    }
+  },
+  "codex_ui_threads": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "list",
+        "archive",
+        "clear_project",
+        "reset_app_server"
+      ],
+      "required": true
+    },
+    "archived": {
+      "type": "boolean",
+      "required": false
+    },
+    "limit": {
+      "type": "integer",
+      "required": false
+    },
+    "projectPath": {
+      "type": "string",
+      "required": false
+    },
+    "threadId": {
+      "type": "string",
+      "required": false
+    }
+  },
+  "codex_ui_update_settings": {
+    "autoShareSession": {
+      "type": "boolean",
+      "required": false
+    },
+    "defaultEphemeral": {
+      "type": "boolean",
+      "required": false
+    },
+    "fastModel": {
+      "type": "string",
+      "required": false
+    },
+    "hideTelemetryContent": {
+      "type": "boolean",
+      "required": false
+    },
+    "preferredModel": {
+      "type": "string",
+      "required": false
+    },
+    "preferredReasoningEffort": {
+      "type": "string",
+      "enum": [
+        "",
+        "auto",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "required": false
+    },
+    "preferredServiceTier": {
+      "type": "string",
+      "required": false
+    },
+    "quotaSaverMode": {
+      "type": "boolean",
+      "required": false
+    },
+    "showQuotaBanner": {
+      "type": "boolean",
+      "required": false
+    },
+    "telemetryEnabled": {
+      "type": "boolean",
+      "required": false
+    }
+  },
+  "codex_wait": {
+    "mode": {
+      "type": "string",
+      "enum": [
+        "all",
+        "any"
+      ],
+      "required": false
+    },
+    "taskIds": {
+      "type": "array",
+      "required": true
+    },
+    "timeoutMs": {
+      "type": "integer",
+      "required": false
+    }
+  }
+}

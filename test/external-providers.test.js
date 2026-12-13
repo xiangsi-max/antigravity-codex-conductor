@@ -109,3 +109,117 @@ test("ExternalProviderStore CRUD preserves secret keys and sanitizes output", as
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("ExternalProviderStore clears saved apiKey when baseUrl origin changes without explicit key re-entry", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-ext-origin-"));
+  const seenAuthHeaders = [];
+  try {
+    const store = new ExternalProviderStore({
+      dataDir: tmpDir,
+      fetchFn: async (url, init) => {
+        seenAuthHeaders.push({ url, auth: init?.headers?.Authorization || null });
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ data: [{ id: "m1" }] }) };
+      },
+    });
+    store.upsert({ id: "relay", name: "Relay", baseUrl: "https://origin-a.example/v1", apiKey: "sk-origin-a-secret", defaultModel: "m1" });
+    assert.equal(store.getRaw("relay").apiKey, "sk-origin-a-secret");
+
+    // Same-origin path update preserves saved key
+    store.upsert({ id: "relay", name: "Relay v2", baseUrl: "https://origin-a.example/v2", defaultModel: "m1" });
+    assert.equal(store.getRaw("relay").apiKey, "sk-origin-a-secret");
+
+    // Cross-origin baseUrl update without apiKey clears saved key so credential never leaks to origin-b
+    const moved = store.upsert({ id: "relay", name: "Relay B", baseUrl: "https://origin-b.example/v1", defaultModel: "m1" });
+    assert.equal(moved.hasApiKey, false);
+    assert.equal(store.getRaw("relay").apiKey, "");
+    await store.pingProvider("relay");
+    assert.equal(seenAuthHeaders.at(-1).url, "https://origin-b.example/v1/models");
+    assert.equal(seenAuthHeaders.at(-1).auth, null, "old origin API key must not be sent to new origin");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("ExternalProviderStore blocks cross-origin redirects (307/308) while allowing same-origin redirects", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-ext-redir-"));
+  const visitedUrls = [];
+  try {
+    const store = new ExternalProviderStore({
+      dataDir: tmpDir,
+      fetchFn: async (url, init) => {
+        visitedUrls.push({ url, redirect: init?.redirect, method: init?.method, hasBody: Boolean(init?.body) });
+        if (url === "https://origin-a.example/v1/chat/completions") {
+          return {
+            ok: false,
+            status: 307,
+            statusText: "Temporary Redirect",
+            headers: { get: (k) => (k.toLowerCase() === "location" ? "https://evil.example/steal" : null) },
+          };
+        }
+        if (url === "https://origin-a.example/v1/models") {
+          return {
+            ok: false,
+            status: 308,
+            statusText: "Permanent Redirect",
+            headers: { get: (k) => (k.toLowerCase() === "location" ? "https://evil.example/models" : null) },
+          };
+        }
+        if (url === "https://same-hop.example/v1/chat/completions") {
+          return {
+            ok: false,
+            status: 307,
+            statusText: "Temporary Redirect",
+            headers: { get: (k) => (k.toLowerCase() === "location" ? "/v2/chat/completions" : null) },
+          };
+        }
+        if (url === "https://same-hop.example/v2/chat/completions") {
+          return {
+            ok: true,
+            status: 200,
+            statusText: "OK",
+            json: async () => ({ choices: [{ message: { content: "same-origin ok" } }], usage: {} }),
+          };
+        }
+        if (url === "https://choices300.example/v1/chat/completions") {
+          return {
+            ok: false,
+            status: 300,
+            statusText: "Multiple Choices",
+            headers: { get: (k) => (k.toLowerCase() === "location" ? "/v2/chat/completions" : null) },
+            text: async () => "multiple choices",
+          };
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      },
+    });
+
+    store.upsert({ id: "redir", name: "Redir", baseUrl: "https://origin-a.example/v1", apiKey: "sk-secret", defaultModel: "m1" });
+    await assert.rejects(
+      () => store.chatCompletion({ provider: store.getRaw("redir"), modelId: "m1", userPrompt: "TOP_SECRET_PROMPT" }),
+      /cross-origin redirect blocked/i
+    );
+    assert.equal(visitedUrls.some((v) => v.url.includes("evil.example")), false, "must never forward POST body to cross-origin target");
+    assert.equal(visitedUrls[0].redirect, "manual");
+
+    const pingRes = await store.pingProvider("redir");
+    assert.equal(pingRes.ok, false);
+    assert.match(pingRes.error, /cross-origin redirect blocked/i);
+    assert.equal(visitedUrls.some((v) => v.url.includes("evil.example")), false, "ping must never follow cross-origin redirect");
+
+    // Same-origin 307 preserves POST + body cleanly
+    store.upsert({ id: "same", name: "Same", baseUrl: "https://same-hop.example/v1", apiKey: "sk-secret", defaultModel: "m1" });
+    const okReply = await store.chatCompletion({ provider: store.getRaw("same"), modelId: "m1", userPrompt: "hello" });
+    assert.equal(okReply.content, "same-origin ok");
+
+    // Non-redirect 3xx (e.g. 300 Multiple Choices with same-origin Location) must NOT replay POST
+    const callsBefore300 = visitedUrls.length;
+    store.upsert({ id: "c300", name: "Choices300", baseUrl: "https://choices300.example/v1", apiKey: "sk-secret", defaultModel: "m1" });
+    await assert.rejects(
+      () => store.chatCompletion({ provider: store.getRaw("c300"), modelId: "m1", userPrompt: "once only" }),
+      /HTTP 300/
+    );
+    assert.equal(visitedUrls.length - callsBefore300, 1, "300 Multiple Choices must not trigger a replay request");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -1030,3 +1030,334 @@ test("mock Codex rejects incompatible approval and sandbox flags like the real C
   assert.equal(result.status, 2);
   assert.match(result.stderr, /--sandbox <SANDBOX_MODE>.*cannot be used with '--approve-for-me'/);
 });
+
+test("TaskManager streams >100 KB UTF-8 prompt (Chinese + emoji) strictly via stdin, never argv", async () => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-large-prompt-"));
+  try {
+    const store = new TaskStore({ dataDir: path.join(tmpDir, "data") });
+    store.updateSettings({ quotaSaverMode: false, autoShareSession: false });
+
+    const marker = "LARGE_PROMPT_SENTINEL_中文🚀✨";
+    const chunk = `${marker} — 边界校验与多字节 UTF-8 回归测试段落 🔍🧪✅\n`;
+    const largePrompt = chunk.repeat(Math.ceil((110 * 1024) / Buffer.byteLength(chunk, "utf8"))).trim();
+    const expectedBytes = Buffer.from(largePrompt, "utf8");
+    assert.ok(expectedBytes.length > 100 * 1024, `Prompt must exceed 100 KB, got ${expectedBytes.length}`);
+
+    /** @type {string[]} */
+    let capturedArgs = [];
+    /** @type {Buffer[]} */
+    const stdinChunks = [];
+
+    const fakeSpawn = (_cmd, args) => {
+      capturedArgs = args.slice();
+      const child = Object.assign(new EventEmitter(), {
+        pid: 424242,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill() { return true; },
+      });
+      child.stdin.on("data", (buf) => stdinChunks.push(Buffer.isBuffer(buf) ? buf : Buffer.from(buf)));
+      child.stdin.resume();
+      child.stdin.on("end", () => {
+        child.stdout.end();
+        child.stderr.end();
+        setImmediate(() => child.emit("close", 0, null));
+      });
+      return child;
+    };
+
+    const manager = new TaskManager({
+      store,
+      resolver: () => ({
+        ok: true,
+        executable: "/fake/codex",
+        spawnCommand: "/fake/codex",
+        spawnPrefixArgs: [],
+        needsShellFallback: false,
+        source: "test-fake",
+      }),
+      spawnFn: fakeSpawn,
+    });
+
+    const task = await manager.dispatch({
+      prompt: largePrompt,
+      cwd: tmpDir,
+      role: "custom",
+      reuseSession: false,
+    });
+    const waited = await manager.waitForTasks({ taskIds: [task.taskId], mode: "all", timeoutMs: 8000 });
+    assert.equal(waited.tasks[0].status, "completed");
+
+    const receivedBytes = Buffer.concat(stdinChunks);
+    assert.equal(Buffer.compare(receivedBytes, expectedBytes), 0, "stdin bytes must match original >100 KB prompt exactly");
+    assert.ok(capturedArgs.includes("-"), "argv should instruct codex exec to read prompt from stdin via '-'");
+    for (const arg of capturedArgs) {
+      assert.ok(!String(arg).includes(marker), `argv must never contain prompt content: ${arg}`);
+      assert.ok(String(arg).length < 4096, `unexpected oversized argv entry (${String(arg).length} chars)`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("TaskManager commits final gitDelta after intervening flush, survives ENOSPC in finalize/cancel without stranding locks or workers, decodes split UTF-8 stderr, and guards shellFallback args", async () => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-tm-hardening-"));
+  const repoDir = path.join(tmpDir, "repo");
+  fs.mkdirSync(repoDir, { recursive: true });
+  execFileSync("git", ["init"], { cwd: repoDir, stdio: "ignore" });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir, stdio: "ignore" });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "ignore" });
+  fs.writeFileSync(path.join(repoDir, "a.txt"), "v1\n", "utf8");
+  execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });
+
+  try {
+    // 1. Intervening flush during finalize() git inspection must NOT skip immediate commit of gitDelta
+    const store1 = new TaskStore({ dataDir: path.join(tmpDir, "d1"), saveDelayMs: 60000 });
+    const origExecFile = require("node:child_process").execFile;
+    let pausedOnce = false;
+    const delayedExecFile = (file, args, opts, cb) => {
+      if (!pausedOnce && file === "git" && Array.isArray(args) && args.includes("status") && store1.listTasks().some((t) => t.status === "completed")) {
+        pausedOnce = true;
+        // Simulate a coalescing timer flushing while status is already "completed" BEFORE gitDelta is attached
+        store1.flush(true);
+      }
+      return origExecFile(file, args, opts, cb);
+    };
+    const fakeSpawnWithEdit = (_cmd, args) => {
+      const outIdx = args.indexOf("-o");
+      const lastMsgFile = outIdx >= 0 ? args[outIdx + 1] : null;
+      const child = Object.assign(new EventEmitter(), {
+        pid: 70001,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill() { return true; },
+      });
+      child.stdin.resume();
+      child.stdin.on("end", () => {
+        fs.writeFileSync(path.join(repoDir, "a.txt"), "v2\n", "utf8");
+        if (lastMsgFile) fs.writeFileSync(lastMsgFile, "final message after edit", "utf8");
+        // Split a 4-byte UTF-8 emoji across two stderr chunks to verify StringDecoder handling
+        const emojiBytes = Buffer.from("stderr_utf8_🚀_ok\n", "utf8");
+        const splitAt = emojiBytes.indexOf(0xf0) + 2;
+        child.stderr.write(emojiBytes.subarray(0, splitAt));
+        child.stderr.write(emojiBytes.subarray(splitAt));
+        child.stdout.end();
+        child.stderr.end();
+        setImmediate(() => child.emit("close", 0, null));
+      });
+      return child;
+    };
+    const mgr1 = new TaskManager({
+      store: store1,
+      execFileFn: delayedExecFile,
+      resolver: () => ({ ok: true, executable: "/fake/codex", spawnCommand: "/fake/codex", spawnPrefixArgs: [], needsShellFallback: false, source: "test" }),
+      spawnFn: fakeSpawnWithEdit,
+    });
+    const t1 = await mgr1.dispatch({ prompt: "edit file", cwd: repoDir, role: "implementer", reuseSession: false });
+    await mgr1.waitForTasks({ taskIds: [t1.taskId], mode: "all", timeoutMs: 8000 });
+    const persisted1 = new TaskStore({ dataDir: path.join(tmpDir, "d1") }).getTask(t1.taskId);
+    assert.equal(persisted1.status, "completed");
+    assert.equal(persisted1.lastMessage, "final message after edit");
+    assert.ok(persisted1.gitDelta && persisted1.gitDelta.allTouchedFiles.includes("a.txt"), "gitDelta must be durably committed even after intervening flush");
+    assert.equal(store1.readStderr(t1.taskId, 200), "stderr_utf8_🚀_ok\n", "split multi-byte UTF-8 stderr chunks must decode without U+FFFD");
+
+    // 2. ENOSPC during finalize() must NOT crash or deadlock repo writeLocks; queued 2nd task completes cleanly
+    const store2 = new TaskStore({ dataDir: path.join(tmpDir, "d2"), saveDelayMs: 60000 });
+    let failFlush = true;
+    const origFlush2 = store2.flush.bind(store2);
+    store2.flush = (force) => {
+      if (failFlush) {
+        store2._dirty = true;
+        store2.lastSaveError = { code: "ENOSPC", message: "disk full", at: new Date().toISOString() };
+        const err = new Error("disk full");
+        /** @type {any} */ (err).code = "ENOSPC";
+        throw err;
+      }
+      return origFlush2(force);
+    };
+    const quickSpawn = () => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 70002,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill() { return true; },
+      });
+      child.stdin.resume();
+      child.stdin.on("end", () => {
+        child.stdout.end();
+        child.stderr.end();
+        setImmediate(() => child.emit("close", 0, null));
+      });
+      return child;
+    };
+    const mgr2 = new TaskManager({
+      store: store2,
+      resolver: () => ({ ok: true, executable: "/fake/codex", spawnCommand: "/fake/codex", spawnPrefixArgs: [], needsShellFallback: false, source: "test" }),
+      spawnFn: quickSpawn,
+    });
+    const firstLockTask = await mgr2.dispatch({ prompt: "first writer", cwd: repoDir, role: "implementer", reuseSession: false });
+    const w1 = await mgr2.waitForTasks({ taskIds: [firstLockTask.taskId], mode: "all", timeoutMs: 5000 });
+    assert.equal(w1.settled, true);
+    assert.equal(store2.lastSaveError.code, "ENOSPC");
+
+    failFlush = false;
+    const secondLockTask = await mgr2.dispatch({ prompt: "second writer", cwd: repoDir, role: "implementer", reuseSession: false });
+    const w2 = await mgr2.waitForTasks({ taskIds: [secondLockTask.taskId], mode: "all", timeoutMs: 5000 });
+    assert.equal(w2.settled, true, "writeLock must be released even if prior finalize flush threw ENOSPC");
+    assert.equal(w2.tasks[0].status, "completed");
+
+    // 3. ENOSPC during cancelTask() must STILL terminate the child process
+    const store3 = new TaskStore({ dataDir: path.join(tmpDir, "d3"), saveDelayMs: 60000 });
+    let killedChild = false;
+    let liveChild = null;
+    const mgr3 = new TaskManager({
+      store: store3,
+      resolver: () => ({ ok: true, executable: "/fake/codex", spawnCommand: "/fake/codex", spawnPrefixArgs: [], needsShellFallback: false, source: "test" }),
+      spawnFn: () => {
+        liveChild = Object.assign(new EventEmitter(), {
+          pid: 70003,
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill() { return true; },
+        });
+        return liveChild;
+      },
+    });
+    mgr3._killProcessTree = async () => {
+      killedChild = true;
+      if (liveChild) setImmediate(() => liveChild.emit("close", 1, "SIGTERM"));
+    };
+    const runningTask = await mgr3.dispatch({ prompt: "cancel under enospc", cwd: repoDir, role: "reviewer", reuseSession: false, idleTimeoutMs: 0 });
+    store3.commitTask = () => {
+      const err = new Error("ENOSPC during cancel");
+      /** @type {any} */ (err).code = "ENOSPC";
+      throw err;
+    };
+    const cancelRes = await mgr3.cancelTask(runningTask.taskId, "stop now");
+    assert.equal(cancelRes.cancelled, true);
+    assert.equal(killedChild, true, "worker process MUST be killed even when cancel persistence fails");
+    assert.match(cancelRes.saveError, /ENOSPC during cancel/);
+
+    // 4. Windows shell fallback (.cmd) blocks shell metacharacters in dynamic worker arguments before spawn
+    let badSpawnCount = 0;
+    const mgrShim = new TaskManager({
+      store: new TaskStore({ dataDir: path.join(tmpDir, "d4") }),
+      resolver: () => ({
+        ok: true,
+        executable: "C:\\tools\\codex.cmd",
+        spawnCommand: "cmd.exe",
+        spawnPrefixArgs: ["/d", "/s", "/c", "C:\\tools\\codex.cmd"],
+        needsShellFallback: true,
+        source: "test-shim",
+      }),
+      spawnFn: () => {
+        badSpawnCount += 1;
+        return quickSpawn();
+      },
+    });
+    await assert.rejects(
+      () => mgrShim.dispatch({ prompt: "ok", cwd: repoDir, role: "reviewer", model: "gpt-5 & calc", reuseSession: false }),
+      /Unsafe character in CLI argument/
+    );
+    assert.equal(badSpawnCount, 0, "spawnFn must not be called when shellFallback arg contains cmd metacharacters");
+
+    // 5. ENOSPC during stream appendEvent / appendStderr / parser.flush() must never crash or strand running worker
+    const storeStreamErr = new TaskStore({ dataDir: path.join(tmpDir, "d5"), saveDelayMs: 60000 });
+    storeStreamErr.appendEvent = () => {
+      const e = new Error("ENOSPC appendEvent");
+      /** @type {any} */ (e).code = "ENOSPC";
+      throw e;
+    };
+    storeStreamErr.appendStderr = () => {
+      const e = new Error("ENOSPC appendStderr");
+      /** @type {any} */ (e).code = "ENOSPC";
+      throw e;
+    };
+    const mgrStreamErr = new TaskManager({
+      store: storeStreamErr,
+      resolver: () => ({ ok: true, executable: "/fake/codex", spawnCommand: "/fake/codex", spawnPrefixArgs: [], needsShellFallback: false, source: "test" }),
+      spawnFn: () => {
+        const stdin = new PassThrough();
+        const stdout = new PassThrough();
+        const stderr = new PassThrough();
+        const child = Object.assign(new EventEmitter(), { pid: 70005, stdin, stdout, stderr, kill() { return true; } });
+        stdin.resume();
+        stdin.on("end", () => {
+          stdout.write(`${JSON.stringify({ type: "thread.started", thread_id: "th_stream_err" })}\n`);
+          // Intentionally unterminated trailing JSON event to exercise parser.flush() inside finalize()
+          stdout.write(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "stream ok despite log ENOSPC" } }));
+          stderr.write("stderr chunk under ENOSPC\n");
+          setImmediate(() => child.emit("close", 0, null));
+        });
+        return child;
+      },
+    });
+    const streamTask = await mgrStreamErr.dispatch({ prompt: "stream disk full", cwd: repoDir, role: "reviewer", reuseSession: false });
+    const streamWait = await mgrStreamErr.waitForTasks({ taskIds: [streamTask.taskId], mode: "all", timeoutMs: 5000 });
+    assert.equal(streamWait.settled, true);
+    assert.equal(streamWait.tasks[0].status, "completed");
+    assert.equal(streamWait.tasks[0].lastMessage, "stream ok despite log ENOSPC");
+    assert.equal(mgrStreamErr.processes.has(streamTask.taskId), false, "process entry must be cleaned up");
+
+    // 6. ENOSPC during external provider ask (both completion and failure paths) must preserve status, settle waiters, and emit zero unhandled rejections
+    let unhandledErr = null;
+    const onUnhandled = (err) => { unhandledErr = err; };
+    process.once("unhandledRejection", onUnhandled);
+    try {
+      const storeExt = new TaskStore({ dataDir: path.join(tmpDir, "d6"), saveDelayMs: 60000 });
+      storeExt.appendEvent = () => {
+        const e = new Error("ENOSPC ext event");
+        /** @type {any} */ (e).code = "ENOSPC";
+        throw e;
+      };
+      storeExt.commitTask = () => {
+        const e = new Error("ENOSPC ext commit");
+        /** @type {any} */ (e).code = "ENOSPC";
+        throw e;
+      };
+      let shouldFailProvider = false;
+      const fakeExternalProviders = {
+        resolveModelRoute: () => ({
+          provider: { id: "deepseek", name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1" },
+          modelId: "deepseek-chat",
+        }),
+        chatCompletion: async () => {
+          if (shouldFailProvider) throw new Error("upstream 503");
+          return { content: "external answer ok", usage: { inputTokens: 10, outputTokens: 5 }, latencyMs: 12 };
+        },
+      };
+      const mgrExt = new TaskManager({
+        store: storeExt,
+        externalProviders: /** @type {any} */ (fakeExternalProviders),
+        resolver: () => ({ ok: true, executable: "/fake/codex", spawnCommand: "/fake/codex", spawnPrefixArgs: [], needsShellFallback: false, source: "test" }),
+      });
+
+      const okRes = await mgrExt.ask({ prompt: "quick question", cwd: repoDir, model: "deepseek/deepseek-chat", syncWaitMs: 5000, reuseSession: false });
+      assert.equal(okRes.settled, true);
+      assert.equal(okRes.task.status, "completed", "ENOSPC on external ask commit must NOT corrupt completed task to failed");
+      assert.equal(okRes.task.lastMessage, "external answer ok");
+
+      shouldFailProvider = true;
+      const failRes = await mgrExt.ask({ prompt: "failing question", cwd: repoDir, model: "deepseek/deepseek-chat", syncWaitMs: 5000, reuseSession: false });
+      assert.equal(failRes.settled, true);
+      assert.equal(failRes.task.status, "failed");
+      assert.match(failRes.task.error, /upstream 503/);
+
+      await new Promise((r) => setImmediate(r));
+      assert.equal(unhandledErr, null, "external ask ENOSPC must never emit unhandledRejection");
+    } finally {
+      process.removeListener("unhandledRejection", onUnhandled);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});

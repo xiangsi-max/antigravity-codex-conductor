@@ -2,11 +2,13 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFileSync, spawn } = require("node:child_process");
+
+const PKG_VERSION = require("../package.json").version;
+const { buildConsoleHtml, buildSidebarHtml } = require("../src/ui-builder");
 
 const {
   createConductorServer,
@@ -15,6 +17,9 @@ const {
   SIDEBAR_RESOURCE_URI,
   APP_MIME_TYPE,
   isOpenWorldHintEnabled,
+  isAppOnlyTool,
+  isExposeAllEnabled,
+  filterToolsForClient,
 } = require("../src/server");
 const { TaskStore } = require("../src/store");
 const { SharedSessionStore } = require("../src/shared-session");
@@ -93,32 +98,115 @@ async function withToolFixture(optionsOrFn, maybeFn) {
   }
 }
 
-test("tools/list locks v0.8.0 metadata (33 tools, 11 openWorld, 14 destructive) and TDQS 4-section descriptions", async () => {
+test("isAppOnlyTool / isExposeAllEnabled helpers", () => {
+  assert.equal(isAppOnlyTool({ _meta: { ui: { visibility: ["app"] } } }), true);
+  assert.equal(isAppOnlyTool({ _meta: { ui: { visibility: ["app", "model"] } } }), false);
+  assert.equal(isAppOnlyTool({ _meta: { ui: { visibility: ["model"] } } }), false);
+  assert.equal(isAppOnlyTool({}), false);
+  assert.equal(isAppOnlyTool(null), false);
+  for (const v of ["1", "true", " YES "]) assert.equal(isExposeAllEnabled({ CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS: v }), true);
+  for (const v of [undefined, "", "0", "no"]) assert.equal(isExposeAllEnabled({ CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS: v }), false);
+  const sample = [{ name: "a" }, { name: "b", _meta: { ui: { visibility: ["app"] } } }];
+  assert.equal(filterToolsForClient(sample, { supportsUi: false }).length, 1);
+  assert.equal(filterToolsForClient(sample, { supportsUi: true }).length, 2);
+  assert.equal(filterToolsForClient(sample, { exposeAll: true }).length, 2);
+});
+
+test("tools/list filters app-only tools by client capability", async () => {
+  const uiInit = { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } } };
+  const plainInit = { protocolVersion: "2025-11-25", capabilities: {} };
+  // UI client -> 33
   await withToolFixture(async ({ server }) => {
+    await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: uiInit });
+    const { result } = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    assert.equal(result.tools.length, 33);
+  });
+  // Non-UI client -> 19, filtered set == app-only set
+  await withToolFixture(async ({ server }) => {
+    await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } } } });
+    const all = (await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" })).result.tools;
+    await server.handleMessage({ jsonrpc: "2.0", id: 3, method: "initialize", params: plainInit });
+    const listed = (await server.handleMessage({ jsonrpc: "2.0", id: 4, method: "tools/list" })).result.tools;
+    assert.equal(listed.length, 19);
+    assert.ok(listed.every((t) => !isAppOnlyTool(t)));
+    const listedNames = new Set(listed.map((t) => t.name));
+    const hidden = all.filter((t) => !listedNames.has(t.name)).map((t) => t.name).sort();
+    assert.deepEqual(hidden, all.filter(isAppOnlyTool).map((t) => t.name).sort());
+    assert.equal(hidden.length, 14);
+    // tools/call is not filtered
+    const call = await server.handleMessage({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "codex_ui_snapshot", arguments: {} } });
+    assert.ok(!(call.error && /Unknown tool/.test(call.error.message)));
+  });
+  // Non-UI + exposeAll env -> 33
+  await withToolFixture({ env: { CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS: "1" } }, async ({ server }) => {
+    await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: plainInit });
+    const { result } = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    assert.equal(result.tools.length, 33);
+  });
+  // No initialize -> treated as non-UI -> 19
+  await withToolFixture({ env: {} }, async ({ server }) => {
+    const { result } = await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    assert.equal(result.tools.length, 19);
+  });
+});
+
+test("tools/list preserves invariants (33 tools, 181 params, exact openWorld/destructive sets, TDQS sections) and matches readable tool-schema snapshot", async () => {
+  await withToolFixture(async ({ server }) => {
+    await server.handleMessage({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } } } });
     const { result: { tools } } = await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const structuredTargets = new Set([
       "codex_cancel", "codex_fork", "codex_list_models", "codex_sync_context", "codex_list_tasks",
       "codex_open_status", "codex_review", "codex_rework", "codex_ui_providers", "codex_ui_rework",
       "codex_ui_session", "codex_ui_set_provider", "codex_wait",
     ]);
+    const expectedOpenWorld = [
+      "codex_ask", "codex_dispatch", "codex_fork", "codex_list_models", "codex_resume",
+      "codex_review", "codex_rework", "codex_ui_models", "codex_ui_providers", "codex_ui_quota", "codex_ui_rework",
+    ];
+    const expectedDestructive = [
+      "codex_cancel", "codex_dispatch", "codex_fork", "codex_manage_threads", "codex_resume",
+      "codex_rework", "codex_sync_context", "codex_ui_cancel_task", "codex_ui_clear_finished",
+      "codex_ui_clear_telemetry", "codex_ui_providers", "codex_ui_rework", "codex_ui_session", "codex_ui_threads",
+    ];
+
     assert.equal(tools.length, 33);
     assert.equal(tools.flatMap((tool) => Object.keys(tool.inputSchema.properties)).length, 181);
-    assert.equal(tools.filter((tool) => tool.annotations.openWorldHint).length, 11);
-    assert.equal(tools.filter((tool) => tool.annotations.destructiveHint).length, 14);
+    assert.deepEqual(tools.filter((tool) => tool.annotations.openWorldHint).map((t) => t.name).sort(), expectedOpenWorld);
+    assert.deepEqual(tools.filter((tool) => tool.annotations.destructiveHint).map((t) => t.name).sort(), expectedDestructive);
     assert.equal(tools.filter((tool) => tool.annotations.title).length, 33);
-    for (const tool of tools) {
+
+    /** @type {Record<string, Record<string, any>>} */
+    const actualSnapshot = {};
+    for (const tool of [...tools].sort((a, b) => a.name.localeCompare(b.name))) {
       assert.ok(!Object.hasOwn(tool, "outputSchema"), tool.name);
+      assert.ok(typeof tool.title === "string" && tool.title.trim().length > 0, `${tool.name} missing title`);
+      assert.equal(tool.annotations.title, tool.title, `${tool.name} annotation title mismatch`);
+      for (const flag of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {
+        assert.equal(typeof tool.annotations[flag], "boolean", `${tool.name}.${flag} must be boolean`);
+      }
+      const reqSet = new Set(Array.isArray(tool.inputSchema.required) ? tool.inputSchema.required : []);
+      /** @type {Record<string, any>} */
+      const projected = {};
+      for (const param of Object.keys(tool.inputSchema.properties || {}).sort()) {
+        const schema = tool.inputSchema.properties[param];
+        assert.ok(typeof schema.description === "string" && schema.description.trim().length > 0, `${tool.name}.${param} missing description`);
+        /** @type {Record<string, any>} */
+        const entry = { type: schema.type || "any" };
+        if (Array.isArray(schema.enum)) entry.enum = schema.enum.slice();
+        entry.required = reqSet.has(param);
+        projected[param] = entry;
+      }
+      actualSnapshot[tool.name] = projected;
+
       if (!structuredTargets.has(tool.name)) continue;
       for (const section of ["Collaboration Mode", "structuredContent", "\nBehavior:", "\nParameters:", "\nReturns:"]) {
         assert.ok(tool.description.includes(section), `${tool.name} missing ${section}`);
       }
     }
-    const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-    assert.equal(
-      digest(tools.map(({ description, ...metadata }) => metadata)),
-      "1687bca9274e9fae7fab304cdd2113c14a46fcdd2ac8a1b4087b7263727f8c88",
-      "v0.8.0 ordered tool metadata"
-    );
+
+    const fixturePath = path.resolve(__dirname, "fixtures", "tool-schema-snapshot.json");
+    const expectedSnapshot = JSON.parse(fs.readFileSync(fixturePath, "utf8"));
+    assert.deepEqual(actualSnapshot, expectedSnapshot, "tool-schema-snapshot.json is out of date; run `npm run tools:snapshot` if intentional");
   });
 });
 
@@ -132,9 +220,9 @@ test("MCP server supports codex_rework, codex_ui_rework, serviceTier validation/
         ok: true,
         status: 200,
         json: async () => ({
-          tag_name: "v0.9.0",
-          html_url: "https://github.com/xiangsi-max/antigravity-codex-conductor/releases/tag/v0.9.0",
-          name: "v0.9.0",
+          tag_name: "v9.9.0",
+          html_url: "https://github.com/xiangsi-max/antigravity-codex-conductor/releases/tag/v9.9.0",
+          name: "v9.9.0",
           published_at: "2026-12-13T00:00:00Z",
         }),
       };
@@ -146,8 +234,8 @@ test("MCP server supports codex_rework, codex_ui_rework, serviceTier validation/
 
     const doctor = await call("codex_doctor", {});
     assert.equal(doctor.structuredContent.updateCheck.updateAvailable, true);
-    assert.equal(doctor.structuredContent.updateCheck.latestVersion, "0.9.0");
-    assert.match(doctor.content[0].text, /0\.8\.0 -> v0\.9\.0/);
+    assert.equal(doctor.structuredContent.updateCheck.latestVersion, "9.9.0");
+    assert.ok(doctor.content[0].text.includes(`v${PKG_VERSION} -> v9.9.0`));
 
     const consoleSnap = await call("codex_open_console", {});
     assert.equal(consoleSnap.structuredContent.updateCheck.updateAvailable, true);
@@ -574,7 +662,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       },
     });
     assert.equal(init.result.serverInfo.name, "codex-conductor");
-    assert.equal(init.result.serverInfo.version, "0.8.0");
+    assert.equal(init.result.serverInfo.version, PKG_VERSION);
     assert.equal(server.getClientState().supportsUi, true);
 
     const list = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
@@ -646,6 +734,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
     }
     const localServer = createConductorServer({ dataDir: tmpDir, openWorldHint: false, autoCheckUpdates: false });
     try {
+      await localServer.handleMessage({ jsonrpc: "2.0", id: 3, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } } } });
       const localList = await localServer.handleMessage({ jsonrpc: "2.0", id: 4, method: "tools/list" });
       assert.equal(localList.result.tools.length, 33);
       for (const tool of localList.result.tools) {
@@ -682,7 +771,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       method: "tools/call",
       params: { name: "codex_open_status", arguments: {} },
     });
-    assert.equal(openedStatus.result.structuredContent.version, "0.8.0");
+    assert.equal(openedStatus.result.structuredContent.version, PKG_VERSION);
     assert.ok(openedStatus.result.structuredContent.telemetry);
     assert.equal(openedStatus.result.structuredContent.safetyAudit.officialCliOnly, true);
 
@@ -1054,7 +1143,7 @@ test("Stdio server supports Content-Length LSP framing", async () => {
   }
 });
 
-test("CLI --doctor --json exits cleanly and reports v0.8.0 diagnostics with safetyAudit and updateCheck", () => {
+test("CLI --doctor --json exits cleanly and reports package version diagnostics with safetyAudit and updateCheck", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-cli-doc-"));
   const shimPath =
     process.platform === "win32"
@@ -1078,10 +1167,10 @@ test("CLI --doctor --json exits cleanly and reports v0.8.0 diagnostics with safe
       }
     );
     const parsed = JSON.parse(out);
-    assert.equal(parsed.version, "0.8.0");
+    assert.equal(parsed.version, PKG_VERSION);
     assert.equal(parsed.ok, true);
     assert.equal(parsed.updateCheck.disabled, true);
-    assert.equal(parsed.updateCheck.currentVersion, "0.8.0");
+    assert.equal(parsed.updateCheck.currentVersion, PKG_VERSION);
     assert.equal(parsed.safetyAudit.officialCliOnly, false);
     assert.equal(parsed.safetyAudit.customOverride, true);
     assert.equal(parsed.safetyAudit.officialCliProtocolOnly, true);
@@ -1092,5 +1181,285 @@ test("CLI --doctor --json exits cleanly and reports v0.8.0 diagnostics with safe
     assert.equal(parsed.pluginChecks.dualEngineReady, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Doctor safety lines stay consistent between codex_doctor, CLI --doctor, custom override, and shellFallback", async () => {
+  const { buildSafetyAudit, formatSafetyLines } = require("../src/server");
+
+  // 1. Custom CODEX_PATH override -> officialCliOnly=false in both text and JSON, plus safetyPolicy
+  await withToolFixture({
+    healthInspector: async () => ({
+      ok: true,
+      version: "codex-cli 0.174.0-override",
+      binary: {
+        ok: true,
+        executable: "C:\\custom\\codex.cmd",
+        spawnCommand: "cmd.exe",
+        source: "env:CODEX_PATH",
+        needsShellFallback: true,
+      },
+      auth: { configured: true, method: "codex-login" },
+      git: { available: true, version: "git 2.x" },
+      capabilities: { exec: true, appServer: true },
+      warnings: [],
+    }),
+  }, async ({ call }) => {
+    const doc = await call("codex_doctor", { refresh: true });
+    assert.equal(doc.structuredContent.safetyAudit.officialCliOnly, false);
+    assert.equal(doc.structuredContent.safetyAudit.shellFallback, true);
+    assert.equal(doc.structuredContent.safetyAudit.zeroCookieOrSessionAccess, true);
+    assert.deepEqual(doc.structuredContent.safetyPolicy, {
+      noCookieOrSessionAccess: true,
+      noCredentialExfiltration: true,
+      localOnlyStorage: true,
+    });
+    const text = doc.content[0].text;
+    assert.match(text, /Official Protocol Safety: officialCliOnly=false, provenance=custom-override, provenanceVerified=false, shellFallback=true/);
+    assert.match(text, /Policy \(declared, not measured\): noCookieOrSessionAccess, noCredentialExfiltration, localOnlyStorage/);
+    assert.match(text, /Shell fallback: ACTIVE \(binary=C:\\custom\\codex\.cmd, reason=env:CODEX_PATH\)/);
+  });
+
+  // 2. Default PATH discovery -> officialCliOnly=true, shellFallback=false, no Shell fallback ACTIVE line
+  await withToolFixture({
+    healthInspector: async () => ({
+      ok: true,
+      version: "codex-cli 0.174.0",
+      binary: { ok: true, executable: "/usr/local/bin/codex", source: "PATH", needsShellFallback: false },
+      auth: { configured: true, method: "codex-login" },
+      git: { available: true, version: "git 2.x" },
+      capabilities: { exec: true, appServer: true },
+      warnings: [],
+    }),
+  }, async ({ call }) => {
+    const doc = await call("codex_doctor", { refresh: true });
+    assert.equal(doc.structuredContent.safetyAudit.officialCliOnly, true);
+    assert.equal(doc.structuredContent.safetyAudit.shellFallback, false);
+    const text = doc.content[0].text;
+    assert.match(text, /Official Protocol Safety: officialCliOnly=true, provenance=discovered-unverified, provenanceVerified=false, shellFallback=false/);
+    assert.doesNotMatch(text, /Shell fallback: ACTIVE/);
+  });
+
+  // 3. CLI --doctor text output matches formatSafetyLines(safetyAudit, health) identically
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-cli-doc-text-"));
+  const shimPath = process.platform === "win32"
+    ? path.join(tmpDir, "mock-codex.cmd")
+    : path.join(tmpDir, "mock-codex.sh");
+  if (process.platform === "win32") {
+    fs.writeFileSync(shimPath, `@echo off\r\n"${process.execPath}" "${MOCK_CODEX}" %*\r\n`, "utf8");
+  } else {
+    fs.writeFileSync(shimPath, `#!/usr/bin/env sh\nexec "${process.execPath}" "${MOCK_CODEX}" "$@"\n`, "utf8");
+    fs.chmodSync(shimPath, 0o755);
+  }
+  try {
+    const env = { ...process.env, CODEX_PATH: shimPath, CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK: "1" };
+    const jsonOut = execFileSync(process.execPath, [SERVER_PATH, "--doctor", "--json", `--data-dir=${path.join(tmpDir, "d1")}`], { encoding: "utf8", env, windowsHide: true });
+    const textOut = execFileSync(process.execPath, [SERVER_PATH, "--doctor", `--data-dir=${path.join(tmpDir, "d2")}`], { encoding: "utf8", env, windowsHide: true });
+    const parsed = JSON.parse(jsonOut);
+    assert.deepEqual(parsed.safetyPolicy, {
+      noCookieOrSessionAccess: true,
+      noCredentialExfiltration: true,
+      localOnlyStorage: true,
+    });
+    const expectedLines = formatSafetyLines(buildSafetyAudit(parsed.health), parsed.health);
+    for (const line of expectedLines) {
+      assert.ok(textOut.includes(line), `CLI --doctor text missing safety line: ${line}`);
+    }
+    assert.ok(textOut.includes("officialCliOnly=false"), "CLI --doctor text must reflect CODEX_PATH override");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Single version source: UI HTML injects package version without placeholder and src/ + ui/ contain zero hardcoded 0.x.y literals", () => {
+  for (const [label, html] of [
+    ["console", buildConsoleHtml()],
+    ["sidebar", buildSidebarHtml()],
+  ]) {
+    assert.ok(html.includes(PKG_VERSION), `${label} HTML must include current version ${PKG_VERSION}`);
+    assert.ok(!html.includes("__CONDUCTOR_VERSION__"), `${label} HTML must replace __CONDUCTOR_VERSION__ placeholder`);
+  }
+
+  // Anti-regression scan: src/ and ui/ must not hardcode 0.x.y version literals.
+  // Only IPv4 loopback 127.0.0.1 (where `.0.0.1` matches `\b0\.\d+\.\d+\b`) is permitted.
+  const repoRoot = path.resolve(__dirname, "..");
+  const versionRe = /\b0\.\d+\.\d+\b/g;
+  const vPrefixRe = /(?<!\d\.)\bv?0\.\d+\.\d+\b/g;
+  const violations = [];
+  for (const relDir of ["src", "ui"]) {
+    const dirPath = path.join(repoRoot, relDir);
+    for (const file of fs.readdirSync(dirPath).filter((f) => f.endsWith(".js"))) {
+      const content = fs.readFileSync(path.join(dirPath, file), "utf8");
+      const lines = content.split(/\r?\n/);
+      lines.forEach((line, idx) => {
+        const sanitizedIp = line.replace(/\b127\.0\.0\.1\b/g, "LOOPBACK_IPV4");
+        if (versionRe.test(sanitizedIp) || vPrefixRe.test(line)) {
+          violations.push(`${relDir}/${file}:${idx + 1}: ${line.trim()}`);
+        }
+        versionRe.lastIndex = 0;
+        vPrefixRe.lastIndex = 0;
+      });
+    }
+  }
+  assert.deepEqual(violations, [], `Hardcoded 0.x.y version literals found:\n${violations.join("\n")}`);
+});
+
+test("N16 stdio dispatcher returns -32603 error and logs to stderr; unknown server/discover before initialize returns -32601; doctor exposes redacted appServer stderrTail", async () => {
+  const { createStdioDispatcher } = require("../src/server");
+
+  // 1. N16: mocked throwing handler -> writes stderr and sends JSON-RPC -32603 error for requests with id
+  const responses = [];
+  const stderrLogs = [];
+  const dispatch = createStdioDispatcher({
+    handleMessage: async (msg) => {
+      if (msg.method === "boom_async") throw new Error("async handler exploded");
+      if (msg.method === "boom_sync") throw new Error("sync handler exploded");
+      return { jsonrpc: "2.0", id: msg.id, result: { ok: true } };
+    },
+    writeResponse: (payload, mode) => responses.push({ payload, mode }),
+    writeStderr: (line) => stderrLogs.push(line),
+  });
+
+  await dispatch({ jsonrpc: "2.0", id: 77, method: "boom_async" }, "line");
+  assert.equal(responses.length, 1);
+  assert.equal(responses[0].payload.id, 77);
+  assert.equal(responses[0].payload.error.code, -32603);
+  assert.match(responses[0].payload.error.message, /async handler exploded/);
+  assert.ok(stderrLogs.some((s) => s.includes("async handler exploded")));
+
+  // Notification without id logs stderr but emits no JSON-RPC response
+  const respCountBefore = responses.length;
+  await dispatch({ jsonrpc: "2.0", method: "boom_sync" }, "line");
+  assert.equal(responses.length, respCountBefore);
+
+  // Batch array isolates failing item and preserves sibling results
+  await dispatch([
+    { jsonrpc: "2.0", id: 1, method: "ok" },
+    { jsonrpc: "2.0", id: 2, method: "boom_async" },
+  ], "line");
+  const batchResp = responses.at(-1).payload;
+  assert.equal(Array.isArray(batchResp), true);
+  assert.equal(batchResp.length, 2);
+  assert.equal(batchResp[0].result.ok, true);
+  assert.equal(batchResp[1].error.code, -32603);
+
+  // 2. Wired production server.handleMessage logs unexpected exceptions to stderr AND returns -32603
+  const wiredStderr = [];
+  await withToolFixture({ writeStderr: (line) => wiredStderr.push(line) }, async ({ server }) => {
+    // Trigger an unexpected internal error inside handleMessageInner (e.g. non-iterable tools via monkeypatch)
+    const origFind = server.tools.find.bind(server.tools);
+    server.tools.find = () => { throw new Error("wired internal failure"); };
+    try {
+      const errResp = await server.handleMessage({
+        jsonrpc: "2.0",
+        id: 88,
+        method: "tools/call",
+        params: { name: "codex_doctor", arguments: {} },
+      });
+      assert.equal(errResp.id, 88);
+      assert.equal(errResp.error.code, -32603);
+      assert.match(errResp.error.message, /wired internal failure/);
+      assert.ok(wiredStderr.some((s) => s.includes("wired internal failure")), "wired handleMessage must log error to stderr");
+    } finally {
+      server.tools.find = origFind;
+    }
+
+    // Appendix N7: server/discover sent before initialize must return -32601 (never silent)
+    const discover = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "server/discover",
+      params: { protocolVersion: "2026-07-28", _meta: { client: "antigravity" } },
+    });
+    assert.equal(discover.id, 1);
+    assert.equal(discover.error.code, -32601);
+    assert.match(discover.error.message, /Method not found: server\/discover/);
+  });
+
+  // 3. Doctor includes redacted appServer stderrTail when present
+  const fakeAppClient = {
+    isRunning: () => true,
+    getStderrTail: () => "app-server warn key=sk-[REDACTED]",
+    getCachedQuota: () => null,
+    getCachedModels: () => null,
+    close: async () => {},
+  };
+  await withToolFixture({ appServerClient: fakeAppClient }, async ({ call }) => {
+    const doc = await call("codex_doctor", {});
+    assert.equal(doc.structuredContent.appServer.stderrTail, "app-server warn key=sk-[REDACTED]");
+    assert.match(doc.content[0].text, /App-Server Stderr Tail: app-server warn key=sk-\[REDACTED\]/);
+  });
+
+  // 4. Half-closed stdin EOF must drain accepted >5s in-flight requests to completion before exiting
+  const eofTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-eof-drain-"));
+  try {
+    const { spawn } = require("node:child_process");
+    const serverPath = path.join(__dirname, "..", "src", "server.js");
+    const proc = spawn(process.execPath, [serverPath, `--data-dir=${eofTmpDir}`], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK: "1" },
+      windowsHide: true,
+    });
+    let out = "";
+    proc.stdout.on("data", (chunk) => { out += chunk.toString("utf8"); });
+    proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {} } })}\n`);
+    proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "codex_wait", arguments: { taskIds: ["missing_eof_id"], mode: "any", timeoutMs: 5500 } } })}\n`);
+    proc.stdin.end(); // Half-close stdin immediately while id:2 is still in flight (>5s)
+
+    const exitCode = await new Promise((resolve, reject) => {
+      const guard = setTimeout(() => {
+        try { proc.kill(); } catch {}
+        reject(new Error("Timed out waiting for half-closed stdio server to drain"));
+      }, 15000);
+      proc.once("exit", (code) => {
+        clearTimeout(guard);
+        resolve(code);
+      });
+    });
+
+    assert.equal(exitCode, 0);
+    const replies = out.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+    const waitReply = replies.find((r) => r.id === 2);
+    assert.ok(waitReply, "half-closed stdin EOF must deliver response for accepted >5s request before exit");
+    assert.equal(waitReply.result.structuredContent.timedOut, true);
+    assert.deepEqual(waitReply.result.structuredContent.missingTaskIds, ["missing_eof_id"]);
+
+    // 5. Large (~1 MB) queued responses after stdin EOF with stdout reading delayed >750 ms must not truncate
+    const slowProc = spawn(process.execPath, [serverPath, `--data-dir=${eofTmpDir}`], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK: "1" },
+      windowsHide: true,
+    });
+    slowProc.stdout.pause();
+    let slowOut = "";
+    const slowClose = new Promise((resolve, reject) => {
+      const guard = setTimeout(() => {
+        try { slowProc.kill(); } catch {}
+        reject(new Error("Timed out waiting for slow-stdout EOF drain"));
+      }, 10000);
+      slowProc.once("close", (code) => {
+        clearTimeout(guard);
+        resolve(code);
+      });
+    });
+    slowProc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {} } })}\n`);
+    for (const reqId of [2, 3, 4, 5]) {
+      slowProc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: reqId, method: "resources/read", params: { uri: CONSOLE_RESOURCE_URI } })}\n`);
+    }
+    slowProc.stdin.end();
+
+    await new Promise((r) => setTimeout(r, 750));
+    slowProc.stdout.on("data", (chunk) => { slowOut += chunk.toString("utf8"); });
+    slowProc.stdout.resume();
+
+    const slowExit = await slowClose;
+    assert.equal(slowExit, 0);
+    const slowReplies = slowOut.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+    for (const reqId of [2, 3, 4, 5]) {
+      const htmlReply = slowReplies.find((r) => r.id === reqId);
+      assert.ok(htmlReply && htmlReply.result.contents[0].text.length > 50000, `full console HTML response id=${reqId} must flush cleanly past 500 ms backpressure`);
+    }
+  } finally {
+    fs.rmSync(eofTmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
