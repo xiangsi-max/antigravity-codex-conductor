@@ -3,7 +3,7 @@
 # Antigravity × Codex Conductor
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](./LICENSE)
-[![Node.js >= 18](https://img.shields.io/badge/Node-%3E%3D%2018-339933.svg?logo=node.js&logoColor=white)](./package.json)
+[![Node.js >= 20](https://img.shields.io/badge/Node-%3E%3D%2020-339933.svg?logo=node.js&logoColor=white)](./package.json)
 [![MCP](https://img.shields.io/badge/Protocol-MCP%20%2B%20MCP%20App-6366f1.svg)](./mcp_config.json)
 [![Dual Engine](https://img.shields.io/badge/Engine-app--server%20%2B%20exec-0ea5e9.svg)](#dual-engine-architecture)
 [![Official CLI Safe](https://img.shields.io/badge/Safety-Official%20CLI%20Only-10b981.svg)](#official-protocol--account-safety-guarantee)
@@ -13,7 +13,7 @@
 [![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.8.0-6366f1.svg)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xiangsi-max%2Fantigravity-codex-conductor/versions/latest)
 [![Glama MCP Server](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor/badges/score.svg)](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor)
 
-**Save combined Antigravity + Codex quota while running dual-agent orchestration** — enabled by default via **Quota-Saver Mode** (`warm-thread prompt cache reuse`, tiered `fastModel` routing for read-only `codex_ask`, `4 KB` compact handoffs capped at `4,000` chars, and `0-token` app-only UI polling across `14` `visibility: ["app"]` tools). Antigravity conducts and verifies; Codex executes in isolated `--worktree` sandboxes, closes acceptance loops via 1-click `codex_rework`, supports model-aware `service_tier` speed tiers (`Standard` / `Fast` / `Ultrafast`), and runs with **0 runtime dependencies** (`Node >= 18`, 33 MCP tools, `codex app-server --stdio` + `codex exec`).
+**Save combined Antigravity + Codex quota while running dual-agent orchestration** — enabled by default via **Quota-Saver Mode** (`warm-thread prompt cache reuse`, tiered `fastModel` routing for read-only `codex_ask`, `4 KB` compact handoffs capped at `4,000` chars, and `0-token` app-only UI polling across `14` `visibility: ["app"]` tools). Antigravity conducts and verifies; Codex executes in isolated `--worktree` sandboxes, closes acceptance loops via 1-click `codex_rework`, supports model-aware `service_tier` speed tiers (`Standard` / `Fast` / `Ultrafast`), and runs with **0 runtime dependencies** (`Node >= 20`, 22 or 24 recommended; 33 MCP tools, `codex app-server --stdio` + `codex exec`).
 
 **Install in 1 command**: `git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git ~/.gemini/config/plugins/codex-conductor`  
 **See it in action**: [Live Animated Walkthrough & Interface Preview →](#demo)
@@ -42,7 +42,16 @@
 
 ---
 
-## What's New in `v0.8.0`
+## What's New in `v0.9.0`
+
+### Hardening, Coalesced Storage, Capability-Filtered `tools/list` & Threat Model (`v0.9.0`)
+- **Capability-Filtered `tools/list` (−33.1% Non-UI Payload)**: Clients without the `io.modelcontextprotocol/ui` extension receive only the 19 model-visible core tools (**51,383 bytes** vs `v0.8.0` baseline **76,774 bytes**); UI clients still receive all 33 tools (76,936 bytes). Set `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` for inspectors/registries such as Glama.
+- **Fixed-Window Coalesced Persistence & Compact `state.json`**: Non-terminal task updates coalesce over a 400 ms fixed window (`CODEX_CONDUCTOR_SAVE_DELAY_MS=0` rolls back to every-write sync) with immediate synchronous flush on terminal transitions (`completed`/`failed`/`cancelled`/`interrupted`), final `commitTask` records, drained EOF/exit hooks, and exponential backoff (400 ms → 30 s) surfaced in `codex_doctor`. On a 200-task × 60-event benchmark (`docs/bench/`): `state.json` shrinks **4.34 MB → 3.10 MB** (−28.6%); single-window 1,000-event bursts drop **1,000 writes → 1 write** (total sync blocking **18.92 µs/event** including the deferred write, caller loop **5.35 µs/event**, vs `v0.8.0` **30,875 µs/event**); sustained streaming caps at **2.24 writes/sec** (≤2.5/s ceiling); terminal flush remains a single immediate sync write (**14.15 ms**).
+- **2 MB Rotating Logs & Bounded Tail Reads**: `events.jsonl` and `stderr.log` rotate safely to `.1` across Windows/macOS/Linux (`CODEX_CONDUCTOR_LOG_MAX_BYTES`); `readStderr` and `readEvents` (default 500 events) read strictly from file tails without loading whole logs into memory.
+- **Truthful Safety Diagnostics, Input Guards & Security Docs**: `codex_doctor` and CLI `--doctor` share `formatSafetyLines` and separate measured `safetyAudit` (`officialCliOnly`, `binaryProvenance`, `provenanceVerified`, `shellFallback`) from declared `safetyPolicy`. Added `src/validate.js` (strict provider-name guard before shell-fallback spawn + schema-driven argument validation), an 8 KB redacted `app-server` stderr ring buffer, `--uninstall` target protection, JSON-RPC `-32603` stdio dispatch error handling, [SECURITY.md](./SECURITY.md), and [docs/threat-model.md](./docs/threat-model.md).
+- **Node.js `>= 20` (22 or 24 recommended)**: Dropped EOL Node 18; CI tests Node 20, 22, and 24 across Ubuntu, macOS, and Windows.
+
+## Previously in `v0.8.0`
 
 ### Acceptance Rework Loop, Model-Aware `service_tier` & Silent Update Check (`v0.8.0`)
 - **One-Click Acceptance Rework (`codex_rework` + `codex_ui_rework`)**: Close the review-and-verify loop directly on the original Codex thread. Pass `taskId` + structured `findings`, free-text `feedback`, or a `reviewTaskId` (auto-importing review findings); Conductor assembles the rework prompt with original goal, numbered issues, and verification checklist, resumes the thread, and persists per-round `reworkRound` + `reworkHistory` to disk. Active, cancelled, or missing-thread tasks fail cleanly with `isError: true`. Console task details and review findings cards include an editable **Rework** drawer.
@@ -59,25 +68,39 @@
 - **In-Plugin Model & Reasoning Switcher (`codex_set_model`)**: Switch default model (`gpt-5.3-codex`, `o3`, `deepseek/deepseek-reasoner`, etc.), Fast Ask model, and reasoning effort directly inside the Sidebar dropdown, Console 2-row Control Deck, or `Providers & Models` (`✓ Default` / `⚡ Fast Ask` buttons).
 
 ### How Dual-Agent Collaboration Saves Quota (Quota-Saver Mode)
-Running two agents should **reduce**, not double, combined token/credit usage. Enabled by default (`quotaSaverMode: true`):
-1. **Prompt-Cache Reuse (`reusedSession`)**: Warm workspace threads keep system + repo context cached on Codex side (`cacheHitRate%` and `estimatedTokensSaved` shown live in the `Quota Efficiency` KPI card).
+Running two agents should **reduce**, not double, combined token/credit usage. Enabled by default (`quotaSaverMode: true`), Quota-Saver reduces **repeated context tokens and improves prompt-cache hits** — it does **not** change per-token provider pricing:
+1. **Prompt-Cache Reuse (`reusedSession`)**: Warm workspace threads keep system + repo context cached on the Codex side. In the `Quota Efficiency` KPI card:
+   - `cacheHitRate` (`round(totalCachedTokens / totalInputTokens * 100)`) is computed directly from **provider/Codex CLI reported usage fields** (`usage.cachedInputTokens`, `usage.inputTokens`).
+   - `estimatedTokensSaved` (`totalCachedTokens + round(totalSavedChars / 4)`) combines **provider-reported `cachedInputTokens`** with a **local heuristic estimate** (~4 chars/token) for handoff characters trimmed by the 4 KB cap.
 2. **Tiered Fast-Ask Routing (`fastModel`)**: Lightweight `codex_ask` checks route automatically to your cheaper `fastModel` when set, saving flagship quota for coding and deep reviews.
 3. **4 KB Compact Handoffs (`COMPACT_HANDOFF_CHARS = 4000`)**: Caps verbose intermediate logs returned into Antigravity's context window.
-4. **Zero-Token App-Only Polling**: UI refreshes and quota gauges use `visibility: ["app"]` tools (`codex_ui_*`), consuming **0 LLM context tokens**.
+4. **Zero-Token App-Only Polling**: UI refreshes and quota gauges use `visibility: ["app"]` tools (`codex_ui_*`), consuming **0 LLM context tokens** (and hidden from non-UI clients' `tools/list`, reducing payload from 76,936 to 51,383 bytes; −33.1% vs `v0.8.0` baseline 76,774 bytes).
 
 ### Official Protocol & Account Safety Guarantee
 - **Official CLI Only**: Executes exclusively official `codex` CLI subcommands (`codex exec`, `codex app-server --stdio`) and user-configured OpenAI-compatible API endpoints.
-- **Zero Ban Risk / Zero Scraping**: Never touches browser cookies, unofficial web endpoints, private tokens, or session hijacking.
-- **Zero Credential Exfiltration**: API keys (`sk-***xxxx`) stay masked in local `<dataDir>/providers.json` (`0o600`), never leaked to LLM prompts, audited in `Settings & Health` and `npm run doctor`.
+- **Measured vs. Declared Diagnostics**: `codex_doctor` and `npm run doctor` report measured `safetyAudit` fields (`officialCliOnly`, `binaryProvenance`, `provenanceVerified`, `shellFallback`) separately from declared `safetyPolicy` commitments (`noCookieOrSessionAccess`, `noCredentialExfiltration`, `localOnlyStorage`).
+- **Strict Credential Boundaries**: `~/.codex/config.toml` and `~/.codex/auth.json` / `OPENAI_API_KEY` are inspected only for provider metadata and auth presence; secret values are never returned to clients, logged, or exfiltrated. Optional external API keys (`sk-***xxxx`) stay in local `<dataDir>/providers.json` (`0o600` on POSIX) and are sent only to their own configured `baseUrl`. See [SECURITY.md](./SECURITY.md) and [docs/threat-model.md](./docs/threat-model.md).
 
 ---
 
-## Comparison: Why Codex Conductor `v0.8.0`?
+## Why Use Conductor Instead of Direct `codex exec --worktree` + Manual Review Prompts?
 
-| Capability | **Codex Conductor `v0.8.0`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | Direct Codex CLI | Single-Worker MCP Wrappers |
+If you already run `codex exec --worktree` in a terminal and paste review prompts by hand, Conductor adds five structured workflows on top of the official CLI:
+
+| Workflow | Direct `codex exec --worktree` + Hand-Written Prompts | **Antigravity × Codex Conductor** |
+| :--- | :--- | :--- |
+| **Structured Cross-Model Review** | Free-text prompt; inconsistent severity/file/line output that must be parsed manually | `codex_review({ cwd, mode: "structured" })` passes `--output-schema`, returns machine-readable `{ verdict, riskLevel, findings[] }`, and computes a scoped pre/post Git Delta |
+| **Acceptance Rework Loop** | Manually find thread ID, copy review notes, and run `codex exec resume` | `codex_rework({ taskId, reviewTaskId, feedback })` (or 1-click `codex_ui_rework`) auto-assembles original goal + numbered findings, resumes the thread, and persists `reworkRound` & `reworkHistory` |
+| **Warm Thread Reuse & Shared Brief** | Each CLI invocation starts cold unless you manually track thread IDs and re-paste constraints | `codex_sync_context({ action: "update", goal, constraints })` injects `[Shared Antigravity × Codex Session Context]` and automatically reuses compatible workspace threads (`reusedSession: true`) |
+| **4 KB Compact Handoffs** | Raw multi-thousand-line stdout/diff floods the parent model's context window | `quotaSaverMode: true` caps handoff message fields (`lastMessage`, compacted `reviewResult`) to `4,000` chars (`COMPACT_HANDOFF_CHARS`), while task logs and `gitDelta` metadata persist on disk and `codex_status({ taskId, includeDiff: true })` computes an on-demand 32 KiB workspace diff |
+| **Live MCP App Console & Sidebar** | Terminal-only text output; manual `config.toml` edits to switch provider/model | `codex_open_console` + `codex_open_status` provide live worker progress, diff viewer, 1-click model/provider/speed-tier switching, and 0-token polling across 14 `visibility: ["app"]` tools |
+
+## Comparison: Why Codex Conductor `v0.9.0`?
+
+| Capability | **Codex Conductor `v0.9.0`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | Direct Codex CLI | Single-Worker MCP Wrappers |
 | :--- | :--- | :--- | :--- | :--- |
 | **Native Antigravity Plugin** | Built-in `plugin.json`, `hooks.json` & skills — auto-discovered, zero manual config | Antigravity plugin with supervisor workflow & stealth option | N/A | Manual `mcp_config.json` & rule copy |
-| **Quota-Saver Architecture** | Warm-thread cache reuse + tiered `fastModel` + `4 KB` compact handoffs + `0-token` app-only UI polling + live `Quota Efficiency` KPI | Focuses on task brief & review oversight | Manual flags | Full context re-sent every turn |
+| **Quota-Saver Architecture** | Warm-thread cache reuse + tiered `fastModel` + `4 KB` compact handoffs + capability-filtered `tools/list` (`51,383 B` non-UI) + live `Quota Efficiency` KPI | Focuses on task brief & review oversight | Manual flags | Full context re-sent every turn |
 | **Shared Session & Coordination** | Persistent per-workspace goal/decisions/constraints brief + warm thread auto-resume | Collaborative blackboard with pinned contracts & async notes | Separate history | Stateless single prompt per call |
 | **Acceptance Rework Loop** | `codex_rework` + `codex_ui_rework` + editable UI drawer from review findings + persisted round history | 1-click "whip" rework feedback loop | Manual `codex exec resume` | Manual re-prompt |
 | **Speed Tiers (`service_tier`)** | Model-aware local validation (`fast` → `priority`, `ultrafast`, `flex`), explicit global degradation warning & UI selector | Native `service_tier` speed tier selector | `-c service_tier=...` flag | Rarely exposed |
@@ -85,7 +108,7 @@ Running two agents should **reduce**, not double, combined token/credit usage. E
 | **Multi-Provider & External Routing** | `~/.codex/config.toml` channel switcher (Magpie / CC Switch) + external `codex_ask` router (DeepSeek / OpenRouter / Ollama) + TCP `ms` ping | Official local Codex CLI / Desktop app integration | Manual flags | Primarily official login |
 | **Structured Cross-Model Review** | Built-in `codex_review` (`--output-schema`) + severity/line findings table + pre/post Git Delta audit | Multi-round markdown evaluations & diff inspection | Manual prompt | Free-text ask only |
 | **Silent Update Check** | 6h-cached non-blocking GitHub Releases check + banner + `--doctor` comparison (`CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK=1`) | Built-in silent update check | Manual `codex update` | Rarely included |
-| **Packaging & Dependencies** | **0 npm dependencies** (`Node >= 18`), npm `npx`, Official MCP Registry & Glama Grade A (33 tools) | GitHub plugin install | Native binary | Often requires build step |
+| **Packaging & Dependencies** | **0 npm dependencies** (`Node >= 20`), npm `npx`, Official MCP Registry, threat model & Glama Grade A (33 tools) | GitHub plugin install | Native binary | Often requires build step |
 
 ---
 
@@ -108,7 +131,7 @@ flowchart LR
 ## Quick Start
 
 ### Prerequisites
-1. **Node.js `>= 18`**
+1. **Node.js `>= 20`** (Node **22 or 24 recommended**; Node 18 support was dropped in `v0.9.0`)
 2. **OpenAI Codex CLI** installed (`codex --version`) configured via **any** auth method:
    - Official `codex login`, **or**
    - `OPENAI_API_KEY` / `~/.codex/auth.json`, **or**
@@ -184,6 +207,8 @@ Run these commands from the cloned repository root. Merge the JSON printed by `-
 | `codex_open_console` | Open full 5-tab **Codex Conductor** Dashboard (`ui://codex-conductor/console.html`) |
 
 ### App-Only UI Tools (14, `visibility: ["app"]`, 0 LLM Tokens)
+> Since `v0.9.0`, these 14 tools are listed only to clients that declare the `io.modelcontextprotocol/ui` extension. Non-UI clients receive the 19 core tools (`tools/list` 51,383 bytes vs `v0.8.0` baseline 76,774, −33.1%; UI clients receive all 33 at 76,936 bytes). Set `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` to list all 33 everywhere.
+
 - `codex_ui_snapshot`, `codex_ui_cancel_task`, `codex_ui_clear_finished`, `codex_ui_set_provider`, `codex_ui_set_collab_mode`, `codex_ui_set_model`, `codex_ui_rework`, `codex_ui_session`, `codex_ui_update_settings`, `codex_ui_clear_telemetry`, `codex_ui_quota`, `codex_ui_models`, `codex_ui_providers`, `codex_ui_threads`
 
 ---
@@ -198,7 +223,10 @@ Run these commands from the cloned repository root. Merge the JSON printed by `-
 | `CODEX_TELEMETRY` | `1` | Set `0` to disable writing `<dataDir>/telemetry.jsonl` (`PLUGIN_DATA/telemetry.jsonl`) |
 | `CODEX_TELEMETRY_CONTENT` | `1` | Set `0` to scrub task titles from local telemetry records |
 | `CODEX_OPEN_WORLD_HINT` | `1` | Networked tools (11 tools) declare `openWorldHint: true` by default; set `0`, `false`, or `no` to force `false` across all tools for strict sandbox clients |
-| `CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK` | `0` | Set `1` (or `true`/`yes`) to completely disable the 6-hour cached GitHub Releases update check |
+| `CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK` | `0` | Set `1`, `true`, `yes`, or `on` to completely disable the 6-hour cached GitHub Releases update check |
+| `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS` | `0` | Set `1` (or `true`/`yes`) to list all 33 tools even to clients without the MCP Apps UI extension (for registries/inspectors such as Glama). By default non-UI clients get the 19 core tools |
+| `CODEX_CONDUCTOR_SAVE_DELAY_MS` | `400` | Fixed coalescing window (ms) for non-terminal `state.json` writes; terminal transitions always flush immediately. Set `0` to write synchronously on every `putTask` |
+| `CODEX_CONDUCTOR_LOG_MAX_BYTES` | `2097152` (2 MB) | Maximum byte size per task log (`events.jsonl` / `stderr.log`) before rotating to `.1` |
 
 ---
 
@@ -218,30 +246,32 @@ You can use any of these supported paths.
 
 **How well is Windows supported?**
 
-Windows is a first-class CI-tested target alongside `ubuntu-latest` and `macos-latest`, across Node 20 and 22. Built-in handling resolves Codex across `PATH`, npm `.cmd` shims, and WindowsApps Store installs, unwraps `.exe` targets when possible to avoid shell fallback, and recognizes `~/.codex/.sandbox-bin/codex.exe`. It cancels process trees with `taskkill /PID ... /T /F`, normalizes project paths case-insensitively on `win32`, adds automatic loopback `NO_PROXY` entries for local relays, and supports safe in-place plugin upgrades with `node scripts/install.mjs` while Antigravity is running. Codex worker execution inside Windows sandboxes remains subject to Codex CLI's own OS sandbox rules.
+Windows is a first-class CI-tested target alongside `ubuntu-latest` and `macos-latest`, across Node 20, 22, and 24. Built-in handling resolves Codex across `PATH`, npm `.cmd` shims, and WindowsApps Store installs, unwraps `.exe` targets when possible to avoid shell fallback, and recognizes `~/.codex/.sandbox-bin/codex.exe`. It cancels process trees with `taskkill /PID ... /T /F`, normalizes project paths case-insensitively on `win32`, adds automatic loopback `NO_PROXY` entries for local relays, rotates `.1` logs cleanly on Windows, and supports safe in-place plugin upgrades and guarded `--uninstall` checks with `node scripts/install.mjs`. Codex worker execution inside Windows sandboxes remains subject to Codex CLI's own OS sandbox rules.
 
 **Does my data leave my machine? How are API keys stored?**
 
 The plugin has zero runtime dependencies, no cloud backend of its own, and sends no telemetry to the author or any third-party server. Tasks, settings, shared briefs, update-check cache (`update-check.json`), and optional local telemetry (`telemetry.jsonl`, disabled with `CODEX_TELEMETRY=0`) stay locally in `PLUGIN_DATA`, which defaults to `~/.gemini/codex-conductor-data`.
 
-The **only** outbound network request initiated by Conductor itself (outside the model/provider requests you explicitly run) is a single optional, non-blocking `GET` to the public GitHub Releases API (`https://api.github.com/repos/xiangsi-max/antigravity-codex-conductor/releases/latest`) cached for 6 hours to detect newer versions. It sends no user data or workspace identifiers, fails silently when offline or rate-limited, and can be completely disabled by setting `CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK=1`.
+Conductor's outbound network calls are strictly limited to: (1) an optional, non-blocking `GET` to the public GitHub Releases API (`https://api.github.com/repos/xiangsi-max/antigravity-codex-conductor/releases/latest`, 6h cache, 4s timeout, disabled with `CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK=1`), (2) requests to external OpenAI-compatible `baseUrl` endpoints you explicitly configure and enable/ping (`providers.json`), (3) local loopback TCP latency probes (`127.0.0.1`), and (4) traffic initiated by the spawned Codex CLI itself. See the complete source-verified egress inventory in [docs/threat-model.md](./docs/threat-model.md).
 
-Model traffic, including prompts, diffs, and code snippets, is sent only to the Codex CLI backend, relay, or external provider you configure. Local Ollama stays local, while cloud endpoints receive the model requests sent to them. Codex CLI credentials remain in `~/.codex/auth.json`, `~/.codex/config.toml`, or environment variables and are never echoed into prompts. Optional external provider API keys entered in the Conductor UI are stored locally in `<dataDir>/providers.json`, written with `0o600` on POSIX (on Windows it inherits the user profile directory's default filesystem permissions). They are masked as `sk-***xxxx` in UI and tool outputs and are never sent to LLM prompts.
+Codex CLI config (`~/.codex/config.toml`) and auth files (`~/.codex/auth.json` / `OPENAI_API_KEY`) are read only to determine provider metadata and whether authentication is configured; credential values are never returned to clients, written to logs, or exfiltrated. Optional external provider API keys entered in the Conductor UI are stored locally in `<dataDir>/providers.json` (`0o600` on POSIX; user-profile NTFS ACLs on Windows), masked as `sk-***xxxx` in UI/tool outputs, and sent only to their own configured `baseUrl`.
 
 **Who is this for — and who should skip it?**
 
 This is for developers using both Antigravity and OpenAI Codex CLI through an official account, an API key, or relays such as Magpie and CC Switch who want shared workspace context, multi-worker `--worktree` delegation, independent cross-model reviews, and an in-IDE status and console UI.
 
-Skip it if you only want Antigravity solo or prefer to keep Collaboration Mode `OFF`, if you prefer running standalone Codex CLI directly in a terminal without MCP orchestration, or if your environment cannot install Node.js `>= 18` or Codex CLI.
+Skip it if you only want Antigravity solo or prefer to keep Collaboration Mode `OFF`, if you prefer running standalone Codex CLI directly in a terminal without MCP orchestration, or if your environment cannot install Node.js `>= 20` or Codex CLI.
 
 ---
 
 ## Verification & Project Docs
 
 ```bash
+npm run check:version
 npm test
 npm run smoke
 npm run doctor
+npm run bench
 ```
 
-- [Contributing Guide](./CONTRIBUTING.md) · [Changelog](./CHANGELOG.md) · [v0.7.0 Release Draft](./docs/release-v0.7.0.md) · [60s Demo Script](./docs/demo-script.md) · [MIT License](./LICENSE)
+- [Security Policy](./SECURITY.md) · [Threat Model](./docs/threat-model.md) · [Contributing Guide](./CONTRIBUTING.md) · [Changelog](./CHANGELOG.md) · [60s Demo Script](./docs/demo-script.md) · [MIT License](./LICENSE)

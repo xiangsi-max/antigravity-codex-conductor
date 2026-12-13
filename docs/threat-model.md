@@ -1,0 +1,95 @@
+# Threat Model — Antigravity × Codex Conductor (`v0.9.0`)
+
+This document records the concrete security boundaries of `antigravity-codex-conductor` verified directly against the `v0.9.0` source tree.
+
+---
+
+## 1. Assets
+
+| Asset | Location | Sensitivity |
+| :--- | :--- | :--- |
+| User source repositories & Git worktrees | Task `cwd` / `--worktree` paths | High (source code & uncommitted edits) |
+| Codex CLI config & auth files | `~/.codex/config.toml`, `~/.codex/auth.json`, `OPENAI_API_KEY` | High (provider endpoints & credentials) |
+| Optional external provider API keys | `<dataDir>/providers.json` | High (user-entered Bearer keys) |
+| Local Conductor data directory | `~/.gemini/codex-conductor-data` (or `--data-dir`) | Medium (task history, summaries, telemetry, update cache) |
+
+---
+
+## 2. Write Boundaries
+
+1. **Conductor Data Directory (`src/store.js:57-61`, `src/telemetry.js:19-22`, `src/shared-session.js`, `src/external-providers.js`, `src/update-checker.js:94`)**:
+   - Default root: `~/.gemini/codex-conductor-data` (overridable via `--data-dir=<path>`).
+   - Files written by this Node process:
+     - `state.json` (compact JSON via atomic temp file + `renameSync` with Windows `EPERM`/`EBUSY`/`EACCES` `copyFileSync` fallback and guaranteed temp-file cleanup on write/rename failures, `src/store.js:203-241`).
+     - `tasks/<taskId>/events.jsonl`, `events.jsonl.1`, `stderr.log`, `stderr.log.1` (size-bounded rotating logs, default 2 MB via `_appendRotating`, `src/store.js:415-481`).
+     - `tasks/<taskId>/last-message.txt`, `output-schema.json`, `review-schema.json` (per-task artifacts).
+     - `telemetry.jsonl` (local append-only usage stats; disable via `CODEX_TELEMETRY=0`, scrub titles via `CODEX_TELEMETRY_CONTENT=0`).
+     - `sessions.json` (shared workspace briefs and warm thread bindings).
+     - `providers.json` (written with `0o600` on POSIX; inherits user-profile ACLs on Windows).
+     - `update-check.json` (6-hour cached GitHub Releases check metadata).
+2. **PreInvocation Hook Scratch State (`hooks/collab-mode-hook.js:85-115`)**:
+   - When Antigravity passes `artifactDirectoryPath` and `conversationId`, the hook writes a small debounce marker map (`<artifactDirectoryPath>/scratch/.codex_collab_hook_state.json`, capped at 50 conversations) recording only the non-secret collaboration mode signature (enabled flag, preferred provider/model/fastModel names, quotaSaver/autoShareSession flags). Write failures are non-fatal.
+3. **Task Working Directories (`cwd` / `--worktree`)**:
+   - The Conductor Node process does **not** directly modify user repository files. Workspace file changes are performed exclusively by spawned `codex exec` child processes under the requested sandbox (`read-only`, `workspace-write`, or `danger-full-access`) and optional `--worktree` isolation.
+4. **Plugin Install / Uninstall Target (`scripts/install.mjs:12-26, 77-177`)**:
+   - `npm run install:plugin` (`node scripts/install.mjs`) defaults to `~/.gemini/config/plugins/codex-conductor` (overridable via `--target`).
+   - Copies only: `package.json`, `plugin.json`, `mcp_config.json`, `hooks.json`, `LICENSE`, `README.md`, `docs/README.zh-CN.md`, `assets/`, `hooks/`, `rules/`, `skills/`, `src/`, and `ui/`.
+   - `--uninstall` validates both CLI args (`parseArgs`, `scripts/install.mjs:151-173`, rejects missing/empty/flag-like `--target`) and target directory (`validateUninstallTarget`, `scripts/install.mjs:77-149`): refuses filesystem roots, user home directory, repository root, **any ancestor directory containing them** (using canonical `realpathSync` component-aware comparison; fails closed on canonicalization errors), missing `<target>/plugin.json`, or mismatched `plugin.json` `name !== "codex-conductor"`, exiting non-zero without removing files.
+
+---
+
+## 3. Read Boundaries & Credential Handling
+
+- **`~/.codex/config.toml` (`src/codex-resolver.js:55-67, 97-185`)**:
+  - Reads `CODEX_CLI_PATH`, top-level `model_provider` / `openai_base_url`, and `[model_providers.<name>]` structural metadata (`base_url`, `experimental_bearer_token`, `env_key`, and presence of `http_headers` / `env_http_headers` tables).
+  - Secret/header values are converted into booleans (`hasBearerToken`, `hasAuthHeaders`) and **never** returned to MCP clients, logged, or transmitted externally.
+- **`~/.codex/auth.json` & `OPENAI_API_KEY` (`src/codex-resolver.js:193-218, 577-717`)**:
+  - Inspected solely for non-empty presence (`configured: boolean`); token and key strings are never extracted into responses or logs.
+- **External Provider Keys (`src/external-providers.js:48-53, 199-207, 262-392, 452-502`)**:
+  - Stored locally in `<dataDir>/providers.json` (`0o600` on POSIX), masked as `sk-***xxxx` in all tool/UI responses (`maskApiKey`), and sent only in `Authorization: Bearer` headers to that provider's own configured `baseUrl`.
+  - **Origin binding & redirect blocking**: Updating an existing provider's `baseUrl` to a different origin without explicitly supplying a new `apiKey` clears the stored `apiKey` (`src/external-providers.js:199-207`), preventing old-origin credentials from being forwarded to a different host. Both `pingProvider` and `chatCompletion` enforce `redirect: "manual"` via `_fetchSameOriginOnly` (`src/external-providers.js:262-308`), following only `301`/`302`/`303`/`307`/`308` same-origin redirects and blocking any cross-origin redirect before credentials or `POST` prompt bodies can be replayed to an unsaved origin.
+  - Note: `pingProvider` (`codex_ui_providers` `action="ping"`) can probe any saved provider record (including `enabled: false`) so users can verify connectivity before enabling routing.
+- **App-Server Diagnostic Stderr (`src/app-server-client.js:21-25, 157-325`)**:
+  - Captured via UTF-8 `StringDecoder`, incrementally redacted (`Bearer ...` → `Bearer [REDACTED]`, `sk-...` → `sk-[REDACTED]`) **before** storage in the 8 KB ring buffer (preserving raw trailing token/cross-newline `Bearer` state across chunks and discarding continuations of oversized in-progress secrets); after ring eviction, leading partial lines are trimmed when another line follows while oversized (>8 KB) single records retain their redacted UTF-8-safe suffix.
+
+---
+
+## 4. Network Egress Inventory
+
+Every outbound network call in `src/` (cross-checked against `grep -n "fetch(\|https\?://" src/` and `net.createConnection`):
+
+| # | Destination | Trigger | Source Location | Opt-out / Control |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | `GET https://api.github.com/repos/xiangsi-max/antigravity-codex-conductor/releases/latest` (and release page link `https://github.com/xiangsi-max/antigravity-codex-conductor/releases`) | Non-blocking startup / `--doctor` update check; `User-Agent: antigravity-codex-conductor/<version>`, 6h disk cache, 4s timeout, zero user/workspace payload | `src/update-checker.js:8-18, 224-228` | Set `CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK` to `1`, `true`, `yes`, or `on` |
+| 2 | `GET <baseUrl>/models` and `POST <baseUrl>/chat/completions` on user-configured external providers | Only when user explicitly pings a saved provider (`codex_ui_providers` `ping`, allowed even while `enabled: false`) or routes `codex_ask` to an enabled `<providerId>/<modelId>`. Built-in preset URLs (`https://api.deepseek.com/v1`, `https://openrouter.ai/api/v1`, `http://127.0.0.1:11434/v1`, `https://api.openai.com/v1`) are inert until explicitly saved by the user. Cross-origin redirects (`301`/`302`/`303`/`307`/`308`) are blocked (`redirect: "manual"`) | `src/external-providers.js:10-39, 92-109, 262-392, 452-502` | Only targets saved provider origins |
+| 3 | Local loopback TCP connect (`127.0.0.1` / `localhost` / `::1`) | Doctor & `ping_local` readiness/latency probe for local relays declared in `config.toml`; raw TCP connect/destroy with zero HTTP payload or credentials | `src/codex-resolver.js:20-47`, `src/external-providers.js:62-90` | Loopback only |
+| 4 | OpenAI / user-configured `model_provider` endpoints via spawned Codex CLI | Outbound traffic initiated by `codex exec` and `codex app-server --stdio` child processes | External to Conductor (Codex CLI binary) | Controlled by user's `~/.codex/config.toml` and Collaboration Mode toggle |
+
+---
+
+## 5. Process Execution & Injection Controls
+
+- **Binary Resolution (`src/codex-resolver.js`)**: Resolves only the local Codex CLI executable (checking `CODEX_PATH` override, `config.toml` `CODEX_CLI_PATH`, `PATH`, npm shims, and WindowsApps). On Windows, `.cmd` shims are unwrapped to their underlying `codex.exe` whenever possible so `needsShellFallback` stays `false`.
+- **Direct Execution by Default (`src/task-manager.js:1554-1563`, `src/app-server-client.js:394-480`)**: Child processes are spawned directly without a shell (`shell: false`; when Windows `.cmd`/`.bat` shims use `cmd.exe /d /s /c`, `app-server-client` avoids double-wrapping `shell: true`). Prompts are streamed over `stdin` (`-`), never placed on `argv` (covered by >100 KB UTF-8 regression test).
+- **Shell Fallback Guards (`src/validate.js:14-52`, `src/app-server-client.js:394-425`, `src/task-manager.js:90-95, 1554-1563`, `src/store.js:803-813`)**: Provider names are validated against `/^[A-Za-z0-9_.-]+$/` (`assertProviderName`) before spawning or persisting. Whenever `binary.needsShellFallback` is true, `assertSafeShellFallbackArgs` strictly requires every `-c` flag to be followed by an allowlisted quoted assignment (`model_provider`, `service_tier`, or `model_reasoning_effort` with `[A-Za-z0-9_.-]+` values, rejecting unquoted or unknown keys and trailing `-c`) and rejects `cmd.exe` metacharacters (`&`, `|`, `<`, `>`, `^`, `%`, `!`, `;`, `` ` ``, `"`, `\r`, `\n`) across all other dynamic worker/app-server arguments (permitting ordinary paths with spaces). Doctor visibly reports `Shell fallback: ACTIVE (binary=..., reason=...)` and `safetyAudit.shellFallback: true`.
+- **Schema Validation & Argument Projection (`src/validate.js:122-227`, `src/server.js:2140-2154`)**: Tool arguments are validated against declared `inputSchema` types, required fields, enums, and numeric bounds, and projected onto `schema.properties` (`projectToolArguments`) so undeclared keys are ignored without reaching handlers.
+- **No Silent Stdio Failures (`src/server.js:2172-2192, 2344-2388, 2442-2474, 2534-2563`)**: Unexpected `handleMessage` and stdio dispatch exceptions are logged to `stderr` and return JSON-RPC `-32603` errors for requests carrying an `id`; unknown pre-init methods (e.g. `server/discover`) return `-32601`. On `stdin` EOF, the server drains accepted in-flight handlers (bounded by each tool's own timeout), closes server state (`server.close()`), awaits queued `stdout` write callbacks (or broken-stream `error`/`close`), and then exits.
+
+---
+
+## 6. Meaning of "Official CLI Only"
+
+- Conductor executes exclusively documented `codex exec` and `codex app-server --stdio` subcommands and flags.
+- It never reads browser cookies, scrapes web UIs, hijacks OAuth sessions, or performs UI automation.
+- In `v0.9.0`, `codex_doctor` and `--doctor` strictly separate **measured diagnostics** (`safetyAudit`: `officialCliOnly`, `binaryProvenance`, `provenanceVerified`, `shellFallback`) from **declared policy commitments** (`safetyPolicy`: `noCookieOrSessionAccess`, `noCredentialExfiltration`, `localOnlyStorage`). Deprecated policy aliases in `safetyAudit` remain dual-written for `v0.9.x` compatibility and will be removed in `v0.10`.
+
+---
+
+## 7. Known Unmitigated Risks (`v0.9.0`)
+
+1. **No cross-process write lock**: Repo write locks (`TaskManager.writeLocks`) and `state.json`/`sessions.json` updates are coordinated only within a single MCP server process; multiple simultaneous Conductor instances against the same repo or `dataDir` use last-write-wins (cross-process lock planned for `v0.10`).
+2. **Unverified OS binary signature**: `binaryProvenance` distinguishes `discovered-unverified` vs `custom-override`, but OS code-signing / publisher signatures on the resolved `codex` binary are not cryptographically verified (`provenanceVerified: false`).
+3. **Unsigned commits / releases**: Git tags and npm tarballs are not yet signed with npm `--provenance` or Sigstore (planned for `v0.10`).
+4. **Coalesced persistence window (≤400 ms)**: Non-terminal streaming updates within the active coalescing window could be lost on an uncatchable `SIGKILL` or sudden power loss. Terminal commits (`commitTask`), settings changes, and clean `stdin` close / `SIGINT` / `SIGTERM` / `exit` hooks flush synchronously. Users requiring strict per-event durability can set `CODEX_CONDUCTOR_SAVE_DELAY_MS=0`.
+5. **Windows file permissions**: On Windows, `<dataDir>/providers.json` relies on standard user-profile NTFS ACLs rather than POSIX `0o600` mode bits.
+6. **Standalone `--doctor` scope**: CLI `--doctor` inspects local files in a fresh process (`store.scope="standalone"`, `appServer.scope="standalone"`); live in-memory persistence errors and running `app-server` stderr tails are reported via the active MCP server's `codex_doctor` tool.
