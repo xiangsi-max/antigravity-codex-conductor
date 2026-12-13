@@ -434,7 +434,7 @@
             <div class="cs-head-meta">
               <div class="cs-title-row">
                 <span class="cs-title">${esc(t("title"))}</span>
-                <span class="cs-ver">v${esc((snapshot && snapshot.version) || "0.8.0")}</span>
+                <span class="cs-ver">v${esc((snapshot && snapshot.version) || "dev")}</span>
               </div>
               <span class="cs-phase">${esc(phaseLabel)}</span>
             </div>

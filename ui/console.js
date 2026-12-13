@@ -711,7 +711,7 @@
     const safeUrl = typeof uc.releaseUrl === "string" && /^https:\/\//i.test(uc.releaseUrl) ? uc.releaseUrl : "";
     const text = t("updateBanner")
       .replace("{latest}", uc.latestVersion)
-      .replace("{current}", uc.currentVersion || (snapshot && snapshot.version) || "0.8.0");
+      .replace("{current}", uc.currentVersion || (snapshot && snapshot.version) || "dev");
     return `
       <div class="cc-update-bar" id="cc-update-bar">
         <span>${esc(text)}${safeUrl ? ` · <a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(t("viewRelease"))}</a>` : ""}</span>
@@ -879,7 +879,7 @@
           <div class="cc-form-grid">
             <div class="cc-field" style="grid-column:1 / -1">
               <label>${esc(t("goalLabel"))}</label>
-              <input class="cc-input" id="f-sess-goal" value="${esc(sessionDraft.goal)}" placeholder="e.g. Ship v0.7.0 with shared session memory and 1-click model selector" />
+              <input class="cc-input" id="f-sess-goal" value="${esc(sessionDraft.goal)}" placeholder="e.g. Ship shared session memory and 1-click model selector" />
             </div>
             <div class="cc-field">
               <label>${esc(t("decisionsLabel"))}</label>
@@ -1576,8 +1576,8 @@
           <div class="cc-cap-grid">
             <div class="cc-cap-item"><span>Binary Discovery</span><span style="color:${boolColor(safety && safety.officialCliOnly)}">${esc((safety && safety.binaryProvenance) || "unverified")}</span></div>
             <div class="cc-cap-item"><span>Official CLI Only</span><span style="color:${boolColor(safety && safety.officialCliOnly)}">${esc(boolStr(safety && safety.officialCliOnly))}</span></div>
-            <div class="cc-cap-item"><span>Zero Cookie / Hijack</span><span style="color:${boolColor(safety && safety.zeroCookieOrSessionAccess)}">${esc(boolStr(safety && safety.zeroCookieOrSessionAccess))}</span></div>
-            <div class="cc-cap-item"><span>Zero Key Exfiltration</span><span style="color:${boolColor(safety && safety.zeroCredentialExfiltration)}">${esc(boolStr(safety && safety.zeroCredentialExfiltration))}</span></div>
+            <div class="cc-cap-item"><span>Zero Cookie / Hijack</span><span style="color:${boolColor(snapshot && snapshot.safetyPolicy ? snapshot.safetyPolicy.noCookieOrSessionAccess : safety && safety.zeroCookieOrSessionAccess)}">${esc(boolStr(snapshot && snapshot.safetyPolicy ? snapshot.safetyPolicy.noCookieOrSessionAccess : safety && safety.zeroCookieOrSessionAccess))}</span></div>
+            <div class="cc-cap-item"><span>Zero Key Exfiltration</span><span style="color:${boolColor(snapshot && snapshot.safetyPolicy ? snapshot.safetyPolicy.noCredentialExfiltration : safety && safety.zeroCredentialExfiltration)}">${esc(boolStr(snapshot && snapshot.safetyPolicy ? snapshot.safetyPolicy.noCredentialExfiltration : safety && safety.zeroCredentialExfiltration))}</span></div>
           </div>
           <div style="font-size:11.5px;color:var(--cc-text-muted)">${esc((safety && safety.note) || "Safety audit telemetry unavailable on this snapshot.")}</div>
         </div>
@@ -1680,7 +1680,7 @@
             <div class="cc-title-wrap">
               <div class="cc-title-row">
                 <span class="cc-title">${esc(t("title"))}</span>
-                <span class="cc-ver">v${esc((snapshot && snapshot.version) || "0.8.0")}</span>
+                <span class="cc-ver">v${esc((snapshot && snapshot.version) || "dev")}</span>
               </div>
               <span class="cc-subtitle">${esc(t("subtitle"))} · ${esc(phaseText(orbState))}</span>
             </div>

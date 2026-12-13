@@ -1,7 +1,7 @@
 {
   "name": "codex-conductor",
   "displayName": "Codex Conductor",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Quota-Saver Antigravity + OpenAI Codex orchestration: warm-thread cache reuse, fastModel routing, 1-click rework loop, model-aware service_tier speed tiers, official CLI safety, parallel worktree workers, and live MCP App console.",
   "logo": "assets/logo.svg",
   "author": {

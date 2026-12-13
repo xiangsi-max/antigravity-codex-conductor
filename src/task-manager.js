@@ -6,11 +6,13 @@ const path = require("path");
 const crypto = require("crypto");
 const { EventEmitter } = require("events");
 const { spawn, execFile } = require("child_process");
+const { StringDecoder } = require("string_decoder");
 
 const { resolveCodexBinary } = require("./codex-resolver");
 const { STRUCTURED_REVIEW_SCHEMA, buildRolePrompt, resolveRoleOptions } = require("./roles");
 const { createStreamParser, truncateText } = require("./event-parser");
 const { TERMINAL_STATES } = require("./store");
+const { assertProviderName, assertSafeShellFallbackArgs } = require("./validate");
 const { buildSharedContextBlock, normalizeSessionKey } = require("./shared-session");
 const { getGitRoot, snapshotGitWorkspace, computeGitDelta, buildScopedDiff, canonicalPath } = require("./git-audit");
 const { resolveServiceTier } = require("./service-tier");
@@ -89,10 +91,7 @@ function appendProviderOverride(cliArgs, provider) {
   if (!provider) return;
   const name = String(provider).trim();
   if (!name) return;
-  if (!/^[A-Za-z0-9_.-]+$/.test(name)) {
-    throw new Error(`Invalid provider name: ${name}`);
-  }
-  cliArgs.push("-c", `model_provider="${name}"`);
+  cliArgs.push("-c", `model_provider="${assertProviderName(name)}"`);
 }
 
 function appendServiceTierOverride(cliArgs, tierInfo) {
@@ -542,11 +541,11 @@ class TaskManager extends EventEmitter {
     };
     task.eventsCount += 1;
     task.recentEvents.push(startEvt);
-    this.store.putTask(task);
+    this._safePersistTask(task);
     if (tierInfo.degraded && tierInfo.warning) {
-      this.store.appendEvent(taskId, task.recentEvents[0]);
+      this._safeAppendEvent(taskId, task.recentEvents[0]);
     }
-    this.store.appendEvent(taskId, startEvt);
+    this._safeAppendEvent(taskId, startEvt);
     this.emit("task_updated", task);
 
     const runAsync = async () => {
@@ -555,7 +554,7 @@ class TaskManager extends EventEmitter {
         if (!curThink || curThink.status === "cancelled") return;
         curThink.phase = "thinking";
         curThink.updatedAt = new Date(this.now()).toISOString();
-        this.store.putTask(curThink);
+        this._safePersistTask(curThink);
         this.emit("task_updated", curThink);
 
         const res = await this.externalProviders.chatCompletion({
@@ -580,13 +579,17 @@ class TaskManager extends EventEmitter {
           cur.savedHandoffChars = res.content.length - 4000;
         }
         if (this.sharedSessions && ctxPrep.recordSession) {
-          this.sharedSessions.recordTurn(ctxPrep.sessionKey, {
-            taskId,
-            cwd,
-            role: cur.role,
-            bindThread: false,
-            summary: res.content,
-          });
+          try {
+            this.sharedSessions.recordTurn(ctxPrep.sessionKey, {
+              taskId,
+              cwd,
+              role: cur.role,
+              bindThread: false,
+              summary: res.content,
+            });
+          } catch {
+            // Non-fatal session persistence failure
+          }
         }
         const msgEvt = {
           ts: doneIso,
@@ -595,10 +598,14 @@ class TaskManager extends EventEmitter {
         };
         cur.eventsCount += 1;
         cur.recentEvents.push(msgEvt);
-        this.store.appendEvent(taskId, msgEvt);
-        this.store.putTask(cur);
+        this._safeAppendEvent(taskId, msgEvt);
+        this._safePersistTask(cur, { commit: true });
         if (this.telemetry) {
-          this.telemetry.record(cur, this.store.getSettings());
+          try {
+            this.telemetry.record(cur, this.store.getSettings());
+          } catch {
+            // Non-fatal telemetry write failure
+          }
         }
         this.emit("task_updated", cur);
         this.emit("task_finished", cur);
@@ -615,17 +622,21 @@ class TaskManager extends EventEmitter {
         const errEvt = { ts: errIso, kind: "error", text: cur.error };
         cur.eventsCount += 1;
         cur.recentEvents.push(errEvt);
-        this.store.appendEvent(taskId, errEvt);
-        this.store.putTask(cur);
+        this._safeAppendEvent(taskId, errEvt);
+        this._safePersistTask(cur, { commit: true });
         if (this.telemetry) {
-          this.telemetry.record(cur, this.store.getSettings());
+          try {
+            this.telemetry.record(cur, this.store.getSettings());
+          } catch {
+            // Non-fatal telemetry write failure
+          }
         }
         this.emit("task_updated", cur);
         this.emit("task_finished", cur);
       }
     };
 
-    void runAsync();
+    void runAsync().catch(() => {});
     return this.maybeSyncWait(task, syncWaitMs);
   }
 
@@ -1229,7 +1240,8 @@ class TaskManager extends EventEmitter {
           survivingRoot.reworkMaxRound = Math.max(Number(survivingRoot.reworkMaxRound || 0), reworkRound);
           survivingRoot.reworkHistory = [...freshHistory, entry].slice(-MAX_REWORK_HISTORY_ENTRIES);
           survivingRoot.updatedAt = new Date(this.now()).toISOString();
-          this.store.putTask(survivingRoot);
+          this.store.tasks[survivingRoot.taskId] = survivingRoot;
+          this._safeSaveStore("rework_history");
           return taskRecord;
         }
         // Root was pruned while inserting the new rework task; transfer canonical history to a surviving chain member.
@@ -1267,7 +1279,7 @@ class TaskManager extends EventEmitter {
         liveTaskRecord.reworkRootTaskId = newRoot.taskId;
         taskRecord.reworkRootTaskId = newRoot.taskId;
         this.reworkRootRedirects.set(rootTaskId, newRoot.taskId);
-        this.store.save();
+        this._safeSaveStore("rework_history_redirect");
         return this.store.getTask(taskRecord.taskId) || liveTaskRecord;
       };
 
@@ -1377,7 +1389,7 @@ class TaskManager extends EventEmitter {
     for (const id of rootIds) {
       if (id !== newRoot.taskId) this.reworkRootRedirects.set(id, newRoot.taskId);
     }
-    this.store.save();
+    this._safeSaveStore("repair_rework_history");
     return newRoot;
   }
 
@@ -1498,10 +1510,10 @@ class TaskManager extends EventEmitter {
       const warningEvent = { ts: nowIso, kind: "warning", text: cfg.serviceTierWarning };
       task.eventsCount += 1;
       task.recentEvents.push(warningEvent);
-      this.store.appendEvent(task.taskId, warningEvent);
+      this._safeAppendEvent(task.taskId, warningEvent);
     }
 
-    this.store.putTask(task);
+    this._safePersistTask(task);
     this.emit("task_updated", task);
 
     const launchInsideLock = () =>
@@ -1521,7 +1533,7 @@ class TaskManager extends EventEmitter {
             cur.finishedAt = new Date(this.now()).toISOString();
             cur.updatedAt = cur.finishedAt;
             this._syncReworkHistoryStatus(cur);
-            this.store.putTask(cur);
+            this._safePersistTask(cur, { commit: true });
             this.emit("task_updated", cur);
             this.emit("task_finished", cur);
             rejectLaunch(new Error(errMsg));
@@ -1539,6 +1551,9 @@ class TaskManager extends EventEmitter {
           const fullArgs = [...(binary.spawnPrefixArgs || []), ...cfg.cliArgs];
           let child;
           try {
+            if (binary.needsShellFallback) {
+              assertSafeShellFallbackArgs(cfg.cliArgs);
+            }
             child = this.spawnFn(binary.spawnCommand, fullArgs, {
               cwd: cfg.cwd,
               env: mergeLocalNoProxy(process.env),
@@ -1552,7 +1567,7 @@ class TaskManager extends EventEmitter {
             cur.finishedAt = new Date(this.now()).toISOString();
             cur.updatedAt = cur.finishedAt;
             this._syncReworkHistoryStatus(cur);
-            this.store.putTask(cur);
+            this._safePersistTask(cur, { commit: true });
             this.emit("task_updated", cur);
             this.emit("task_finished", cur);
             rejectLaunch(spawnErr);
@@ -1561,7 +1576,7 @@ class TaskManager extends EventEmitter {
 
           cur.pid = child.pid || null;
           this._syncReworkHistoryStatus(cur);
-          this.store.putTask(cur);
+          this._safePersistTask(cur);
           this.processes.set(task.taskId, child);
           this.emit("task_updated", cur);
           resolveLaunch(this.store.getTask(task.taskId));
@@ -1596,7 +1611,7 @@ class TaskManager extends EventEmitter {
               if (!latest || TERMINAL_STATES.has(latest.status)) return;
               idleTimedOut = true;
               latest.error = `Codex worker timed out after ${idleMs}ms of inactivity.`;
-              this.store.putTask(latest);
+              this._safePersistTask(latest);
               if (child.pid) {
                 void this._killProcessTree(child.pid, child);
               }
@@ -1613,7 +1628,7 @@ class TaskManager extends EventEmitter {
 
             const timestamp = new Date(this.now()).toISOString();
             const stamped = Object.assign({ ts: timestamp }, evt);
-            this.store.appendEvent(task.taskId, stamped);
+            this._safeAppendEvent(task.taskId, stamped);
 
             if (evt.threadId && !current.codexThreadId) {
               current.codexThreadId = evt.threadId;
@@ -1650,10 +1665,11 @@ class TaskManager extends EventEmitter {
               current.recentEvents = current.recentEvents.slice(-MAX_TIMELINE_EVENTS);
             }
             current.updatedAt = timestamp;
-            this.store.putTask(current);
+            this._safePersistTask(current);
             this.emit("task_updated", current);
           });
 
+          const stderrDecoder = new StringDecoder("utf8");
           if (child.stdout) {
             child.stdout.on("data", (chunk) => {
               resetIdleTimer();
@@ -1663,8 +1679,8 @@ class TaskManager extends EventEmitter {
           if (child.stderr) {
             child.stderr.on("data", (chunk) => {
               resetIdleTimer();
-              const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
-              this.store.appendStderr(task.taskId, text);
+              const text = Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk);
+              if (text) this._safeAppendStderr(task.taskId, text);
             });
           }
 
@@ -1673,113 +1689,125 @@ class TaskManager extends EventEmitter {
             const finalize = async (code, signal, spawnErr) => {
               if (finalized) return;
               finalized = true;
-              clearIdleTimer();
-              parser.flush();
-              this.processes.delete(task.taskId);
-
-              const current = this.store.getTask(task.taskId);
-              if (!current) {
-                resolveFinish();
-                return;
-              }
-
-              const endIso = new Date(this.now()).toISOString();
-              if (current.status !== "cancelled") {
-                if (idleTimedOut) {
-                  current.status = "failed";
-                } else if (spawnErr) {
-                  current.status = "failed";
-                  current.error = spawnErr.message || String(spawnErr);
-                } else if (code === 0) {
-                  current.status = "completed";
-                } else {
-                  current.status = "failed";
-                  const stderrTail = this.store.readStderr(task.taskId, 800);
-                  current.error =
-                    stderrTail || `Codex exited with code ${code}${signal ? ` (signal ${signal})` : ""}`;
-                }
-              }
-              current.phase = current.status;
-              current.exitCode = typeof code === "number" ? code : null;
-              current.finishedAt = current.finishedAt || endIso;
-              current.updatedAt = endIso;
-              this._syncReworkHistoryStatus(current);
-
-              const fileMsg = this.store.readLastMessage(task.taskId);
-              if (fileMsg) {
-                current.lastMessage = fileMsg;
-              }
-
-              if (current.structuredReview && current.lastMessage) {
-                try {
-                  current.reviewResult = JSON.parse(current.lastMessage);
-                } catch {
-                  // Keep raw lastMessage if non-JSON
-                }
-              }
-
-              const diffDir =
-                current.worktreePath && fs.existsSync(current.worktreePath)
-                  ? current.worktreePath
-                  : current.cwd;
               try {
-                const afterSnap = await snapshotGitWorkspace(diffDir, this.execFileFn);
-                let baselineSnap = beforeSnap;
-                // Linked worktree starts clean at beforeSnap.head; avoid blaming main-checkout dirty files
-                if (
-                  beforeSnap &&
-                  afterSnap &&
-                  canonicalPath(beforeSnap.root) !== canonicalPath(afterSnap.root)
-                ) {
-                  baselineSnap = {
-                    root: afterSnap.root,
-                    canonicalRoot: afterSnap.canonicalRoot,
-                    head: beforeSnap.head,
-                    unborn: beforeSnap.unborn,
-                    entries: Object.create(null),
-                  };
-                }
-                current.gitDelta = await computeGitDelta(baselineSnap, afterSnap, this.execFileFn);
-              } catch {
-                // Non-fatal if git delta inspection fails
-              }
-
-              if (current.compactMode && current.lastMessage && current.lastMessage.length > 4000) {
-                current.savedHandoffChars = current.lastMessage.length - 4000;
-              }
-
-              if (this.sharedSessions && cfg.recordSession && current.status === "completed") {
+                clearIdleTimer();
                 try {
-                  this.sharedSessions.recordTurn(cfg.sessionKey || current.cwd, {
-                    taskId: current.taskId,
-                    cwd: current.cwd,
-                    role: current.role,
-                    threadId: current.codexThreadId,
-                    sandbox: current.sandbox,
-                    autoApprove: current.autoApprove,
-                    profile: cfg.profile || null,
-                    provider: current.provider,
-                    bindThread: cfg.bindThread === true,
-                    briefRevision: cfg.briefRevision,
-                    summary: current.lastMessage,
-                  });
+                  parser.flush();
                 } catch {
-                  // Non-fatal session persistence failure
+                  // Non-fatal if flushing trailing stream buffer fails during finalization
                 }
-              }
+                const trailingStderr = stderrDecoder.end();
+                if (trailingStderr) {
+                  this._safeAppendStderr(task.taskId, trailingStderr);
+                }
+                this.processes.delete(task.taskId);
 
-              if (this.telemetry) {
+                const current = this.store.getTask(task.taskId);
+                if (!current) {
+                  return;
+                }
+
+                const endIso = new Date(this.now()).toISOString();
+                if (current.status !== "cancelled") {
+                  if (idleTimedOut) {
+                    current.status = "failed";
+                  } else if (spawnErr) {
+                    current.status = "failed";
+                    current.error = spawnErr.message || String(spawnErr);
+                  } else if (code === 0) {
+                    current.status = "completed";
+                  } else {
+                    current.status = "failed";
+                    const stderrTail = this.store.readStderr(task.taskId, 800);
+                    current.error =
+                      stderrTail || `Codex exited with code ${code}${signal ? ` (signal ${signal})` : ""}`;
+                  }
+                }
+                current.phase = current.status;
+                current.exitCode = typeof code === "number" ? code : null;
+                current.finishedAt = current.finishedAt || endIso;
+                current.updatedAt = endIso;
+                this._syncReworkHistoryStatus(current);
+
+                const fileMsg = this.store.readLastMessage(task.taskId);
+                if (fileMsg) {
+                  current.lastMessage = fileMsg;
+                }
+
+                if (current.structuredReview && current.lastMessage) {
+                  try {
+                    current.reviewResult = JSON.parse(current.lastMessage);
+                  } catch {
+                    // Keep raw lastMessage if non-JSON
+                  }
+                }
+
+                const diffDir =
+                  current.worktreePath && fs.existsSync(current.worktreePath)
+                    ? current.worktreePath
+                    : current.cwd;
                 try {
-                  this.telemetry.record(current, this.store.getSettings());
+                  const afterSnap = await snapshotGitWorkspace(diffDir, this.execFileFn);
+                  let baselineSnap = beforeSnap;
+                  // Linked worktree starts clean at beforeSnap.head; avoid blaming main-checkout dirty files
+                  if (
+                    beforeSnap &&
+                    afterSnap &&
+                    canonicalPath(beforeSnap.root) !== canonicalPath(afterSnap.root)
+                  ) {
+                    baselineSnap = {
+                      root: afterSnap.root,
+                      canonicalRoot: afterSnap.canonicalRoot,
+                      head: beforeSnap.head,
+                      unborn: beforeSnap.unborn,
+                      entries: Object.create(null),
+                    };
+                  }
+                  current.gitDelta = await computeGitDelta(baselineSnap, afterSnap, this.execFileFn);
                 } catch {
-                  // Non-fatal telemetry write error
+                  // Non-fatal if git delta inspection fails
                 }
-              }
 
-              this.store.putTask(current);
-              this.emit("task_updated", current);
-              this.emit("task_finished", current);
-              resolveFinish();
+                if (current.compactMode && current.lastMessage && current.lastMessage.length > 4000) {
+                  current.savedHandoffChars = current.lastMessage.length - 4000;
+                }
+
+                if (this.sharedSessions && cfg.recordSession && current.status === "completed") {
+                  try {
+                    this.sharedSessions.recordTurn(cfg.sessionKey || current.cwd, {
+                      taskId: current.taskId,
+                      cwd: current.cwd,
+                      role: current.role,
+                      threadId: current.codexThreadId,
+                      sandbox: current.sandbox,
+                      autoApprove: current.autoApprove,
+                      profile: cfg.profile || null,
+                      provider: current.provider,
+                      bindThread: cfg.bindThread === true,
+                      briefRevision: cfg.briefRevision,
+                      summary: current.lastMessage,
+                    });
+                  } catch {
+                    // Non-fatal session persistence failure
+                  }
+                }
+
+                if (this.telemetry) {
+                  try {
+                    this.telemetry.record(current, this.store.getSettings());
+                  } catch {
+                    // Non-fatal telemetry write error
+                  }
+                }
+
+                // Always synchronously commit the completed final record (including gitDelta & lastMessage)
+                // without crashing the process or stranding write locks if disk persistence fails (e.g. ENOSPC).
+                this._safePersistTask(current, { commit: true });
+                this.emit("task_updated", current);
+                this.emit("task_finished", current);
+              } finally {
+                resolveFinish();
+              }
             };
 
             child.once("error", (err) => {
@@ -1817,6 +1845,87 @@ class TaskManager extends EventEmitter {
     return await launchInsideLock();
   }
 
+  /**
+   * Persist task mutations without letting disk errors (e.g. ENOSPC) crash event/close callbacks
+   * or deadlock repo write locks; TaskStore retains dirty state, lastSaveError, and retry backoff.
+   * @param {Record<string, any>} task
+   * @param {{ commit?: boolean }} [opts]
+   */
+  _safePersistTask(task, opts = {}) {
+    try {
+      if (opts.commit && typeof this.store.commitTask === "function") {
+        this.store.commitTask(task);
+      } else {
+        this.store.putTask(task);
+      }
+      return null;
+    } catch (err) {
+      try {
+        const msg = err && /** @type {any} */ (err).message ? /** @type {any} */ (err).message : String(err);
+        process.stderr.write(`[codex-conductor] task persistence failed (${task?.taskId}): ${msg}\n`);
+      } catch {
+        // Ignore stderr write failure
+      }
+      return err;
+    }
+  }
+
+  /** @param {string} label */
+  _safeSaveStore(label) {
+    try {
+      this.store.save();
+      return null;
+    } catch (err) {
+      try {
+        const msg = err && /** @type {any} */ (err).message ? /** @type {any} */ (err).message : String(err);
+        process.stderr.write(`[codex-conductor] store save failed (${label}): ${msg}\n`);
+      } catch {
+        // Ignore stderr write failure
+      }
+      return err;
+    }
+  }
+
+  /**
+   * Append a task event without crashing stream callbacks or finalization on disk errors (e.g. ENOSPC).
+   * @param {string} taskId
+   * @param {Record<string, any>} evt
+   */
+  _safeAppendEvent(taskId, evt) {
+    try {
+      this.store.appendEvent(taskId, evt);
+      return null;
+    } catch (err) {
+      try {
+        const msg = err && /** @type {any} */ (err).message ? /** @type {any} */ (err).message : String(err);
+        process.stderr.write(`[codex-conductor] event append failed (${taskId}): ${msg}\n`);
+      } catch {
+        // Ignore stderr write failure
+      }
+      return err;
+    }
+  }
+
+  /**
+   * Append worker stderr without crashing stream callbacks or finalization on disk errors (e.g. ENOSPC).
+   * @param {string} taskId
+   * @param {string} text
+   */
+  _safeAppendStderr(taskId, text) {
+    try {
+      this.store.appendStderr(taskId, text);
+      return null;
+    } catch (err) {
+      try {
+        const msg = err && /** @type {any} */ (err).message ? /** @type {any} */ (err).message : String(err);
+        process.stderr.write(`[codex-conductor] stderr append failed (${taskId}): ${msg}\n`);
+      } catch {
+        // Ignore stderr write failure
+      }
+      return err;
+    }
+  }
+
   _syncReworkHistoryStatus(task) {
     if (!task.reworkRootTaskId || !(task.reworkRound > 0)) return;
     const resolvedRootId = this._resolveRedirectedRootId(task.reworkRootTaskId);
@@ -1828,7 +1937,7 @@ class TaskManager extends EventEmitter {
       entry.status = task.status;
       entry.finishedAt = task.finishedAt || null;
       root.reworkHistory = history;
-      this.store.putTask(root);
+      this._safePersistTask(root);
     }
   }
 
@@ -1934,7 +2043,7 @@ class TaskManager extends EventEmitter {
     task.updatedAt = nowIso;
     task.error = reason;
     this._syncReworkHistoryStatus(task);
-    this.store.putTask(task);
+    const saveErr = this._safePersistTask(task, { commit: true });
 
     const child = this.processes.get(taskId);
     const pid = child?.pid || task.pid;
@@ -1944,7 +2053,11 @@ class TaskManager extends EventEmitter {
 
     this.emit("task_updated", task);
     this.emit("task_finished", task);
-    return { cancelled: true, alreadyFinished: false, task: this.store.getTask(taskId) };
+    const out = { cancelled: true, alreadyFinished: false, task: this.store.getTask(taskId) };
+    if (saveErr) {
+      out.saveError = saveErr && /** @type {any} */ (saveErr).message ? /** @type {any} */ (saveErr).message : String(saveErr);
+    }
+    return out;
   }
 
   async _killProcessTree(pid, child) {

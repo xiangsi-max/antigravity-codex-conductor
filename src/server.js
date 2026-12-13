@@ -19,6 +19,18 @@ const { inspectCodexHealth } = require("./codex-resolver");
 const { UpdateChecker } = require("./update-checker");
 const { buildConsoleHtml, buildSidebarHtml } = require("./ui-builder");
 const { truncateText } = require("./event-parser");
+const { validateToolArguments, projectToolArguments } = require("./validate");
+const VERSION = require("./version");
+
+const TOOL_VALIDATION_OVERRIDES = {
+  codex_list_tasks: {
+    skipBoundsFields: new Set(["limit"]),
+    skipEnumFields: new Set(["status"]),
+  },
+  codex_wait: {
+    skipBoundsFields: new Set(["timeoutMs"]),
+  },
+};
 
 const SIDEBAR_RESOURCE_URI = "ui://codex-conductor/sidebar.html";
 const CONSOLE_RESOURCE_URI = "ui://codex-conductor/console.html";
@@ -34,8 +46,21 @@ const MAX_RESULT_TEXT_CHARS = 24000;
 const COMPACT_HANDOFF_CHARS = 4000;
 
 /**
+ * Declared policy commitments (not runtime-measured assertions).
+ */
+function buildSafetyPolicy() {
+  return {
+    noCookieOrSessionAccess: true,
+    noCredentialExfiltration: true,
+    localOnlyStorage: true,
+  };
+}
+
+/**
  * Compute verifiable official CLI & local hygiene diagnostics from runtime health.
- * Distinguishes binary discovery from cryptographic/OS publisher provenance.
+ * Distinguishes measured binary/runtime properties from declared policy commitments.
+ * Note: `zeroCookieOrSessionAccess`, `zeroCredentialExfiltration`, and `localOnlyStorage`
+ * are dual-written here for v0.9 compatibility (deprecated; moved to `safetyPolicy`, removed in v0.10).
  * @param {any} health
  */
 function buildSafetyAudit(health) {
@@ -47,6 +72,7 @@ function buildSafetyAudit(health) {
     binarySource.includes("CODEX_CLI_PATH") ||
     binarySource === "option:codexPath";
   const officialCliOnly = Boolean(binaryOk && versionVerified && !isCustomOverride);
+  const shellFallback = Boolean(health?.binary?.needsShellFallback);
   return {
     officialCliOnly,
     officialCliProtocolOnly: true,
@@ -56,6 +82,8 @@ function buildSafetyAudit(health) {
       ? "custom-override"
       : (binaryOk && versionVerified ? "discovered-unverified" : "missing"),
     provenanceVerified: false,
+    shellFallback,
+    // Deprecated v0.9 compatibility aliases (canonical values live under `safetyPolicy`; removed in v0.10)
     zeroCookieOrSessionAccess: true,
     zeroCredentialExfiltration: true,
     localOnlyStorage: true,
@@ -68,12 +96,60 @@ function buildSafetyAudit(health) {
 }
 
 /**
+ * Shared text formatter for `codex_doctor` and CLI `--doctor` safety lines so both entry points stay consistent.
+ * @param {ReturnType<typeof buildSafetyAudit>} audit
+ * @param {any} [health]
+ * @returns {string[]}
+ */
+function formatSafetyLines(audit, health) {
+  const a = audit || {};
+  const lines = [
+    `Official Protocol Safety: officialCliOnly=${Boolean(a.officialCliOnly)}, provenance=${a.binaryProvenance || "missing"}, provenanceVerified=${Boolean(a.provenanceVerified)}, shellFallback=${Boolean(a.shellFallback)}`,
+    "Policy (declared, not measured): noCookieOrSessionAccess, noCredentialExfiltration, localOnlyStorage",
+  ];
+  if (a.shellFallback || health?.binary?.needsShellFallback) {
+    const bin = health?.binary?.executable || health?.binary?.spawnCommand || "unknown";
+    const reason = health?.binary?.source || "cmd-shim";
+    lines.push(`Shell fallback: ACTIVE (binary=${bin}, reason=${reason})`);
+  }
+  return lines;
+}
+
+/**
  * Advertise network access by default unless explicitly disabled.
  * @param {Record<string, string | undefined>} [env]
  */
 function isOpenWorldHintEnabled(env = process.env) {
   const v = String(env.CODEX_OPEN_WORLD_HINT || "").trim().toLowerCase();
   return v !== "0" && v !== "false" && v !== "no";
+}
+
+/**
+ * A tool is app-only when its UI visibility is exactly ["app"].
+ * @param {Record<string, any>} tool
+ */
+function isAppOnlyTool(tool) {
+  const v = tool && tool._meta && tool._meta.ui && tool._meta.ui.visibility;
+  return Array.isArray(v) && v.length === 1 && v[0] === "app";
+}
+
+/**
+ * Escape hatch for registries/inspectors (e.g. Glama) that connect without UI extensions.
+ * @param {Record<string, string | undefined>} [env]
+ */
+function isExposeAllEnabled(env = process.env) {
+  const v = String(env.CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS || "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes";
+}
+
+/**
+ * Hide app-only tools from clients that cannot render MCP Apps UI.
+ * @param {any[]} tools
+ * @param {{ supportsUi?: boolean, exposeAll?: boolean }} opts
+ */
+function filterToolsForClient(tools, { supportsUi = false, exposeAll = false } = {}) {
+  if (supportsUi || exposeAll) return tools;
+  return tools.filter((t) => !isAppOnlyTool(t));
 }
 
 /**
@@ -198,7 +274,8 @@ function compactReviewSummary(reviewResult, compact = false) {
  * }} [opts]
  */
 function createConductorServer(opts = {}) {
-  const version = String(opts.version || "0.8.0");
+  const version = String(opts.version || VERSION);
+  const writeStderr = opts.writeStderr || ((s) => process.stderr.write(s));
   const store = opts.store || new TaskStore({ dataDir: opts.dataDir });
   const telemetry = opts.telemetry || new TelemetryStore({ dataDir: store.dataDir });
   const sharedSessions = opts.sharedSessions || new SharedSessionStore({ dataDir: store.dataDir });
@@ -242,12 +319,22 @@ function createConductorServer(opts = {}) {
 
   async function getHealth(force = false) {
     const now = Date.now();
-    if (!force && cachedHealth && now - cachedHealthAt < 15000) {
-      return cachedHealth;
+    if (force || !cachedHealth || now - cachedHealthAt >= 15000) {
+      cachedHealth = await healthInspector();
+      cachedHealthAt = now;
     }
-    cachedHealth = await healthInspector();
-    cachedHealthAt = now;
-    return cachedHealth;
+    const appServerStderrTail =
+      typeof appServerClient.getStderrTail === "function"
+        ? appServerClient.getStderrTail()
+        : "";
+    return {
+      ...cachedHealth,
+      store: store.getHealth(),
+      appServer: {
+        running: typeof appServerClient.isRunning === "function" ? appServerClient.isRunning() : false,
+        stderrTail: appServerStderrTail,
+      },
+    };
   }
 
   const workspace = { type: "string", description: "Optional existing working directory, absolute or relative to the server cwd (default: server cwd)." };
@@ -1184,7 +1271,7 @@ function createConductorServer(opts = {}) {
         "In-process, overlapping upsert or remove during an awaited ping can make ping results stale or prevent them from persisting. " +
         "list reads memory; ping sends GET <baseUrl>/models (6s timeout, saved Bearer key if set), replaces up to 100 cached models on non-empty 2xx lists (filling empty defaultModel) and persists latency/error; ping_local forces a health refresh and TCP-probes config.toml loopback relays (1200ms timeout) without writing providers.json.\n" +
         "Parameters: list/ping_local ignore id and upsert fields; enable/disable/remove/ping use only id. " +
-        "On upsert, id lowercases, baseUrl is always required (no user:pass@), omitted name resets to id, blank apiKey keeps the saved secret (remove to clear), and models=[] clears cached IDs while keeping omitted defaultModel. " +
+        "On upsert, id lowercases, baseUrl is always required (no user:pass@), omitted name resets to id, blank apiKey keeps the saved secret only when the normalized baseUrl origin is unchanged (changing origin clears the saved key; remove to clear), and models=[] clears cached IDs while keeping omitted defaultModel. " +
         "Example: {action: 'upsert', id: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-reasoner'}, then {action: 'ping', id: 'deepseek'}.\n" +
         "Returns: 'providers' and structuredContent {action, actionResult, providers, presets} with masked apiKeyPreview; invalid config or unknown id on enable/disable/ping returns isError: true, unknown remove returns removed=false, and ping HTTP/timeout failures return actionResult.ok=false.",
       inputSchema: {
@@ -1198,7 +1285,7 @@ function createConductorServer(opts = {}) {
           id: { type: "string", description: "Provider ID required to target a provider (all actions except list and ping_local). Use ^[a-z0-9][a-z0-9_-]{0,31}$, e.g. 'ollama'." },
           name: { type: "string", description: "Optional upsert display label, e.g. 'Local Ollama'. Defaults to the provider ID even on updates." },
           baseUrl: { type: "string", description: "Required for upsert: HTTP(S) API root without /models or /chat/completions, e.g. http://127.0.0.1:11434/v1." },
-          apiKey: { type: "string", description: "Optional upsert bearer key stored locally in providers.json. Omit or leave blank to keep the existing key (none for a new provider)." },
+          apiKey: { type: "string", description: "Optional upsert bearer key stored locally in providers.json. Omit or leave blank to keep the existing key when baseUrl keeps the same normalized origin (origin changes clear it; none for a new provider)." },
           defaultModel: { type: "string", description: "Optional upsert model ID without provider prefix, e.g. 'deepseek-chat'. Omission preserves the current default or starts empty." },
           models: { type: "array", items: { type: "string" }, description: "Optional upsert list of raw model IDs. Keeps up to 100 distinct nonblank IDs; defaults to the saved list or the supplied default model if any." },
           enabled: { type: "boolean", description: "Optional upsert flag for discovery and external ask routing. Defaults to the saved value or true for a new provider." },
@@ -1368,6 +1455,7 @@ function createConductorServer(opts = {}) {
       updateCheck: updateChecker.getCachedState(),
       health,
       safetyAudit: buildSafetyAudit(health),
+      safetyPolicy: buildSafetyPolicy(),
       settings: store.getSettings(),
       telemetry: telemetry.summarize({ days: 7 }),
       sessions: sharedSessions.listSessions(),
@@ -1495,6 +1583,8 @@ function createConductorServer(opts = {}) {
         : Array.isArray(providersList) && providersList.length > 0
           ? providersList.join(", ")
           : "";
+      const safetyAudit = buildSafetyAudit(health);
+      const safetyPolicy = buildSafetyPolicy();
       const summary = [
         `Conductor Version: ${formatUpdateVersionLine(updateCheck)}`,
         `Codex Binary: ${health.ok ? `${health.version || "detected"} (${health.binary?.executable})` : "NOT FOUND"}`,
@@ -1503,14 +1593,20 @@ function createConductorServer(opts = {}) {
         `Preferred Provider: ${settings.preferredProvider || "auto (follow config.toml)"}`,
         `Preferred Model: ${settings.preferredModel || "auto (follow config.toml)"}${settings.fastModel ? ` (fast ask: ${settings.fastModel})` : ""}${settings.preferredReasoningEffort ? ` | effort: ${settings.preferredReasoningEffort}` : ""}${settings.preferredServiceTier ? ` | speedTier: ${settings.preferredServiceTier}` : ""}`,
         `Quota-Saver & Shared Session: quotaSaver=${settings.quotaSaverMode}, autoShareSession=${settings.autoShareSession}`,
-        `Official Protocol Safety: officialCliOnly=true, zeroCookieOrSessionAccess=true`,
+        ...formatSafetyLines(safetyAudit, health),
         providerDetails ? `Providers: ${providerDetails}` : "",
         `Git: ${health.git?.available ? health.git.version : "Missing"}`,
+        health.store?.lastSaveError
+          ? `State save failing: ${health.store.lastSaveError.code || health.store.lastSaveError.message}`
+          : "",
+        health.appServer?.stderrTail
+          ? `App-Server Stderr Tail: ${health.appServer.stderrTail}`
+          : "",
         health.warnings?.length ? `Warnings: ${health.warnings.join(" | ")}` : "",
       ]
         .filter(Boolean)
         .join("\n");
-      return okResult(summary, { ...health, settings, safetyAudit: buildSafetyAudit(health), updateCheck });
+      return okResult(summary, { ...health, settings, safetyAudit, safetyPolicy, updateCheck });
     }
 
     const requireCollabMode = () => {
@@ -1960,7 +2056,11 @@ function createConductorServer(opts = {}) {
     }
 
     if (method === "tools/list") {
-      return { jsonrpc: "2.0", id, result: { tools } };
+      const listed = filterToolsForClient(tools, {
+        supportsUi: clientState.supportsUi,
+        exposeAll: isExposeAllEnabled(opts.env || process.env),
+      });
+      return { jsonrpc: "2.0", id, result: { tools: listed } };
     }
 
     if (method === "resources/list") {
@@ -2020,17 +2120,38 @@ function createConductorServer(opts = {}) {
 
     if (method === "tools/call") {
       const name = String(params.name || "").trim();
-      const args = params.arguments && typeof params.arguments === "object" ? params.arguments : {};
-      const exists = tools.some((t) => t.name === name);
-      if (!exists) {
+      const tool = tools.find((t) => t.name === name);
+      if (!tool) {
         return {
           jsonrpc: "2.0",
           id,
           error: { code: -32602, message: `Unknown tool: ${name}` },
         };
       }
+      const rawArgs = params.arguments;
+      if (rawArgs !== undefined && (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))) {
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: errResult(`Invalid arguments: expected object, got ${rawArgs === null ? "null" : Array.isArray(rawArgs) ? "array" : typeof rawArgs}`),
+        };
+      }
+      const args = rawArgs || {};
+      const validation = validateToolArguments(
+        tool.inputSchema,
+        args,
+        TOOL_VALIDATION_OVERRIDES[name]
+      );
+      if (!validation.ok) {
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: errResult(validation.error),
+        };
+      }
+      const projectedArgs = projectToolArguments(tool.inputSchema, args);
       try {
-        const result = await handleToolCall(name, args);
+        const result = await handleToolCall(name, projectedArgs);
         return { jsonrpc: "2.0", id, result };
       } catch (err) {
         return {
@@ -2052,6 +2173,12 @@ function createConductorServer(opts = {}) {
     try {
       return await handleMessageInner(msg);
     } catch (err) {
+      try {
+        const detail = err && /** @type {any} */ (err).stack ? /** @type {any} */ (err).stack : String(err);
+        writeStderr(`[codex-conductor] handleMessage error: ${detail}\n`);
+      } catch {
+        // Ignore stderr write failure
+      }
       if (!msg || typeof msg !== "object" || msg.id === undefined) return null;
       return {
         jsonrpc: "2.0",
@@ -2076,6 +2203,15 @@ function createConductorServer(opts = {}) {
     taskManager,
     updateChecker,
     close: async () => {
+      try {
+        store.flush();
+      } catch (err) {
+        try {
+          process.stderr.write(`flush failed: ${err && /** @type {any} */ (err).message ? /** @type {any} */ (err).message : err}\n`);
+        } catch {
+          // Ignore stderr write failure
+        }
+      }
       updateChecker.abort();
       await appServerClient.close();
     },
@@ -2096,7 +2232,7 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
   }
   const store = new TaskStore({ dataDir });
   const extStore = new ExternalProviderStore({ dataDir: store.dataDir });
-  const updateChecker = new UpdateChecker({ dataDir: store.dataDir, currentVersion: "0.8.0" });
+  const updateChecker = new UpdateChecker({ dataDir: store.dataDir, currentVersion: VERSION });
   const [health, updateCheck] = await Promise.all([
     inspectCodexHealth(),
     updateChecker.check({ timeoutMs: 1800 }),
@@ -2118,12 +2254,17 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
     }
   }
 
+  const safetyAudit = buildSafetyAudit(health);
+  const safetyPolicy = buildSafetyPolicy();
   const report = {
-    version: "0.8.0",
+    version: VERSION,
     ok: Boolean(health.ok && uiHealthy),
     health,
+    store: { ...store.getHealth(), scope: "standalone" },
+    appServer: { running: null, stderrTail: "", scope: "standalone" },
     updateCheck,
-    safetyAudit: buildSafetyAudit(health),
+    safetyAudit,
+    safetyPolicy,
     settings: store.getSettings(),
     externalProvidersCount: extStore.listSanitized().length,
     localProbes,
@@ -2165,16 +2306,85 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
     console.log(`Provider     : ${s.preferredProvider || "auto (follow config.toml)"}`);
     console.log(`Model        : ${s.preferredModel || "auto"}${s.fastModel ? ` (fast: ${s.fastModel})` : ""} | Effort: ${s.preferredReasoningEffort || "auto"} | Speed: ${s.preferredServiceTier || "auto"}`);
     console.log(`Quota-Saver  : ${s.quotaSaverMode ? "ON" : "OFF"} | Shared Session: ${s.autoShareSession ? "ON" : "OFF"}`);
-    console.log(`Safety Audit : officialCliOnly=true, zeroCookieOrSessionAccess=true`);
+    for (const line of formatSafetyLines(safetyAudit, health)) {
+      console.log(line);
+    }
     if (providers) console.log(`Providers    : ${providers}`);
     console.log(`External APIs: ${report.externalProvidersCount} configured`);
     console.log(`Git          : ${health.git?.available ? health.git.version : "Missing"}`);
     console.log(`Hooks / UI   : hooks.json=${hooksPresent ? "ok" : "missing"}, dual-ui=${uiHealthy ? "ok" : "error"}`);
+    if (report.store?.lastSaveError) {
+      console.log(`State save failing: ${report.store.lastSaveError.code || report.store.lastSaveError.message}`);
+    }
     if (health.warnings?.length) {
       console.log(`Warnings     : ${health.warnings.join(" | ")}`);
     }
   }
+  try {
+    store.flush();
+  } catch (err) {
+    try {
+      process.stderr.write(`flush failed: ${err && /** @type {any} */ (err).message ? /** @type {any} */ (err).message : err}\n`);
+    } catch {
+      // Ignore stderr write failure
+    }
+  }
   return report.ok ? 0 : 1;
+}
+
+/**
+ * Build a stdio JSON-RPC message dispatcher that logs unexpected handler exceptions
+ * to stderr and returns JSON-RPC `-32603` error responses for requests carrying an `id`.
+ * @param {{
+ *   handleMessage: (msg: any) => Promise<any> | any,
+ *   writeResponse: (payload: any, mode: string) => void,
+ *   writeStderr?: (text: string) => void,
+ * }} opts
+ */
+function createStdioDispatcher({ handleMessage, writeResponse, writeStderr }) {
+  const emitStderr = writeStderr || ((s) => process.stderr.write(s));
+  const logErr = (err) => {
+    try {
+      const detail = err && err.stack ? err.stack : String(err);
+      emitStderr(`[codex-conductor] dispatch error: ${detail}\n`);
+    } catch {
+      // Ignore stderr write failure
+    }
+  };
+
+  const runOne = (item) =>
+    Promise.resolve()
+      .then(() => handleMessage(item))
+      .catch((err) => {
+        logErr(err);
+        if (item && typeof item === "object" && item.id !== undefined) {
+          return {
+            jsonrpc: "2.0",
+            id: item.id,
+            error: {
+              code: -32603,
+              message: `Internal error: ${String((err && err.message) || err)}`,
+            },
+          };
+        }
+        return null;
+      });
+
+  return function dispatch(parsed, mode) {
+    if (Array.isArray(parsed)) {
+      return Promise.all(parsed.map((item) => runOne(item)))
+        .then((list) => {
+          const out = list.filter(Boolean);
+          if (out.length > 0) writeResponse(out, mode);
+        })
+        .catch((err) => logErr(err));
+    }
+    return runOne(parsed)
+      .then((res) => {
+        if (res) writeResponse(res, mode);
+      })
+      .catch((err) => logErr(err));
+  };
 }
 
 /**
@@ -2198,33 +2408,80 @@ function startStdioServer(argv = process.argv.slice(2)) {
     }
   }
   const server = createConductorServer({ dataDir });
+  const safeFlush = () => {
+    try {
+      server.store.flush();
+    } catch (err) {
+      try {
+        process.stderr.write(`flush failed: ${err && /** @type {any} */ (err).message ? /** @type {any} */ (err).message : err}\n`);
+      } catch {
+        // Ignore stderr write failure
+      }
+    }
+  };
+  process.on("exit", safeFlush);
+  process.on("beforeExit", safeFlush);
+  for (const sig of ["SIGINT", "SIGTERM"]) {
+    process.once(sig, () => {
+      safeFlush();
+      process.exit(sig === "SIGINT" ? 130 : 143);
+    });
+  }
+  process.on("uncaughtException", (err) => {
+    safeFlush();
+    try {
+      process.stderr.write(`${(err && err.stack) || err}\n`);
+    } catch {
+      // Ignore stderr write failure
+    }
+    process.exit(1);
+  });
   let framingMode = "line";
   let rawBuffer = Buffer.alloc(0);
 
+  /** @type {Set<Promise<void>>} */
+  const pendingWrites = new Set();
+  let stdoutBroken = false;
+  process.stdout.on("error", () => {
+    stdoutBroken = true;
+  });
+
   function writeResponse(payload, mode) {
+    if (stdoutBroken || process.stdout.destroyed || !process.stdout.writable) return;
     const body = JSON.stringify(payload);
-    if (mode === "lsp") {
-      process.stdout.write(`Content-Length: ${Buffer.byteLength(body, "utf8")}\r\n\r\n${body}`);
-    } else {
-      process.stdout.write(`${body}\n`);
-    }
+    const frame =
+      mode === "lsp"
+        ? `Content-Length: ${Buffer.byteLength(body, "utf8")}\r\n\r\n${body}`
+        : `${body}\n`;
+    const wp = new Promise((resolve) => {
+      try {
+        process.stdout.write(frame, "utf8", (err) => {
+          if (err) stdoutBroken = true;
+          resolve();
+        });
+      } catch {
+        stdoutBroken = true;
+        resolve();
+      }
+    }).finally(() => {
+      pendingWrites.delete(wp);
+    });
+    pendingWrites.add(wp);
   }
 
+  const dispatchInner = createStdioDispatcher({
+    handleMessage: (msg) => server.handleMessage(msg),
+    writeResponse,
+  });
+  /** @type {Set<Promise<any>>} */
+  const inFlight = new Set();
+  let closing = false;
   function dispatch(parsed, mode) {
-    if (Array.isArray(parsed)) {
-      Promise.all(parsed.map((item) => server.handleMessage(item)))
-        .then((list) => {
-          const out = list.filter(Boolean);
-          if (out.length > 0) writeResponse(out, mode);
-        })
-        .catch(() => {});
-      return;
-    }
-    Promise.resolve(server.handleMessage(parsed))
-      .then((res) => {
-        if (res) writeResponse(res, mode);
-      })
-      .catch(() => {});
+    if (closing) return;
+    const p = Promise.resolve(dispatchInner(parsed, mode)).finally(() => {
+      inFlight.delete(p);
+    });
+    inFlight.add(p);
   }
 
   function drain() {
@@ -2274,12 +2531,36 @@ function startStdioServer(argv = process.argv.slice(2)) {
     rawBuffer = rawBuffer.length === 0 ? buf : Buffer.concat([rawBuffer, buf]);
     drain();
   });
-  process.stdin.on("end", () => {
-    void server.close().finally(() => process.exit(0));
-  });
-  process.stdin.on("close", () => {
-    void server.close().finally(() => process.exit(0));
-  });
+  const handleInputClosed = () => {
+    if (closing) return;
+    closing = true;
+    const waitForPendingWrites = () => {
+      if (stdoutBroken || process.stdout.destroyed || pendingWrites.size === 0) {
+        return Promise.resolve();
+      }
+      return Promise.race([
+        Promise.allSettled(Array.from(pendingWrites)),
+        new Promise((resolve) => {
+          process.stdout.once("error", resolve);
+          process.stdout.once("close", resolve);
+        }),
+      ]);
+    };
+    // Drain all accepted in-flight requests cleanly (each MCP request enforces its own bounded timeout)
+    // and wait for queued stdout response frames to flush via write callbacks before exiting.
+    const drainInFlight =
+      inFlight.size > 0
+        ? Promise.allSettled(Array.from(inFlight))
+        : Promise.resolve();
+    void drainInFlight
+      .then(() => server.close())
+      .then(() => waitForPendingWrites())
+      .finally(() => {
+        process.exit(0);
+      });
+  };
+  process.stdin.on("end", handleInputClosed);
+  process.stdin.on("close", handleInputClosed);
   process.stdin.resume();
 }
 
@@ -2293,6 +2574,13 @@ module.exports = {
   CONSOLE_RESOURCE_URI,
   APP_MIME_TYPE,
   isOpenWorldHintEnabled,
+  isAppOnlyTool,
+  isExposeAllEnabled,
+  filterToolsForClient,
+  buildSafetyAudit,
+  buildSafetyPolicy,
+  formatSafetyLines,
+  createStdioDispatcher,
   createConductorServer,
   sanitizeTaskSummary,
   runDoctorCli,

@@ -209,24 +209,24 @@ test("Console displays dismissible update banner and model-aware speed tier sele
     ],
   });
   ui.snapshot({
-    version: "0.8.0",
+    version: "1.2.3",
     updateCheck: {
-      currentVersion: "0.8.0",
-      latestVersion: "0.9.0",
+      currentVersion: "1.2.3",
+      latestVersion: "1.3.0",
       updateAvailable: true,
-      releaseUrl: "https://github.com/xiangsi-max/antigravity-codex-conductor/releases/tag/v0.9.0",
+      releaseUrl: "https://github.com/xiangsi-max/antigravity-codex-conductor/releases/tag/v1.3.0",
     },
     settings: { preferredModel: "o3", preferredServiceTier: "ultrafast" },
     tasks: [],
   });
-  assert.match(ui.markup, /v0\.9\.0/);
+  assert.match(ui.markup, /v1\.3\.0/);
   assert.match(ui.markup, /unsupported/);
 
   ui.click("cc-dismiss-update");
   assert.doesNotMatch(ui.markup, /cc-update-bar/);
   ui.snapshot({
-    version: "0.8.0",
-    updateCheck: { currentVersion: "0.8.0", latestVersion: "0.9.0", updateAvailable: true, releaseUrl: "https://github.com/xiangsi-max/antigravity-codex-conductor/releases/tag/v0.9.0" },
+    version: "1.2.3",
+    updateCheck: { currentVersion: "1.2.3", latestVersion: "1.3.0", updateAvailable: true, releaseUrl: "https://github.com/xiangsi-max/antigravity-codex-conductor/releases/tag/v1.3.0" },
     settings: { preferredModel: "gpt-5.3-codex", preferredServiceTier: "priority" },
     tasks: [],
   });
@@ -242,7 +242,7 @@ test("Console displays dismissible update banner and model-aware speed tier sele
       { id: "default-m", isDefault: true, source: "codex", serviceTiers: [{ id: "priority", name: "Fast" }, { id: "turbo", name: "Turbo" }] },
     ],
   });
-  ui.snapshot({ version: "0.8.0", settings: { preferredModel: "", preferredServiceTier: "" }, tasks: [] });
+  ui.snapshot({ version: "1.2.3", settings: { preferredModel: "", preferredServiceTier: "" }, tasks: [] });
   assert.match(ui.markup, /<option value="priority"/);
   assert.doesNotMatch(ui.markup, /<option value="turbo"/);
   ui.setModelHandler(async () => ({ isError: true, content: [{ type: "text", text: "Error: Invalid service tier" }] }));

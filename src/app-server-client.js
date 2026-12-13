@@ -2,11 +2,27 @@
 "use strict";
 
 const { spawn, execFile } = require("child_process");
+const { StringDecoder } = require("string_decoder");
 const { resolveCodexBinary } = require("./codex-resolver");
 const { normalizeModelServiceTiers } = require("./service-tier");
+const { assertProviderName, assertSafeShellFallbackArgs, sliceTailCharsSafe } = require("./validate");
+const VERSION = require("./version");
 
 const CACHE_TTL_MS = 60 * 1000;
 const DEFAULT_RPC_TIMEOUT_MS = 8000;
+const MAX_STDERR_RING_BYTES = 8 * 1024;
+const STDERR_PENDING_OVERLAP_CHARS = 512;
+
+/**
+ * Redact bearer tokens and API key prefixes (e.g. `sk-...`, `Bearer ...`) before exposing diagnostic stderr.
+ * @param {string} text
+ * @returns {string}
+ */
+function redactSecrets(text) {
+  return String(text || "")
+    .replace(/\bBearer\s+(?!Bearer(?:\s|$))[^\s"'`]+/gi, "Bearer [REDACTED]")
+    .replace(/\bsk-[A-Za-z0-9_-]{4,}/g, "sk-[REDACTED]");
+}
 
 function mergeLocalNoProxy(baseEnv = process.env) {
   const env = { ...baseEnv };
@@ -92,12 +108,23 @@ class AppServerClient {
     this.getProvider = opts.getProvider || (() => null);
     this.requestTimeoutMs = opts.requestTimeoutMs || DEFAULT_RPC_TIMEOUT_MS;
     this.cacheTtlMs = opts.cacheTtlMs || CACHE_TTL_MS;
+    this.maxStderrBytes =
+      typeof opts.maxStderrBytes === "number" && Number.isFinite(opts.maxStderrBytes) && Math.floor(opts.maxStderrBytes) >= 1
+        ? Math.floor(opts.maxStderrBytes)
+        : MAX_STDERR_RING_BYTES;
 
     /** @type {import("child_process").ChildProcess | null} */
     this.proc = null;
     this.activeProvider = null;
     this.nextId = 1;
     this.stdoutBuf = "";
+    /** @type {Buffer} */
+    this._stderrBuf = Buffer.alloc(0);
+    this._stderrPending = "";
+    /** @type {null | "sk" | "bearer_tok"} */
+    this._stderrDiscardSecretMode = null;
+    this._stderrDecoder = new StringDecoder("utf8");
+    this._stderrTruncated = false;
     /** @type {Map<number, { resolve: (v: any) => void, reject: (e: any) => void, timer: NodeJS.Timeout }>} */
     this.pending = new Map();
     /** @type {Promise<void> | null} */
@@ -124,6 +151,177 @@ class AppServerClient {
 
   getCachedQuota() {
     return this._quotaCache ? this._quotaCache.data : null;
+  }
+
+  /** @param {string} text */
+  _pushRedactedStderrBytes(text) {
+    if (!text) return;
+    const buf = Buffer.from(redactSecrets(text), "utf8");
+    if (buf.length === 0) return;
+    const combined = this._stderrBuf.length === 0 ? buf : Buffer.concat([this._stderrBuf, buf]);
+    if (combined.length > this.maxStderrBytes) {
+      this._stderrBuf = Buffer.from(combined.subarray(combined.length - this.maxStderrBytes));
+      this._stderrTruncated = true;
+    } else {
+      this._stderrBuf = combined;
+    }
+  }
+
+  /** @param {Buffer | string} chunk */
+  _appendStderr(chunk) {
+    let str = Buffer.isBuffer(chunk) ? this._stderrDecoder.write(chunk) : String(chunk || "");
+    if (!str) return;
+
+    // If an oversized in-progress secret token was already flushed as [REDACTED], discard its remaining continuation bytes
+    if (this._stderrDiscardSecretMode === "sk") {
+      const m = /^[A-Za-z0-9_-]+/.exec(str);
+      if (m) str = str.slice(m[0].length);
+      if (!str) return;
+      this._stderrDiscardSecretMode = null;
+    } else if (this._stderrDiscardSecretMode === "bearer_tok") {
+      const m = /^[^\s"'`]+/.exec(str);
+      if (m) str = str.slice(m[0].length);
+      if (!str) return;
+      this._stderrDiscardSecretMode = null;
+    }
+
+    this._stderrPending += str;
+    // Flush complete lines immediately after redacting so chunk-spanning secrets are never stored raw
+    const lastNl = this._stderrPending.lastIndexOf("\n");
+    if (lastNl >= 0) {
+      let complete = this._stderrPending.slice(0, lastNl + 1);
+      let remainder = this._stderrPending.slice(lastNl + 1);
+      const trailingBearerAcrossNl = /\bBearer\s+$/i.exec(complete);
+      if (trailingBearerAcrossNl) {
+        // Preserve trailing `Bearer<ws/nl>` in pending so a credential on the next line/chunk is still redacted
+        remainder = complete.slice(trailingBearerAcrossNl.index) + remainder;
+        complete = complete.slice(0, trailingBearerAcrossNl.index);
+      }
+      this._stderrPending = remainder;
+      if (complete) this._pushRedactedStderrBytes(complete);
+    }
+
+    // Bound unterminated long lines while keeping raw unredacted trailing token state
+    if (this._stderrPending.length > STDERR_PENDING_OVERLAP_CHARS * 4) {
+      const p = this._stderrPending;
+
+      // Case 1: Ends with `Bearer<spaces>` (potentially >2KB whitespace before a token) -> collapse whitespace to "Bearer "
+      const trailingBearerWs = /\bBearer\s+$/i.exec(p);
+      if (trailingBearerWs) {
+        if (trailingBearerWs.index > 0) {
+          this._pushRedactedStderrBytes(p.slice(0, trailingBearerWs.index));
+        }
+        this._stderrPending = "Bearer ";
+        return;
+      }
+
+      // Case 2: Ends with an active `Bearer <token>` -> measure candidate token length independently of separator
+      // whitespace so partial second `Bearer` markers (<=6 chars) stay raw in pending while oversized (>512) tokens discard
+      const trailingBearerTok = /\bBearer(\s+)((?!Bearer(?:\s|$))[^\s"'`]+)$/i.exec(p);
+      if (trailingBearerTok) {
+        if (trailingBearerTok.index > 0) {
+          this._pushRedactedStderrBytes(p.slice(0, trailingBearerTok.index));
+        }
+        const tok = trailingBearerTok[2];
+        if (tok.length <= STDERR_PENDING_OVERLAP_CHARS) {
+          this._stderrPending = `Bearer ${tok}`;
+        } else {
+          this._pushRedactedStderrBytes("Bearer [REDACTED]");
+          this._stderrPending = "";
+          this._stderrDiscardSecretMode = "bearer_tok";
+        }
+        return;
+      }
+
+      // Case 3: Split at the last whitespace/quote delimiter if the trailing incomplete token is short (keeps raw token intact for next chunk)
+      let lastDelim = -1;
+      for (let i = p.length - 1; i >= 0; i -= 1) {
+        if (/[\s"'`]/.test(p[i])) {
+          lastDelim = i;
+          break;
+        }
+      }
+      if (lastDelim >= 0 && p.length - (lastDelim + 1) <= STDERR_PENDING_OVERLAP_CHARS) {
+        this._pushRedactedStderrBytes(p.slice(0, lastDelim + 1));
+        this._stderrPending = p.slice(lastDelim + 1);
+        return;
+      }
+
+      // Case 4: Oversized delimiter-free trailing token; check for trailing `sk-...` secret before slicing raw tail
+      const trailingSk = /\bsk-[A-Za-z0-9_-]{4,}$/.exec(p);
+      if (trailingSk) {
+        if (trailingSk.index > 0) {
+          this._pushRedactedStderrBytes(p.slice(0, trailingSk.index));
+        }
+        this._pushRedactedStderrBytes("sk-[REDACTED]");
+        this._stderrPending = "";
+        this._stderrDiscardSecretMode = "sk";
+        return;
+      }
+
+      // Long non-whitespace run: keep 16 raw trailing UTF-16 code units for partial "Bearer"/"sk-" prefixes,
+      // adjusting `cut` so we never split inside a `sk-...` token (e.g. `sk-SECRET&v=1` or `sk-SECRET.`) or UTF-16 surrogate pair
+      let cut = p.length - 16;
+      const skScan = /\bsk-[A-Za-z0-9_-]*/g;
+      let skMatch;
+      while ((skMatch = skScan.exec(p)) !== null) {
+        const start = skMatch.index;
+        const end = start + skMatch[0].length;
+        if (start < cut && end > cut) {
+          cut = end < p.length ? end : start;
+          break;
+        }
+      }
+      if (cut > 0 && cut < p.length) {
+        const code = p.charCodeAt(cut);
+        if (code >= 0xdc00 && code <= 0xdfff) cut -= 1;
+      }
+      this._pushRedactedStderrBytes(p.slice(0, cut));
+      this._stderrPending = p.slice(cut);
+    }
+  }
+
+  /**
+   * Return the redacted trailing stderr captured from the app-server ring buffer.
+   * Discards any leading partial record after ring eviction so truncated credential prefixes cannot leak suffixes.
+   * @param {number} [maxChars]
+   * @returns {string}
+   */
+  getStderrTail(maxChars = 2000) {
+    const limitChars =
+      typeof maxChars === "number" && Number.isFinite(maxChars) && Math.floor(maxChars) >= 1
+        ? Math.floor(maxChars)
+        : 2000;
+    const hasBuf = Boolean(this._stderrBuf && this._stderrBuf.length > 0);
+    const hasPending = Boolean(this._stderrPending);
+    if (!hasBuf && !hasPending) return "";
+
+    let bufText = "";
+    if (hasBuf) {
+      let startIdx = 0;
+      if (this._stderrTruncated) {
+        while (startIdx < this._stderrBuf.length && (this._stderrBuf[startIdx] & 0xc0) === 0x80) {
+          startIdx += 1;
+        }
+      }
+      bufText = this._stderrBuf.subarray(startIdx).toString("utf8");
+      if (this._stderrTruncated) {
+        // Prefer starting on a clean line boundary when another line follows; for a single oversized (>8 KB)
+        // record ending in `\n`, retain its redacted UTF-8-safe suffix instead of discarding the entire tail.
+        const firstNl = bufText.indexOf("\n");
+        if (firstNl >= 0 && firstNl < bufText.length - 1) {
+          bufText = bufText.slice(firstNl + 1);
+        } else {
+          const firstSpace = bufText.search(/[ \t]/);
+          if (firstSpace >= 0 && firstSpace < 256 && firstSpace < bufText.length - 1) {
+            bufText = bufText.slice(firstSpace + 1);
+          }
+        }
+      }
+    }
+
+    const decoded = redactSecrets(bufText + this._stderrPending);
+    return sliceTailCharsSafe(decoded, limitChars);
   }
 
   _sendLine(obj) {
@@ -194,8 +392,12 @@ class AppServerClient {
    * @param {string | null} [providerOverride]
    */
   async _ensureStarted(providerOverride) {
+    const rawProvider =
+      providerOverride !== undefined ? providerOverride : this.getProvider();
     const desiredProvider =
-      providerOverride !== undefined ? providerOverride || null : this.getProvider() || null;
+      rawProvider === null || rawProvider === undefined || rawProvider === ""
+        ? null
+        : assertProviderName(rawProvider);
 
     if (this.proc && this.activeProvider !== desiredProvider) {
       await this.reset();
@@ -213,28 +415,38 @@ class AppServerClient {
 
       const args = [...binary.spawnPrefixArgs, "app-server", "--stdio"];
       if (desiredProvider) {
-        args.push("-c", `model_provider="${String(desiredProvider)}"`);
+        args.push("-c", `model_provider="${desiredProvider}"`);
       }
 
       const useShell = Boolean(binary.needsShellFallback);
-      const spawnArgs = useShell ? args.slice(0) : args;
-      const child = this.spawnFn(binary.spawnCommand, spawnArgs, {
+      if (useShell) {
+        assertSafeShellFallbackArgs(args.slice((binary.spawnPrefixArgs || []).length));
+      }
+      const isCmdWrapper =
+        process.platform === "win32" &&
+        /(?:^|[\\/])cmd(?:\.exe)?$/i.test(String(binary.spawnCommand || ""));
+      const child = this.spawnFn(binary.spawnCommand, args, {
         stdio: ["pipe", "pipe", "pipe"],
         env: mergeLocalNoProxy(process.env),
-        shell: useShell,
+        shell: useShell && !isCmdWrapper,
         windowsHide: true,
       });
 
       this.proc = child;
       this.activeProvider = desiredProvider;
       this.stdoutBuf = "";
+      this._stderrBuf = Buffer.alloc(0);
+      this._stderrPending = "";
+      this._stderrDiscardSecretMode = null;
+      this._stderrDecoder = new StringDecoder("utf8");
+      this._stderrTruncated = false;
 
       if (child.stdout) {
         child.stdout.on("data", (c) => this._handleStdoutChunk(c));
       }
       if (child.stderr) {
-        child.stderr.on("data", () => {
-          // Swallow diagnostic logs cleanly; avoid polluting parent stderr
+        child.stderr.on("data", (c) => {
+          this._appendStderr(c);
         });
       }
       child.once("exit", (code) => {
@@ -253,7 +465,7 @@ class AppServerClient {
       });
 
       await this._rpc("initialize", {
-        clientInfo: { name: "codex-conductor", version: "0.8.0" },
+        clientInfo: { name: "codex-conductor", version: VERSION },
         capabilities: {},
       });
       this._sendLine({ jsonrpc: "2.0", method: "initialized", params: {} });
@@ -411,6 +623,12 @@ class AppServerClient {
   async reset() {
     this._modelsCache = null;
     this._quotaCache = null;
+    this._stderrBuf = Buffer.alloc(0);
+    this._stderrPending = "";
+    /** @type {null | "sk" | "bearer_tok"} */
+    this._stderrDiscardSecretMode = null;
+    this._stderrDecoder = new StringDecoder("utf8");
+    this._stderrTruncated = false;
     await this.close();
   }
 
@@ -444,4 +662,6 @@ class AppServerClient {
 module.exports = {
   AppServerClient,
   normalizeRateLimitsResponse,
+  redactSecrets,
+  MAX_STDERR_RING_BYTES,
 };

@@ -180,7 +180,7 @@
     try {
       const init = await rpcRequest("ui/initialize", {
         protocolVersion: PROTOCOL_VERSION,
-        appInfo: { name: "codex-conductor", version: "0.8.0" },
+        appInfo: { name: "codex-conductor", version: "__CONDUCTOR_VERSION__" },
         appCapabilities: {},
       });
       if (init && typeof init === "object") {

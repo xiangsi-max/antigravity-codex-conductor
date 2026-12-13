@@ -178,7 +178,8 @@ class ExternalProviderStore {
   }
 
   /**
-   * Add or update an external provider. Omitting `apiKey` preserves any previously saved key.
+   * Add or update an external provider. Omitting `apiKey` preserves any previously saved key only when
+   * the normalized `baseUrl` origin is unchanged (changing origin clears the saved key).
    * @param {Record<string, any>} input
    */
   upsert(input) {
@@ -195,7 +196,15 @@ class ExternalProviderStore {
     const existing = existingIdx >= 0 ? this.providers[existingIdx] : null;
 
     const apiKeyInput = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
-    const apiKey = apiKeyInput ? apiKeyInput : (existing?.apiKey || "");
+    const sameOrigin = (() => {
+      if (!existing || !existing.baseUrl) return false;
+      try {
+        return new URL(baseUrl).origin === new URL(existing.baseUrl).origin;
+      } catch {
+        return false;
+      }
+    })();
+    const apiKey = apiKeyInput ? apiKeyInput : (sameOrigin ? (existing?.apiKey || "") : "");
     const defaultModel = String(
       input.defaultModel !== undefined ? input.defaultModel : (existing?.defaultModel || "")
     ).trim();
@@ -243,6 +252,62 @@ class ExternalProviderStore {
   }
 
   /**
+   * Perform an HTTP request with `redirect: "manual"`, blocking any cross-origin redirect so neither
+   * `Authorization` headers nor `POST` prompt bodies can ever be sent to an unsaved origin.
+   * Allows up to `maxRedirects` same-origin hops.
+   * @param {string} url
+   * @param {Record<string, any>} init
+   * @param {number} [maxRedirects]
+   */
+  async _fetchSameOriginOnly(url, init, maxRedirects = 3) {
+    const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+    let currentUrl = url;
+    let currentInit = { ...init, redirect: "manual" };
+    const origin = new URL(url).origin;
+
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      const res = await this.fetchFn(currentUrl, currentInit);
+      if (!res || typeof res.status !== "number" || !REDIRECT_STATUSES.has(res.status)) {
+        return res;
+      }
+      const location =
+        res.headers && typeof res.headers.get === "function"
+          ? res.headers.get("location")
+          : res.headers && typeof res.headers === "object"
+            ? res.headers.location || res.headers.Location
+            : null;
+      if (res.body && typeof res.body.cancel === "function") {
+        await res.body.cancel().catch(() => {});
+      }
+      if (!location) {
+        throw new Error(`External provider returned HTTP ${res.status} redirect without Location header.`);
+      }
+      let nextUrl;
+      try {
+        nextUrl = new URL(String(location), currentUrl);
+      } catch {
+        throw new Error(`External provider returned invalid redirect Location: ${String(location)}`);
+      }
+      if (nextUrl.origin !== origin) {
+        throw new Error(
+          `External provider cross-origin redirect blocked (${origin} -> ${nextUrl.origin}). Save the target origin explicitly to allow requests.`
+        );
+      }
+      if (hop >= maxRedirects) {
+        throw new Error(`External provider exceeded maximum same-origin redirects (${maxRedirects}).`);
+      }
+      currentUrl = nextUrl.toString();
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && String(currentInit.method || "GET").toUpperCase() === "POST")) {
+        const nextHeaders = { ...(currentInit.headers || {}) };
+        delete nextHeaders["Content-Type"];
+        delete nextHeaders["content-type"];
+        currentInit = { ...currentInit, method: "GET", headers: nextHeaders, body: undefined, redirect: "manual" };
+      }
+    }
+    throw new Error(`External provider exceeded maximum same-origin redirects (${maxRedirects}).`);
+  }
+
+  /**
    * Probe `GET <baseUrl>/models`, measure latency in ms, and cache discovered model IDs.
    * @param {string} id
    * @param {{ timeoutMs?: number }} [opts]
@@ -262,7 +327,7 @@ class ExternalProviderStore {
     if (entry.apiKey) headers.Authorization = `Bearer ${entry.apiKey}`;
 
     try {
-      const res = await this.fetchFn(url, {
+      const res = await this._fetchSameOriginOnly(url, {
         method: "GET",
         headers,
         signal: AbortSignal.timeout(timeoutMs),
@@ -405,7 +470,7 @@ class ExternalProviderStore {
     messages.push({ role: "user", content: userPrompt });
 
     const started = this.now();
-    const res = await this.fetchFn(url, {
+    const res = await this._fetchSameOriginOnly(url, {
       method: "POST",
       headers,
       body: JSON.stringify({ model: modelId, messages }),

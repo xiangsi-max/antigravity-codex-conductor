@@ -3,7 +3,7 @@
   "name": "io.github.xiangsi-max/antigravity-codex-conductor",
   "title": "Antigravity × Codex Conductor",
   "description": "Orchestrate OpenAI Codex CLI from Antigravity with worktree workers, session sync, and reviews.",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "websiteUrl": "https://github.com/xiangsi-max/antigravity-codex-conductor#readme",
   "repository": {
     "url": "https://github.com/xiangsi-max/antigravity-codex-conductor",
@@ -15,7 +15,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "antigravity-codex-conductor",
-      "version": "0.8.0",
+      "version": "0.9.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -48,6 +48,24 @@
         {
           "name": "CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK",
           "description": "Set to 1 to completely disable the 6-hour cached GitHub Releases update check.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS",
+          "description": "Set to 1 to list all 33 tools (including app-only UI tools) to clients without the MCP Apps UI extension.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "CODEX_CONDUCTOR_SAVE_DELAY_MS",
+          "description": "Fixed coalescing window in milliseconds for non-terminal state.json writes (default 400; set to 0 for immediate sync writes).",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "CODEX_CONDUCTOR_LOG_MAX_BYTES",
+          "description": "Maximum byte size per task log file (events.jsonl / stderr.log) before rotating to .1 (default 2097152).",
           "isRequired": false,
           "isSecret": false
         }

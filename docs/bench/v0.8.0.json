@@ -1,0 +1,76 @@
+{
+  "version": "0.8.0",
+  "gitCommit": "251c999",
+  "generatedAt": "2026-12-13T14:37:13.535Z",
+  "nodeVersion": "v26.13.1",
+  "platform": "win32",
+  "thresholds": {
+    "nonUiMaxBytes": 52000
+  },
+  "toolsList": {
+    "nodeVersion": "v26.13.1",
+    "platform": "win32",
+    "nonUi": {
+      "toolCount": 33,
+      "bytes": 76774,
+      "coreCount": 19,
+      "appCount": 14,
+      "coreBytes": 51383,
+      "appBytes": 25402
+    },
+    "ui": {
+      "toolCount": 33,
+      "bytes": 76774,
+      "coreCount": 19,
+      "appCount": 14,
+      "coreBytes": 51383,
+      "appBytes": 25402
+    },
+    "exposeAll": {
+      "toolCount": 33,
+      "bytes": 76774,
+      "coreCount": 19,
+      "appCount": 14,
+      "coreBytes": 51383,
+      "appBytes": 25402
+    },
+    "groups": {
+      "coreToolCount": 19,
+      "coreBytes": 51383,
+      "appToolCount": 14,
+      "appBytes": 25402
+    }
+  },
+  "store": {
+    "nodeVersion": "v26.13.1",
+    "platform": "win32",
+    "fixture": {
+      "tasks": 200,
+      "eventsPerTask": 60
+    },
+    "stateJsonBytes": 4338892,
+    "singleWrite": {
+      "samples": 20,
+      "medianMs": 15.907,
+      "p95Ms": 17.486
+    },
+    "burst": {
+      "events": 1000,
+      "saveDelayMs": 50,
+      "writeCount": 1000,
+      "syncBlockingMs": 30875.271,
+      "avgBlockingUsPerEvent": 30875.271
+    },
+    "steadyState": {
+      "saveDelayMs": 400,
+      "eventsEmitted": 74,
+      "elapsedSec": 2.202,
+      "writeCount": 74,
+      "writesPerSec": 33.599
+    },
+    "terminalFlush": {
+      "durationMs": 38.93,
+      "immediateWriteDelta": 1
+    }
+  }
+}

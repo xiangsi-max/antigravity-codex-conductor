@@ -3,6 +3,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const VERSION = require("./version");
 
 const DEFAULT_UI_DIR = path.resolve(__dirname, "..", "ui");
 const MAX_MCP_APP_HTML_BYTES = 10 * 1024 * 1024;
@@ -41,7 +42,9 @@ function buildConsoleHtml(options = {}) {
   const baseDir = options.baseDir || DEFAULT_UI_DIR;
   const css = readUiAsset(baseDir, "console.css");
   const orbJs = readUiAsset(baseDir, "orb.js");
-  const bridgeJs = readUiAsset(baseDir, "bridge.js");
+  const bridgeJs = readUiAsset(baseDir, "bridge.js")
+    .split("__CONDUCTOR_VERSION__")
+    .join(VERSION);
   const consoleJs = readUiAsset(baseDir, "console.js");
 
   const html = `<!doctype html>
@@ -85,7 +88,9 @@ function buildSidebarHtml(options = {}) {
   const baseDir = options.baseDir || DEFAULT_UI_DIR;
   const css = readUiAsset(baseDir, "sidebar.css");
   const orbJs = readUiAsset(baseDir, "orb.js");
-  const bridgeJs = readUiAsset(baseDir, "bridge.js");
+  const bridgeJs = readUiAsset(baseDir, "bridge.js")
+    .split("__CONDUCTOR_VERSION__")
+    .join(VERSION);
   const sidebarJs = readUiAsset(baseDir, "sidebar.js");
 
   const html = `<!doctype html>
