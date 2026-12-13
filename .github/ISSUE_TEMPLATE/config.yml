@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Report a Security Vulnerability
+    url: https://github.com/xiangsi-max/antigravity-codex-conductor/security/advisories/new
+    about: Please report security vulnerabilities privately via GitHub Security Advisories instead of opening a public issue (see SECURITY.md).
   - name: Contributing Guide
     url: https://github.com/xiangsi-max/antigravity-codex-conductor/blob/main/CONTRIBUTING.md
     about: Guidelines for running tests, keeping zero runtime dependencies, and submitting PRs.

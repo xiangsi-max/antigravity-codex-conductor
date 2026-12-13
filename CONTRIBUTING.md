@@ -8,7 +8,7 @@ This project is intentionally lightweight, portable, and **zero-dependency** so 
 ## Development Setup
 
 ### Requirements
-- **Node.js `>= 18`** (tested in CI on Node 20 and 22)
+- **Node.js `>= 20`** (tested in CI on Node 20, 22, and 24)
 - **Git** (used by `--worktree` and diff tests)
 - *(Optional)* **OpenAI Codex CLI** (`codex --version`) — unit tests and smoke tests run against `test/fixtures/mock-codex.mjs`, so no live API key or Codex account is required to run the test suite.
 
