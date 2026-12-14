@@ -311,7 +311,7 @@ async function main() {
 
   if (opts.check) {
     if (!fs.existsSync(opts.pinnedPath)) {
-      console.error(`measure-store --check FAILED: pinned benchmark missing at ${opts.pinnedPath}`);
+      console.error(`measure-store --check FAILED (platform=${metrics.platform}): pinned benchmark missing at ${opts.pinnedPath}`);
       process.exit(1);
     }
     const pinned = JSON.parse(fs.readFileSync(opts.pinnedPath, "utf8"));
@@ -326,24 +326,36 @@ async function main() {
       failures.push(`steadyState writesPerSec ${metrics.steadyState.writesPerSec} > 3`);
     }
     const pinnedUs = Number(pinned?.burst?.avgBlockingUsPerEvent);
-    const maxAllowedUs = round(Math.max(pinnedUs * 3, 50), 3);
+    const maxCallerUs = round(Math.max(pinnedUs * 3, 50), 3);
+    // Windows atomic renames, lockfiles, and antivirus scans add deferred I/O jitter.
+    // Keep caller CPU/coalescing work under the same strict ceiling on every platform.
+    const maxAllowedUs = metrics.platform === "win32"
+      ? round(Math.max(pinnedUs * 6, 120), 3)
+      : maxCallerUs;
     if (!Number.isFinite(pinnedUs) || pinnedUs <= 0) {
       failures.push(`invalid pinned burst.avgBlockingUsPerEvent in ${opts.pinnedPath}`);
-    } else if (metrics.burst.avgBlockingUsPerEvent > maxAllowedUs) {
-      failures.push(
-        `burst avgBlockingUsPerEvent ${metrics.burst.avgBlockingUsPerEvent}us > ceiling ${maxAllowedUs}us (3x pinned ${pinnedUs}us)`
-      );
+    } else {
+      if (metrics.burst.avgBlockingUsPerEvent > maxAllowedUs) {
+        failures.push(
+          `burst avgBlockingUsPerEvent ${metrics.burst.avgBlockingUsPerEvent}us > ceiling ${maxAllowedUs}us (pinned ${pinnedUs}us)`
+        );
+      }
+      if (metrics.burst.callerAvgUsPerEvent > maxCallerUs) {
+        failures.push(
+          `burst callerAvgUsPerEvent ${metrics.burst.callerAvgUsPerEvent}us > caller ceiling ${maxCallerUs}us`
+        );
+      }
     }
     if (metrics.terminalFlush.immediateWriteDelta !== 1) {
       failures.push(`terminalFlush immediateWriteDelta ${metrics.terminalFlush.immediateWriteDelta} !== 1`);
     }
     if (failures.length > 0) {
-      console.error("measure-store --check FAILED:\n- " + failures.join("\n- "));
+      console.error(`measure-store --check FAILED (platform=${metrics.platform}, burst ceiling ${maxAllowedUs}us, caller ceiling ${maxCallerUs}us):\n- ` + failures.join("\n- "));
       console.error(JSON.stringify(metrics, null, 2));
       process.exit(1);
     }
     console.log(
-      `measure-store --check PASS: state=${metrics.stateJsonBytes}B, burst=${metrics.burst.writeCount} writes (total ${metrics.burst.avgBlockingUsPerEvent}us/evt incl. deferred write, caller ${metrics.burst.callerAvgUsPerEvent}us/evt, ceiling ${maxAllowedUs}us), steady=${metrics.steadyState.writesPerSec} writes/s, terminalFlush=${metrics.terminalFlush.durationMs}ms.`
+      `measure-store --check PASS: platform=${metrics.platform}, state=${metrics.stateJsonBytes}B, burst=${metrics.burst.writeCount} writes (total ${metrics.burst.avgBlockingUsPerEvent}us/evt incl. deferred write, ceiling ${maxAllowedUs}us; caller ${metrics.burst.callerAvgUsPerEvent}us/evt, caller ceiling ${maxCallerUs}us), steady=${metrics.steadyState.writesPerSec} writes/s, terminalFlush=${metrics.terminalFlush.durationMs}ms (immediateWriteDelta=${metrics.terminalFlush.immediateWriteDelta}).`
     );
     return;
   }
