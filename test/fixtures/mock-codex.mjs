@@ -222,6 +222,10 @@ async function main() {
   }
 
   let threadId = "thread-exec-001";
+  const customThreadMatch = stdinPrompt.match(/THREAD_ID:([A-Za-z0-9_-]+)/);
+  if (customThreadMatch && sub !== "resume") {
+    threadId = customThreadMatch[1];
+  }
   let reply = `Mock Codex completed: ${stdinPrompt.slice(0, 80).replace(/\s+/g, " ")}`;
 
   if (sub === "resume") {

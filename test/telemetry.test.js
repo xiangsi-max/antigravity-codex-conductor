@@ -103,3 +103,44 @@ test("TelemetryStore records runs, computes 7-day summaries, respects privacy sw
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("TelemetryStore prunes atomically to maxRecords after the byte and write thresholds", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-telemetry-prune-"));
+  try {
+    const store = new TelemetryStore({ dataDir: tmpDir, maxRecords: 4 });
+    for (let index = 0; index < 30; index += 1) {
+      store.record({
+        taskId: `task-${index}`,
+        title: `record-${index}-${"x".repeat(100)}`,
+        status: "completed",
+        finishedAt: new Date(Date.UTC(2026, 11, 14, 0, 0, index)).toISOString(),
+      });
+    }
+    const records = store.readAll();
+    assert.equal(records.length, 4);
+    assert.deepEqual(records.map((record) => record.taskId), ["task-26", "task-27", "task-28", "task-29"]);
+    assert.equal(fs.readdirSync(tmpDir).some((name) => name.includes("telemetry.jsonl.tmp-")), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("TelemetryStore skips full readAll scans while early appends remain under the size threshold", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-telemetry-fast-"));
+  try {
+    const store = new TelemetryStore({ dataDir: tmpDir, maxRecords: 100 });
+    const readAll = store.readAll.bind(store);
+    let scanCount = 0;
+    store.readAll = () => {
+      scanCount += 1;
+      return readAll();
+    };
+    for (let index = 0; index < 5; index += 1) {
+      store.record({ taskId: `early-${index}`, status: "completed" });
+    }
+    assert.equal(scanCount, 0);
+    assert.ok(fs.statSync(store.telemetryPath).size < store.maxRecords * 120);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

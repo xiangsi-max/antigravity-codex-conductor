@@ -6,7 +6,7 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const { canonicalPath } = require("./git-audit");
-const { withFileLockSync } = require("./file-lock");
+const { withFileLockSync, atomicWriteFileSync } = require("./file-lock");
 
 const MAX_SESSIONS = 40;
 const MAX_HANDOFFS = 8;
@@ -31,6 +31,105 @@ class SessionConflictError extends Error {
 
 function createNullDict() {
   return Object.create(null);
+}
+
+/**
+ * Build a deterministic warm-thread lane key scoped by `(sandbox, provider)`.
+ * @param {string | null | undefined} sandbox
+ * @param {string | null | undefined} provider
+ * @returns {string}
+ */
+function buildThreadLaneKey(sandbox, provider) {
+  const sb = String(sandbox || "read-only").trim() || "read-only";
+  const prov = provider ? String(provider).trim() : "";
+  return `${sb}::${prov}`;
+}
+
+/**
+ * Sanitize an `activeThreads` map read from disk or memory against prototype-polluting keys.
+ * @param {any} raw
+ * @returns {Record<string, any>}
+ */
+function cloneActiveThreadsMap(raw) {
+  const out = createNullDict();
+  if (!raw || typeof raw !== "object") return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (!hasOwn(raw, k) || RESERVED_KEYS.has(k)) continue;
+    if (!v || typeof v !== "object" || !v.threadId) continue;
+    out[k] = {
+      threadId: String(v.threadId),
+      cwd: v.cwd ? String(v.cwd) : null,
+      sandbox: v.sandbox ? String(v.sandbox) : null,
+      autoApprove: Boolean(v.autoApprove),
+      profile: v.profile ? String(v.profile) : null,
+      provider: v.provider ? String(v.provider) : null,
+      briefRev: Number(v.briefRev || 0),
+      updatedAt: v.updatedAt ? String(v.updatedAt) : null,
+    };
+  }
+  return out;
+}
+
+/**
+ * Extract legacy top-level `activeThread*` metadata as a lane entry when present.
+ * @param {any} session
+ */
+function legacyTopLevelThreadEntry(session) {
+  if (!session || !session.activeThreadId) return null;
+  return {
+    threadId: String(session.activeThreadId),
+    cwd: session.activeThreadCwd ? String(session.activeThreadCwd) : null,
+    sandbox: session.activeThreadSandbox ? String(session.activeThreadSandbox) : null,
+    autoApprove: Boolean(session.activeThreadAutoApprove),
+    profile: session.activeThreadProfile ? String(session.activeThreadProfile) : null,
+    provider: session.activeThreadProvider ? String(session.activeThreadProvider) : null,
+    briefRev: Number(session.activeThreadBriefRev || 0),
+    updatedAt: session.updatedAt ? String(session.updatedAt) : null,
+  };
+}
+
+/**
+ * List all bound thread entries in a session (per-lane `activeThreads`, or legacy top-level fallback).
+ * @param {any} session
+ * @returns {Array<Record<string, any>>}
+ */
+function listBoundThreads(session) {
+  if (!session || typeof session !== "object") return [];
+  const map = cloneActiveThreadsMap(session.activeThreads);
+  const entries = Object.values(map);
+  if (entries.length > 0) {
+    return entries.sort((a, b) => Date.parse(b.updatedAt || 0) - Date.parse(a.updatedAt || 0));
+  }
+  const legacy = legacyTopLevelThreadEntry(session);
+  return legacy ? [legacy] : [];
+}
+
+/**
+ * Resolve the warm thread bound to `(sandbox, provider)` in a session.
+ * Falls back to legacy top-level `activeThread*` when `activeThreads` has not yet been populated.
+ * @param {any} session
+ * @param {{ sandbox?: string | null, provider?: string | null }} lane
+ */
+function getThreadForLane(session, { sandbox, provider } = {}) {
+  const laneKey = buildThreadLaneKey(sandbox, provider);
+  if (!session || typeof session !== "object") {
+    return { laneKey, thread: null, matchedExactLane: false };
+  }
+  const map = cloneActiveThreadsMap(session.activeThreads);
+  if (hasOwn(map, laneKey) && map[laneKey]) {
+    return { laneKey, thread: map[laneKey], matchedExactLane: true };
+  }
+  if (Object.keys(map).length === 0) {
+    const legacy = legacyTopLevelThreadEntry(session);
+    if (
+      legacy &&
+      legacy.sandbox === (sandbox || null) &&
+      (legacy.provider || null) === (provider || null)
+    ) {
+      return { laneKey, thread: legacy, matchedExactLane: true };
+    }
+  }
+  return { laneKey, thread: null, matchedExactLane: false };
 }
 
 /**
@@ -220,38 +319,12 @@ class SharedSessionStore {
   }
 
   _writeSessionsFileAtomic(sessionsMap, deletedMap) {
-    fs.mkdirSync(this.dataDir, { recursive: true });
     const cappedDeleted = this._pruneSessionsMap(sessionsMap, deletedMap);
-    const tmp = `${this.sessionsPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
-    try {
-      fs.writeFileSync(
-        tmp,
-        JSON.stringify({ version: 1, sessions: sessionsMap, deletedSessions: cappedDeleted }, null, 2),
-        "utf8"
-      );
-      try {
-        fs.renameSync(tmp, this.sessionsPath);
-      } catch (err) {
-        const code = err && /** @type {any} */ (err).code;
-        if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
-          fs.copyFileSync(tmp, this.sessionsPath);
-          try {
-            fs.unlinkSync(tmp);
-          } catch {
-            // Ignore
-          }
-        } else {
-          throw err;
-        }
-      }
-    } catch (err) {
-      try {
-        fs.unlinkSync(tmp);
-      } catch {
-        // Ignore temp cleanup failure
-      }
-      throw err;
-    }
+    atomicWriteFileSync(
+      this.sessionsPath,
+      JSON.stringify({ version: 1, sessions: sessionsMap, deletedSessions: cappedDeleted }, null, 2),
+      { encoding: "utf8" }
+    );
     this.sessions = sessionsMap;
     this._deletedSessions = cappedDeleted;
     this._knownBriefRevisions.clear();
@@ -297,8 +370,18 @@ class SharedSessionStore {
           const diskRev = Number(diskEntry.briefRevision || 1);
           const localTs = Date.parse(localEntry.updatedAt || 0);
           const diskTs = Date.parse(diskEntry.updatedAt || 0);
+          const mergedThreads = cloneActiveThreadsMap(diskEntry.activeThreads);
+          const localThreads = cloneActiveThreadsMap(localEntry.activeThreads);
+          for (const [laneKey, lThread] of Object.entries(localThreads)) {
+            const dThread = mergedThreads[laneKey];
+            if (!dThread || Date.parse(lThread.updatedAt || 0) >= Date.parse(dThread.updatedAt || 0)) {
+              mergedThreads[laneKey] = lThread;
+            }
+          }
           if (localRev > diskRev || (localRev === diskRev && localTs >= diskTs)) {
-            mergedSessions[k] = localEntry;
+            mergedSessions[k] = { ...localEntry, activeThreads: mergedThreads };
+          } else {
+            mergedSessions[k] = { ...diskEntry, activeThreads: mergedThreads };
           }
         }
 
@@ -395,6 +478,7 @@ class SharedSessionStore {
               ...existingRec,
               decisions: Array.isArray(existingRec.decisions) ? existingRec.decisions.slice() : [],
               constraints: Array.isArray(existingRec.constraints) ? existingRec.constraints.slice() : [],
+              activeThreads: cloneActiveThreadsMap(existingRec.activeThreads),
               recentHandoffs: Array.isArray(existingRec.recentHandoffs) ? existingRec.recentHandoffs.slice() : [],
             }
           : {
@@ -413,6 +497,7 @@ class SharedSessionStore {
               activeThreadProfile: null,
               activeThreadProvider: null,
               activeThreadBriefRev: 0,
+              activeThreads: createNullDict(),
               recentHandoffs: [],
               turnCount: 0,
               updatedAt: nowIso,
@@ -521,20 +606,56 @@ class SharedSessionStore {
             activeThreadProfile: null,
             activeThreadProvider: null,
             activeThreadBriefRev: 0,
+            activeThreads: createNullDict(),
             recentHandoffs: [],
             turnCount: 0,
             updatedAt: nowIso,
           };
         }
 
-        if (turn.bindThread === true && turn.threadId) {
+        cur.activeThreads = cloneActiveThreadsMap(cur.activeThreads);
+        if (
+          Object.keys(cur.activeThreads).length === 0 &&
+          cur.activeThreadId &&
+          !cur.activeThreadAutoApprove &&
+          !cur.activeThreadProfile
+        ) {
+          const legacyEntry = legacyTopLevelThreadEntry(cur);
+          if (legacyEntry) {
+            const legacyLane = buildThreadLaneKey(legacyEntry.sandbox, legacyEntry.provider);
+            cur.activeThreads[legacyLane] = legacyEntry;
+          }
+        }
+
+        const isReusableTurn = Boolean(
+          turn.bindThread === true &&
+            turn.threadId &&
+            !turn.autoApprove &&
+            !turn.profile
+        );
+        if (isReusableTurn) {
+          const threadCwd = turn.cwd ? canonicalPath(String(turn.cwd)) : cur.activeThreadCwd || null;
+          const threadSandbox = turn.sandbox || null;
+          const threadProvider = turn.provider || null;
+          const threadBriefRev = Number(turn.briefRevision || cur.briefRevision || 1);
+          const laneKey = buildThreadLaneKey(threadSandbox, threadProvider);
+          cur.activeThreads[laneKey] = {
+            threadId: String(turn.threadId),
+            cwd: threadCwd,
+            sandbox: threadSandbox,
+            autoApprove: false,
+            profile: null,
+            provider: threadProvider,
+            briefRev: threadBriefRev,
+            updatedAt: nowIso,
+          };
           cur.activeThreadId = String(turn.threadId);
-          cur.activeThreadCwd = turn.cwd ? canonicalPath(String(turn.cwd)) : cur.activeThreadCwd || null;
-          cur.activeThreadSandbox = turn.sandbox || null;
-          cur.activeThreadAutoApprove = Boolean(turn.autoApprove);
-          cur.activeThreadProfile = turn.profile ? String(turn.profile) : null;
-          cur.activeThreadProvider = turn.provider || null;
-          cur.activeThreadBriefRev = Number(turn.briefRevision || cur.briefRevision || 1);
+          cur.activeThreadCwd = threadCwd;
+          cur.activeThreadSandbox = threadSandbox;
+          cur.activeThreadAutoApprove = false;
+          cur.activeThreadProfile = null;
+          cur.activeThreadProvider = threadProvider;
+          cur.activeThreadBriefRev = threadBriefRev;
         }
 
         const compactSummary = String(turn.summary || "")
@@ -602,5 +723,8 @@ module.exports = {
   SharedSessionStore,
   SessionConflictError,
   normalizeSessionKey,
+  buildThreadLaneKey,
+  getThreadForLane,
+  listBoundThreads,
   buildSharedContextBlock,
 };

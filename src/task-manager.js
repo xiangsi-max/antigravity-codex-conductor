@@ -13,7 +13,18 @@ const { STRUCTURED_REVIEW_SCHEMA, buildRolePrompt, resolveRoleOptions } = requir
 const { createStreamParser, truncateText } = require("./event-parser");
 const { TERMINAL_STATES } = require("./store");
 const { assertProviderName, assertSafeShellFallbackArgs } = require("./validate");
-const { buildSharedContextBlock, normalizeSessionKey } = require("./shared-session");
+const {
+  buildSharedContextBlock,
+  normalizeSessionKey,
+  getThreadForLane,
+  listBoundThreads,
+} = require("./shared-session");
+const {
+  mergeLocalNoProxy,
+  buildWorkerSpawnOptions,
+  signalProcessTreeSync,
+  killProcessTree,
+} = require("./process-control");
 const {
   getGitRoot,
   snapshotGitWorkspace,
@@ -76,31 +87,6 @@ function runGit(cwd, args, execFileFn = execFile, timeoutMs = 8000) {
 }
 
 /**
- * Return a copy of `env` ensuring `NO_PROXY` / `no_proxy` bypass localhost/loopback
- * so local relays (e.g. CC Switch / 127.0.0.1) are never hijacked by HTTP_PROXY.
- * @param {Record<string, string | undefined>} [baseEnv]
- * @returns {Record<string, string | undefined>}
- */
-function mergeLocalNoProxy(baseEnv = process.env) {
-  const out = Object.assign({}, baseEnv);
-  const existing = String(out.NO_PROXY || out.no_proxy || "").trim();
-  const entries = existing
-    ? existing.split(",").map((s) => s.trim()).filter(Boolean)
-    : [];
-  const seen = new Set(entries.map((s) => s.toLowerCase()));
-  for (const host of ["127.0.0.1", "localhost", "::1"]) {
-    if (!seen.has(host)) {
-      seen.add(host);
-      entries.push(host);
-    }
-  }
-  const merged = entries.join(",");
-  out.NO_PROXY = merged;
-  out.no_proxy = merged;
-  return out;
-}
-
-/**
  * Validate and append `-c model_provider="..."` when a provider override is requested.
  * @param {string[]} cliArgs
  * @param {unknown} provider
@@ -160,14 +146,16 @@ class TaskManager extends EventEmitter {
     this.env = opts.env || process.env;
     if (typeof opts.defaultIdleTimeoutMs === "number") {
       this.defaultIdleTimeoutMs = opts.defaultIdleTimeoutMs;
-    } else if (process.env.CODEX_IDLE_TIMEOUT_MS !== undefined) {
-      const parsed = Number(process.env.CODEX_IDLE_TIMEOUT_MS);
+    } else if (this.env.CODEX_IDLE_TIMEOUT_MS !== undefined) {
+      const parsed = Number(this.env.CODEX_IDLE_TIMEOUT_MS);
       this.defaultIdleTimeoutMs = Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_IDLE_TIMEOUT_MS;
     } else {
       this.defaultIdleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS;
     }
     /** @type {Map<string, import("child_process").ChildProcess>} */
     this.processes = new Map();
+    /** @type {Map<string, AbortController>} */
+    this.activeAbortControllers = new Map();
     /** @type {Map<string, Promise<void>>} */
     this.writeLocks = new Map();
     /** @type {Promise<void>} */
@@ -419,14 +407,33 @@ class TaskManager extends EventEmitter {
     if (allowResume === false && !autoApprove && !args.profile) reasons.push("resume_disallowed");
     if (workspaceKeyMismatch) reasons.push("workspace_mismatch");
 
-    if (!this.sharedSessions || !session?.activeThreadId) {
+    const laneMatch = session ? getThreadForLane(session, { sandbox, provider }) : null;
+    const candidate = laneMatch && laneMatch.thread ? laneMatch.thread : null;
+    const allBoundThreads = session ? listBoundThreads(session) : [];
+
+    if (!this.sharedSessions || allBoundThreads.length === 0) {
       if (!workspaceKeyMismatch) reasons.push("no_active_thread");
+    } else if (candidate) {
+      if (candidate.autoApprove) reasons.push("previous_thread_auto_approve");
+      if (candidate.profile) reasons.push("previous_thread_profile");
+      if (candidate.cwd !== canonCwd) reasons.push("workspace_mismatch");
+      if (candidate.sandbox !== sandbox) reasons.push("sandbox_mismatch");
+      if ((candidate.provider || null) !== (provider || null)) reasons.push("provider_mismatch");
     } else {
-      if (session.activeThreadAutoApprove) reasons.push("previous_thread_auto_approve");
-      if (session.activeThreadProfile) reasons.push("previous_thread_profile");
-      if (session.activeThreadCwd !== canonCwd) reasons.push("workspace_mismatch");
-      if (session.activeThreadSandbox !== sandbox) reasons.push("sandbox_mismatch");
-      if ((session.activeThreadProvider || null) !== (provider || null)) reasons.push("provider_mismatch");
+      const ref =
+        allBoundThreads.find((t) => t.cwd === canonCwd && t.sandbox === sandbox) ||
+        allBoundThreads.find((t) => t.cwd === canonCwd && (t.provider || null) === (provider || null)) ||
+        allBoundThreads.find((t) => t.cwd === canonCwd) ||
+        allBoundThreads[0];
+      if (ref) {
+        if (ref.autoApprove) reasons.push("previous_thread_auto_approve");
+        if (ref.profile) reasons.push("previous_thread_profile");
+        if (ref.cwd !== canonCwd) reasons.push("workspace_mismatch");
+        if (ref.sandbox !== sandbox) reasons.push("sandbox_mismatch");
+        if ((ref.provider || null) !== (provider || null)) reasons.push("provider_mismatch");
+      } else if (!workspaceKeyMismatch) {
+        reasons.push("no_active_thread");
+      }
     }
 
     const canReuseThread = Boolean(
@@ -437,18 +444,19 @@ class TaskManager extends EventEmitter {
         !worktree &&
         !autoApprove &&
         !args.profile &&
-        !session?.activeThreadAutoApprove &&
-        !session?.activeThreadProfile &&
         !args.outputSchema &&
-        !Array.isArray(args.images) &&
-        session?.activeThreadId &&
-        session.activeThreadCwd === canonCwd &&
-        session.activeThreadSandbox === sandbox &&
-        (session.activeThreadProvider || null) === (provider || null)
+        !hasImages &&
+        candidate &&
+        candidate.threadId &&
+        !candidate.autoApprove &&
+        !candidate.profile &&
+        candidate.cwd === canonCwd &&
+        candidate.sandbox === sandbox &&
+        (candidate.provider || null) === (provider || null)
     );
     const briefRev = Number(session?.briefRevision || 1);
     const briefChangedSinceThread =
-      canReuseThread && briefRev !== Number(session?.activeThreadBriefRev || 0);
+      canReuseThread && briefRev !== Number(candidate?.briefRev || 0);
     const contextHeader = canReuseThread
       ? (briefChangedSinceThread || args.sessionContext
           ? buildSharedContextBlock(session, args.sessionContext, { authoritativeUpdate: briefChangedSinceThread })
@@ -463,9 +471,9 @@ class TaskManager extends EventEmitter {
           attempted: true,
           reused: true,
           resumeSucceeded: null,
-          sourceThreadId: session.activeThreadId,
+          sourceThreadId: candidate.threadId,
           reasons: [],
-          explanation: `Resuming compatible warm thread ${session.activeThreadId} (same workspace, sandbox=${sandbox}, provider=${provider || "default"}).`,
+          explanation: `Resuming compatible warm thread ${candidate.threadId} (same workspace, sandbox=${sandbox}, provider=${provider || "default"}).`,
         }
       : {
           mode: "new_thread",
@@ -482,7 +490,7 @@ class TaskManager extends EventEmitter {
 
     return {
       sessionKey,
-      autoResumeThreadId: canReuseThread ? session.activeThreadId : null,
+      autoResumeThreadId: canReuseThread ? candidate.threadId : null,
       contextHeader,
       briefShared,
       briefRevision: briefRev,
@@ -580,7 +588,6 @@ class TaskManager extends EventEmitter {
     const userPrompt = parts.filter(Boolean).join("\n\n");
 
     const taskId = this._newTaskId();
-    this.store.ensureTaskDir(taskId);
     const nowIso = new Date(this.now()).toISOString();
 
     const task = {
@@ -639,105 +646,130 @@ class TaskManager extends EventEmitter {
       kind: "turn_started",
       text: `Routing read-only consultation to ${route.provider.name} (${route.modelId})`,
     };
-    task.eventsCount += 1;
-    task.recentEvents.push(startEvt);
-    this._safePersistTask(task);
-    if (tierInfo.degraded && tierInfo.warning) {
-      this._safeAppendEvent(taskId, task.recentEvents[0]);
-    }
-    this._safeAppendEvent(taskId, startEvt);
-    this.emit("task_updated", task);
-
-    const runAsync = async () => {
-      try {
-        const curThink = this.store.getTask(taskId);
-        if (!curThink || curThink.status === "cancelled") return;
-        curThink.phase = "thinking";
-        curThink.updatedAt = new Date(this.now()).toISOString();
-        this._safePersistTask(curThink);
-        this.emit("task_updated", curThink);
-
-        const res = await this.externalProviders.chatCompletion({
-          provider: route.provider,
-          modelId: route.modelId,
-          systemPrompt: roleCfg.preamble || "You are an expert technical advisor. Answer concisely and accurately.",
-          userPrompt,
-          timeoutMs: typeof args.idleTimeoutMs === "number" && args.idleTimeoutMs > 0 ? args.idleTimeoutMs : 120000,
-        });
-
-        const cur = this.store.getTask(taskId);
-        if (!cur || cur.status === "cancelled") return;
-        const doneIso = new Date(this.now()).toISOString();
-        cur.status = "completed";
-        cur.phase = "completed";
-        cur.exitCode = 0;
-        cur.finishedAt = doneIso;
-        cur.updatedAt = doneIso;
-        cur.lastMessage = res.content;
-        cur.usage = res.usage;
-        if (cur.compactMode && res.content.length > 4000) {
-          cur.savedHandoffChars = res.content.length - 4000;
+    const scheduledTask = await this.scheduler.schedule({
+      taskId,
+      onCreate: ({ queued }) => {
+        this.store.ensureTaskDir(taskId);
+        if (queued) {
+          task.status = "queued";
+          task.phase = "queued";
         }
-        if (this.sharedSessions && ctxPrep.recordSession) {
+        task.eventsCount += 1;
+        task.recentEvents.push(startEvt);
+        this._safePersistTask(task);
+        if (tierInfo.degraded && tierInfo.warning) {
+          this._safeAppendEvent(taskId, task.recentEvents[0]);
+        }
+        this._safeAppendEvent(taskId, startEvt);
+        this.emit("task_updated", task);
+        return task;
+      },
+      getTask: () => this.store.getTask(taskId) || task,
+      launch: (_prepResult, ctx) => {
+        const controller = new AbortController();
+        this.activeAbortControllers.set(taskId, controller);
+        ctx.onCancel((reason) => controller.abort(new Error(reason || "Cancelled")));
+        const cur = this.store.getTask(taskId);
+        if (!cur || TERMINAL_STATES.has(cur.status)) {
+          this.activeAbortControllers.delete(taskId);
+          return { child: { abort: () => controller.abort() }, run: async () => {} };
+        }
+        const thinkingAt = new Date(this.now()).toISOString();
+        cur.status = "running";
+        cur.phase = "thinking";
+        cur.updatedAt = thinkingAt;
+        this._safePersistTask(cur);
+        this.emit("task_updated", cur);
+
+        const run = async () => {
           try {
-            this.sharedSessions.recordTurn(ctxPrep.sessionKey, {
-              taskId,
-              cwd,
-              role: cur.role,
-              bindThread: false,
-              summary: res.content,
+            const res = await this.externalProviders.chatCompletion({
+              provider: route.provider,
+              modelId: route.modelId,
+              systemPrompt: roleCfg.preamble || "You are an expert technical advisor. Answer concisely and accurately.",
+              userPrompt,
+              timeoutMs: typeof args.idleTimeoutMs === "number" && args.idleTimeoutMs > 0 ? args.idleTimeoutMs : 120000,
+              signal: controller.signal,
             });
-          } catch {
-            // Non-fatal session persistence failure
-          }
-        }
-        const msgEvt = {
-          ts: doneIso,
-          kind: "agent_message",
-          text: `${route.provider.name} responded in ${res.latencyMs}ms`,
-        };
-        cur.eventsCount += 1;
-        cur.recentEvents.push(msgEvt);
-        this._safeAppendEvent(taskId, msgEvt);
-        this._safePersistTask(cur, { commit: true });
-        if (this.telemetry) {
-          try {
-            this.telemetry.record(cur, this.store.getSettings());
-          } catch {
-            // Non-fatal telemetry write failure
-          }
-        }
-        this.emit("task_updated", cur);
-        this.emit("task_finished", cur);
-      } catch (err) {
-        const cur = this.store.getTask(taskId);
-        if (!cur || cur.status === "cancelled") return;
-        const errIso = new Date(this.now()).toISOString();
-        cur.status = "failed";
-        cur.phase = "failed";
-        cur.exitCode = 1;
-        cur.finishedAt = errIso;
-        cur.updatedAt = errIso;
-        cur.error = err && err.message ? err.message : String(err);
-        const errEvt = { ts: errIso, kind: "error", text: cur.error };
-        cur.eventsCount += 1;
-        cur.recentEvents.push(errEvt);
-        this._safeAppendEvent(taskId, errEvt);
-        this._safePersistTask(cur, { commit: true });
-        if (this.telemetry) {
-          try {
-            this.telemetry.record(cur, this.store.getSettings());
-          } catch {
-            // Non-fatal telemetry write failure
-          }
-        }
-        this.emit("task_updated", cur);
-        this.emit("task_finished", cur);
-      }
-    };
 
-    void runAsync().catch(() => {});
-    return this.maybeSyncWait(task, syncWaitMs);
+            const current = this.store.getTask(taskId);
+            if (!current || current.status === "cancelled" || controller.signal.aborted) return;
+            const doneIso = new Date(this.now()).toISOString();
+            current.status = "completed";
+            current.phase = "completed";
+            current.exitCode = 0;
+            current.finishedAt = doneIso;
+            current.updatedAt = doneIso;
+            current.lastMessage = res.content;
+            current.usage = res.usage;
+            if (current.compactMode && res.content.length > 4000) {
+              current.savedHandoffChars = res.content.length - 4000;
+            }
+            if (this.sharedSessions && ctxPrep.recordSession) {
+              try {
+                this.sharedSessions.recordTurn(ctxPrep.sessionKey, {
+                  taskId,
+                  cwd,
+                  role: current.role,
+                  bindThread: false,
+                  summary: res.content,
+                });
+              } catch {
+                // Non-fatal session persistence failure
+              }
+            }
+            const msgEvt = {
+              ts: doneIso,
+              kind: "agent_message",
+              text: `${route.provider.name} responded in ${res.latencyMs}ms`,
+            };
+            current.eventsCount += 1;
+            current.recentEvents.push(msgEvt);
+            this._safeAppendEvent(taskId, msgEvt);
+            this._safePersistTask(current, { commit: true });
+            if (this.telemetry) {
+              try {
+                this.telemetry.record(current, this.store.getSettings());
+              } catch {
+                // Non-fatal telemetry write failure
+              }
+            }
+            this.emit("task_updated", current);
+          } catch (err) {
+            const current = this.store.getTask(taskId);
+            if (!current || current.status === "cancelled" || controller.signal.aborted) return;
+            const errIso = new Date(this.now()).toISOString();
+            current.status = "failed";
+            current.phase = "failed";
+            current.exitCode = 1;
+            current.finishedAt = errIso;
+            current.updatedAt = errIso;
+            current.error = err && err.message ? err.message : String(err);
+            const errEvt = { ts: errIso, kind: "error", text: current.error };
+            current.eventsCount += 1;
+            current.recentEvents.push(errEvt);
+            this._safeAppendEvent(taskId, errEvt);
+            this._safePersistTask(current, { commit: true });
+            if (this.telemetry) {
+              try {
+                this.telemetry.record(current, this.store.getSettings());
+              } catch {
+                // Non-fatal telemetry write failure
+              }
+            }
+            this.emit("task_updated", current);
+          } finally {
+            this.activeAbortControllers.delete(taskId);
+          }
+        };
+        return { child: { abort: () => controller.abort() }, run };
+      },
+      onEmitFinished: () => {
+        const finalTask = this.store.getTask(taskId);
+        if (finalTask) this.emit("task_finished", finalTask);
+      },
+    });
+    return this.maybeSyncWait(scheduledTask, syncWaitMs);
   }
 
   /**
@@ -893,7 +925,9 @@ class TaskManager extends EventEmitter {
       briefShared: Boolean(ctxPrep.briefShared),
       reusedSession: Boolean(ctxPrep.autoResumeThreadId),
       threadDecision: ctxPrep.threadDecision,
-      bindThread: Boolean(ctxPrep.recordSession && !ephemeral && !roleCfg.worktree && !args.profile),
+      bindThread: Boolean(
+        ctxPrep.recordSession && !ephemeral && !roleCfg.worktree && !args.profile && !roleCfg.autoApprove
+      ),
       recordSession: Boolean(ctxPrep.recordSession),
       profile: args.profile ? String(args.profile) : null,
       briefRevision: ctxPrep.briefRevision,
@@ -1741,12 +1775,11 @@ class TaskManager extends EventEmitter {
         if (binary.needsShellFallback) {
           assertSafeShellFallbackArgs(cfg.cliArgs);
         }
-        const child = this.spawnFn(binary.spawnCommand, fullArgs, {
-          cwd: cfg.cwd,
-          env: mergeLocalNoProxy(process.env),
-          stdio: ["pipe", "pipe", "pipe"],
-          windowsHide: true,
-        });
+        const child = this.spawnFn(
+          binary.spawnCommand,
+          fullArgs,
+          buildWorkerSpawnOptions({ cwd: cfg.cwd, env: this.env })
+        );
 
         cur.pid = child.pid || null;
         this._syncReworkHistoryStatus(cur);
@@ -2342,11 +2375,16 @@ class TaskManager extends EventEmitter {
       const res = await this.scheduler.cancel(taskId, reason, {
         persistCancelled,
         killChild: async (child) => {
+          if (child && typeof child.abort === "function") {
+            child.abort();
+            return;
+          }
           const pid = child?.pid || this.store.getTask(taskId)?.pid;
           if (pid) {
             await this._killProcessTree(pid, child);
           }
         },
+        ...(task.kind === "external_ask" ? { waitForExit: true } : {}),
       });
       const out = {
         cancelled: res.cancelled,
@@ -2379,71 +2417,65 @@ class TaskManager extends EventEmitter {
     return out;
   }
 
-  async _killProcessTree(pid, child) {
-    if (process.platform === "win32") {
-      /** @type {{ ok: boolean, code: any, detail: string }} */
-      const tk = await new Promise((resolve) => {
-        execFile(
-          "taskkill",
-          ["/PID", String(pid), "/T", "/F"],
-          { windowsHide: true, timeout: 4000 },
-          (err, stdout, stderr) => {
-            if (!err) {
-              resolve({ ok: true, code: 0, detail: "" });
-              return;
-            }
-            resolve({
-              ok: false,
-              code: /** @type {any} */ (err).code ?? null,
-              detail: String(stderr || stdout || err.message || "").trim(),
-            });
-          }
-        );
-      });
-      if (!tk.ok) {
-        const stillRunning = !child || (child.exitCode === null && child.signalCode == null);
-        if (stillRunning) {
-          let fallbackErr = null;
-          try {
-            if (child && typeof child.kill === "function") {
-              child.kill("SIGKILL");
-            } else {
-              process.kill(pid, "SIGKILL");
-            }
-          } catch (killErr) {
-            if (!(killErr && /** @type {any} */ (killErr).code === "ESRCH")) {
-              fallbackErr =
-                killErr && /** @type {any} */ (killErr).message
-                  ? /** @type {any} */ (killErr).message
-                  : String(killErr);
-            }
-          }
-          if (tk.code !== 128 || fallbackErr) {
-            try {
-              process.stderr.write(
-                `[codex-conductor] Windows taskkill failed for pid ${pid} (code=${tk.code ?? "err"}): ${tk.detail || "unknown error"}${fallbackErr ? `; fallback kill failed: ${fallbackErr}` : "; attempted direct child.kill fallback"}\n`
-              );
-            } catch {
-              // Ignore stderr write failure
-            }
-          }
+  /**
+   * Best-effort synchronous signal to all tracked active worker process trees
+   * and in-flight external HTTP controllers when the process cannot await async cleanup.
+   * @param {{ signal?: NodeJS.Signals }} [opts]
+   */
+  terminateActiveWorkersSync(opts = {}) {
+    const signal = opts.signal || "SIGTERM";
+    if (this.scheduler && typeof this.scheduler.quiesceForShutdown === "function") {
+      this.scheduler.quiesceForShutdown();
+    }
+    for (const controller of this.activeAbortControllers.values()) {
+      try { controller.abort(new Error("Server shutting down")); } catch { /* Ignore */ }
+    }
+    for (const child of this.processes.values()) {
+      if (!child || child.exitCode !== null || child.signalCode != null) continue;
+      signalProcessTreeSync(child.pid, child, { signal });
+    }
+  }
+
+  /**
+   * Quiesce the scheduler so no queued/preparing tasks can launch during shutdown,
+   * cancel tracked non-running tasks, abort in-flight external asks, and terminate
+   * running worker process trees with bounded SIGTERM -> SIGKILL (or Windows taskkill /T /F).
+   * @param {{ graceMs?: number }} [opts]
+   */
+  async terminateActiveWorkers(opts = {}) {
+    const graceMs = typeof opts.graceMs === "number" && opts.graceMs >= 0 ? opts.graceMs : 300;
+    if (this.scheduler && typeof this.scheduler.quiesceForShutdown === "function") {
+      this.scheduler.quiesceForShutdown();
+    }
+    // Cancel queued / preparing / waiting tasks first so none can transition to launch while workers exit.
+    if (this.scheduler && typeof this.scheduler.listTrackedTaskIds === "function") {
+      const trackedIds = this.scheduler.listTrackedTaskIds();
+      for (const id of trackedIds) {
+        const st = this.scheduler.getEntryState(id);
+        if (st && st !== "running" && st !== "cancelling" && st !== "settled") {
+          await this.cancelTask(id, "Server shutting down").catch(() => {});
         }
       }
-      return;
     }
-    try {
-      if (child && typeof child.kill === "function") child.kill("SIGTERM");
-      else process.kill(pid, "SIGTERM");
-    } catch {
-      return;
+    for (const controller of this.activeAbortControllers.values()) {
+      try { controller.abort(new Error("Server shutting down")); } catch { /* Ignore */ }
     }
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    try {
-      process.kill(pid, 0);
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // Already exited
+    const jobs = [];
+    for (const child of this.processes.values()) {
+      if (!child || child.exitCode !== null || child.signalCode != null) continue;
+      if (child.pid) {
+        jobs.push(killProcessTree(child.pid, child, { graceMs }).catch(() => {}));
+      } else if (typeof child.kill === "function") {
+        try { child.kill("SIGKILL"); } catch { /* Ignore */ }
+      }
     }
+    if (jobs.length > 0) {
+      await Promise.allSettled(jobs);
+    }
+  }
+
+  async _killProcessTree(pid, child) {
+    return killProcessTree(pid, child);
   }
 
   /**

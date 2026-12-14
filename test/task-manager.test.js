@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const http = require("node:http");
 const { execFileSync } = require("node:child_process");
 
 const { TaskStore } = require("../src/store");
@@ -770,6 +771,86 @@ test("TaskManager ask() routes <provider>/<model> to enabled external provider w
     assert.match(degradedRes.task.serviceTierWarning, /not supported by external model/);
     assert.equal(degradedRes.task.recentEvents[0].kind, "warning");
   } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
+  }
+});
+
+test("TaskManager external_ask respects maxConcurrent and cancellation aborts the active HTTP request", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-ext-ask-cancel-"));
+  let requestCount = 0;
+  let closeCount = 0;
+  let nextStartResolve = null;
+  const closeWaiters = [];
+  const server = http.createServer((_req, res) => {
+    requestCount += 1;
+    if (nextStartResolve) {
+      nextStartResolve();
+      nextStartResolve = null;
+    }
+    res.once("close", () => {
+      if (!res.writableEnded) {
+        closeCount += 1;
+        for (const resolve of closeWaiters.splice(0)) resolve();
+      }
+    });
+  });
+  const waitForRequestStart = () => new Promise((resolve) => { nextStartResolve = resolve; });
+  const waitForDisconnect = (previousCount) => new Promise((resolve, reject) => {
+    if (closeCount > previousCount) { resolve(); return; }
+    const timer = setTimeout(() => reject(new Error("Timed out waiting for server to observe client disconnect")), 3000);
+    closeWaiters.push(() => { clearTimeout(timer); resolve(); });
+  });
+
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const dataDir = path.join(tmpDir, "data");
+    const store = new TaskStore({ dataDir });
+    const externalProviders = new ExternalProviderStore({ dataDir });
+    externalProviders.upsert({
+      id: "local",
+      name: "Local",
+      baseUrl: `http://127.0.0.1:${address.port}/v1`,
+      defaultModel: "m1",
+    });
+    const manager = new TaskManager({ store, externalProviders, maxConcurrent: 1 });
+    const askArgs = { cwd: tmpDir, model: "local/m1", syncWaitMs: 0 };
+
+    const firstStart = waitForRequestStart();
+    const first = await manager.ask({ ...askArgs, prompt: "first hanging request" });
+    await firstStart;
+    assert.equal(first.task.status, "running");
+    assert.equal(manager.scheduler._activeSlots.size, 1);
+    await assert.rejects(
+      manager.ask({ ...askArgs, prompt: "must respect concurrency limit" }),
+      /Max concurrent Codex workers/
+    );
+
+    const firstDisconnect = waitForDisconnect(closeCount);
+    const firstCancel = await manager.cancelTask(first.task.taskId, "stop external request");
+    await firstDisconnect;
+    assert.equal(firstCancel.cancelled, true);
+    assert.equal(firstCancel.task.status, "cancelled");
+    assert.equal(manager.store.getTask(first.task.taskId).status, "cancelled");
+    assert.equal(manager.scheduler.hasTask(first.task.taskId), false);
+    assert.equal(manager.scheduler._activeSlots.size, 0);
+
+    const secondStart = waitForRequestStart();
+    const second = await manager.ask({ ...askArgs, prompt: "slot was released" });
+    await secondStart;
+    const secondDisconnect = waitForDisconnect(closeCount);
+    const secondCancel = await manager.cancelTask(second.task.taskId, "cleanup");
+    await secondDisconnect;
+    assert.equal(secondCancel.task.status, "cancelled");
+    assert.equal(manager.scheduler._activeSlots.size, 0);
+    assert.equal(requestCount, 2);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(() => resolve()));
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
   }
 });

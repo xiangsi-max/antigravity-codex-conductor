@@ -5,6 +5,7 @@ const { truncateText } = require("./event-parser");
 const {
   MAX_RESULT_TEXT_CHARS,
   COMPACT_HANDOFF_CHARS,
+  LIST_PREVIEW_TEXT_CHARS,
   buildSafetyAudit,
   buildSafetyPolicy,
   formatSafetyLines,
@@ -86,7 +87,18 @@ function createToolHandlers(deps) {
     return null;
   };
 
-  async function runThreadAction(args = {}) {
+  const summarizeTaskForModel = (task, opts = {}) => {
+    const compact = Boolean(store.getSettings().quotaSaverMode);
+    const defaultBudget = compact ? COMPACT_HANDOFF_CHARS : MAX_RESULT_TEXT_CHARS;
+    return sanitizeTaskSummary(task, {
+      maxMessageChars: defaultBudget,
+      compactReview: compact,
+      compactEvents: compact,
+      ...opts,
+    });
+  };
+
+  async function runThreadAction(args = {}, opts = {}) {
     const action = String(args.action || "list");
     if (action === "archive") {
       return appServerClient.archiveThread(args.threadId);
@@ -99,7 +111,7 @@ function createToolHandlers(deps) {
       await appServerClient.reset();
       return { ok: true, reset: true };
     }
-    return buildThreadsState(args);
+    return buildThreadsState(args, opts);
   }
 
   /** @type {Record<string, (args: Record<string, any>) => Promise<any>>} */
@@ -158,8 +170,7 @@ function createToolHandlers(deps) {
       const blocked = requireCollabMode();
       if (blocked) return blocked;
       const res = await taskManager.ask(args);
-      const budget = store.getSettings().quotaSaverMode ? COMPACT_HANDOFF_CHARS : MAX_RESULT_TEXT_CHARS;
-      const sanitized = sanitizeTaskSummary(res.task, { maxMessageChars: budget });
+      const sanitized = summarizeTaskForModel(res.task);
       return okResult(
         formatTaskOutcomeText("Codex consultation", res.task, res.settled),
         { settled: res.settled, timedOut: res.timedOut, task: sanitized }
@@ -171,10 +182,9 @@ function createToolHandlers(deps) {
       if (blocked) return blocked;
       const spawned = await taskManager.dispatch(args);
       const res = await taskManager.maybeSyncWait(spawned, args.syncWaitMs);
-      const budget = store.getSettings().quotaSaverMode ? COMPACT_HANDOFF_CHARS : MAX_RESULT_TEXT_CHARS;
       return okResult(
         formatTaskOutcomeText(`Dispatched Codex ${spawned.roleLabel} task`, res.task, res.settled),
-        { settled: res.settled, timedOut: res.timedOut, task: sanitizeTaskSummary(res.task, { maxMessageChars: budget }) }
+        { settled: res.settled, timedOut: res.timedOut, task: summarizeTaskForModel(res.task) }
       );
     },
 
@@ -183,7 +193,7 @@ function createToolHandlers(deps) {
       const compact = Boolean(store.getSettings().quotaSaverMode);
       const budget = compact ? COMPACT_HANDOFF_CHARS : MAX_RESULT_TEXT_CHARS;
       const sanitized = res.tasks.map((t) =>
-        sanitizeTaskSummary(t, { includeEvents: false, maxMessageChars: budget, compactReview: compact })
+        summarizeTaskForModel(t, { includeEvents: false })
       );
       const textCap = Math.min(600, budget);
       const lines = sanitized.map(
@@ -201,7 +211,7 @@ function createToolHandlers(deps) {
       const res = await taskManager.maybeSyncWait(spawned, args.syncWaitMs);
       return okResult(
         formatTaskOutcomeText(`Resumed Codex thread ${spawned.parentThreadId} as`, res.task, res.settled),
-        { settled: res.settled, timedOut: res.timedOut, task: sanitizeTaskSummary(res.task) }
+        { settled: res.settled, timedOut: res.timedOut, task: summarizeTaskForModel(res.task) }
       );
     },
 
@@ -212,7 +222,7 @@ function createToolHandlers(deps) {
       const res = await taskManager.maybeSyncWait(spawned, args.syncWaitMs);
       return okResult(
         formatTaskOutcomeText(`Forked Codex thread ${spawned.parentThreadId} into`, res.task, res.settled),
-        { settled: res.settled, timedOut: res.timedOut, task: sanitizeTaskSummary(res.task) }
+        { settled: res.settled, timedOut: res.timedOut, task: summarizeTaskForModel(res.task) }
       );
     },
 
@@ -223,7 +233,7 @@ function createToolHandlers(deps) {
       const res = await taskManager.maybeSyncWait(spawned, args.syncWaitMs);
       return okResult(
         formatTaskOutcomeText(`Codex cross-model review (${spawned.roleLabel})`, res.task, res.settled),
-        { settled: res.settled, timedOut: res.timedOut, task: sanitizeTaskSummary(res.task) }
+        { settled: res.settled, timedOut: res.timedOut, task: summarizeTaskForModel(res.task) }
       );
     },
 
@@ -232,14 +242,12 @@ function createToolHandlers(deps) {
       if (blocked) return blocked;
       const spawned = await taskManager.rework(args);
       const res = await taskManager.maybeSyncWait(spawned, args.syncWaitMs);
-      const budget = store.getSettings().quotaSaverMode ? COMPACT_HANDOFF_CHARS : MAX_RESULT_TEXT_CHARS;
       return okResult(
         formatTaskOutcomeText(`Dispatched Codex rework round #${spawned.reworkRound}`, res.task, res.settled),
         {
           settled: res.settled,
           timedOut: res.timedOut,
-          task: sanitizeTaskSummary(res.task, {
-            maxMessageChars: budget,
+          task: summarizeTaskForModel(res.task, {
             includeReworkHistory: true,
             resolvedReworkHistory: resolveReworkHistory(res.task),
           }),
@@ -254,7 +262,7 @@ function createToolHandlers(deps) {
       const includeDiff = Boolean(args.includeDiff);
       const diffSource = args.diffSource === "snapshot" ? "snapshot" : "live";
       const diff = includeDiff ? await taskManager.getTaskDiff(task.taskId, 32 * 1024, { diffSource }) : null;
-      const sanitized = sanitizeTaskSummary(task, {
+      const sanitized = summarizeTaskForModel(task, {
         includeEvents,
         includeReworkHistory: true,
         resolvedReworkHistory: resolveReworkHistory(task),
@@ -296,7 +304,13 @@ function createToolHandlers(deps) {
 
     async codex_list_tasks(args) {
       const list = store.listTasks({ status: args.status, limit: args.limit });
-      const sanitized = list.map((t) => sanitizeTaskSummary(t, { includeEvents: false }));
+      const sanitized = list.map((t) =>
+        summarizeTaskForModel(t, {
+          includeEvents: false,
+          maxMessageChars: LIST_PREVIEW_TEXT_CHARS,
+          compactReview: true,
+        })
+      );
       const text =
         sanitized.length === 0
           ? "No Codex tasks recorded."
@@ -308,7 +322,7 @@ function createToolHandlers(deps) {
       const res = await taskManager.cancelTask(String(args.taskId || ""), args.reason);
       return okResult(
         res.cancelled ? `Cancelled task ${args.taskId}.` : `Task ${args.taskId} was already ${res.task.status}.`,
-        { ...res, task: sanitizeTaskSummary(res.task) }
+        { ...res, task: summarizeTaskForModel(res.task, { includeEvents: false }) }
       );
     },
 
@@ -329,7 +343,7 @@ function createToolHandlers(deps) {
 
     async codex_manage_threads(args) {
       const action = String(args.action || "list");
-      const result = await runThreadAction(args);
+      const result = await runThreadAction(args, { forModel: true });
       if (action === "list") {
         const countApp = result.appServer?.threads?.length || 0;
         const countLocal = result.localTasks?.length || 0;

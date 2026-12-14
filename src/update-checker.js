@@ -3,7 +3,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const crypto = require("node:crypto");
+const { atomicWriteFileSync } = require("./file-lock");
 
 const DEFAULT_RELEASE_API_URL = "https://api.github.com/repos/xiangsi-max/antigravity-codex-conductor/releases/latest";
 const DEFAULT_RELEASES_PAGE_URL = "https://github.com/xiangsi-max/antigravity-codex-conductor/releases";
@@ -166,26 +166,10 @@ class UpdateChecker {
 
   _persist() {
     if (!this.cache) return;
-    let tmpPath;
     try {
-      fs.mkdirSync(this.dataDir, { recursive: true });
-      tmpPath = path.join(this.dataDir, `update-check.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
-      fs.writeFileSync(tmpPath, JSON.stringify(this.cache, null, 2), "utf8");
-      try {
-        fs.renameSync(tmpPath, this.cachePath);
-      } catch (error) {
-        const code = error && /** @type {NodeJS.ErrnoException} */ (error).code;
-        if (["EPERM", "EBUSY", "EACCES"].includes(code || "")) {
-          fs.copyFileSync(tmpPath, this.cachePath);
-          try { fs.unlinkSync(tmpPath); } catch { /* Ignore temp cleanup failure. */ }
-        } else {
-          try { fs.unlinkSync(tmpPath); } catch { /* Ignore temp cleanup failure. */ }
-        }
-      }
+      atomicWriteFileSync(this.cachePath, JSON.stringify(this.cache, null, 2), { encoding: "utf8" });
     } catch {
-      if (tmpPath) {
-        try { fs.unlinkSync(tmpPath); } catch { /* Ignore temp cleanup failure. */ }
-      }
+      // Cache writes are best-effort and must never fail an update check.
     }
   }
 

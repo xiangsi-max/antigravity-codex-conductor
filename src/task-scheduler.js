@@ -43,6 +43,19 @@ class TaskScheduler {
     this._repoLocks = new Map();
     /** @type {Map<string, any>} */
     this._entries = new Map();
+    this.shuttingDown = false;
+  }
+
+  /**
+   * Prevent queued tasks and slot waiters from being promoted while the server is shutting down.
+   */
+  quiesceForShutdown() {
+    this.shuttingDown = true;
+  }
+
+  /** @returns {string[]} */
+  listTrackedTaskIds() {
+    return Array.from(this._entries.keys());
   }
 
   /** Number of currently reserved global execution slots. */
@@ -92,6 +105,9 @@ class TaskScheduler {
    * }} opts
    */
   async schedule(opts) {
+    if (this.shuttingDown) {
+      throw new Error("Codex Conductor is shutting down; refusing to schedule new task.");
+    }
     const taskId = String(opts.taskId || "");
     if (!taskId) {
       throw new Error("TaskScheduler.schedule requires a non-empty taskId.");
@@ -306,7 +322,7 @@ class TaskScheduler {
   async _runEntry(entry) {
     const ctx = {
       taskId: entry.taskId,
-      isCancelled: () => entry.cancelled,
+      isCancelled: () => entry.cancelled || this.shuttingDown,
       onCancel: (fn) => {
         if (typeof fn !== "function") return;
         if (entry.cancelled) {
@@ -318,7 +334,7 @@ class TaskScheduler {
     };
 
     try {
-      if (entry.cancelled) {
+      if (entry.cancelled || this.shuttingDown) {
         entry.resolveLaunch(entry.opts.getTask());
         return;
       }
@@ -364,7 +380,7 @@ class TaskScheduler {
           return;
         }
 
-        if (entry.cancelled) {
+        if (entry.cancelled || this.shuttingDown) {
           await this._cleanupExternalLockOnce(entry);
           entry.resolveLaunch(entry.opts.getTask());
           return;
@@ -400,7 +416,7 @@ class TaskScheduler {
         } else {
           entry.state = "waiting_slot";
           const acquired = await this._acquireSlotForQueued(entry);
-          if (!acquired || entry.cancelled) {
+          if (!acquired || entry.cancelled || this.shuttingDown) {
             await this._cleanupExternalLockOnce(entry);
             entry.resolveLaunch(entry.opts.getTask());
             return;
@@ -408,7 +424,7 @@ class TaskScheduler {
         }
       }
 
-      if (entry.cancelled) {
+      if (entry.cancelled || this.shuttingDown) {
         await this._cleanupExternalLockOnce(entry);
         entry.resolveLaunch(entry.opts.getTask());
         return;
@@ -439,8 +455,8 @@ class TaskScheduler {
         }
       }
 
-      // Critical mutex check immediately after async prep: NEVER spawn if cancelled during prep.
-      if (entry.cancelled) {
+      // Critical mutex check immediately after async prep: NEVER spawn if cancelled or shutting down.
+      if (entry.cancelled || this.shuttingDown) {
         await this._cleanupPrepOnce(entry);
         await this._cleanupExternalLockOnce(entry);
         entry.resolveLaunch(entry.opts.getTask());
@@ -606,25 +622,31 @@ class TaskScheduler {
       entry.holdsRepoLock = false;
       const repoState = this._repoLocks.get(entry.lockKey);
       if (repoState && repoState.holderTaskId === entry.taskId) {
-        let nextEntry = null;
-        while (repoState.queue.length > 0) {
-          const candidate = repoState.queue.shift();
-          if (candidate && !candidate.cancelled && candidate.state === "queued") {
-            nextEntry = candidate;
-            break;
-          }
-        }
-        if (nextEntry) {
-          repoState.holderTaskId = nextEntry.taskId;
-          nextEntry.holdsRepoLock = true;
-          void this._runEntry(nextEntry);
-        } else {
+        if (this.shuttingDown) {
           this._repoLocks.delete(entry.lockKey);
+        } else {
+          let nextEntry = null;
+          while (repoState.queue.length > 0) {
+            const candidate = repoState.queue.shift();
+            if (candidate && !candidate.cancelled && candidate.state === "queued") {
+              nextEntry = candidate;
+              break;
+            }
+          }
+          if (nextEntry) {
+            repoState.holderTaskId = nextEntry.taskId;
+            nextEntry.holdsRepoLock = true;
+            void this._runEntry(nextEntry);
+          } else {
+            this._repoLocks.delete(entry.lockKey);
+          }
         }
       }
     }
 
-    this._pumpSlotWaiters();
+    if (!this.shuttingDown) {
+      this._pumpSlotWaiters();
+    }
   }
 
   _pumpSlotWaiters() {

@@ -43,13 +43,13 @@
   function rpcRequest(method, params) {
     const id = nextRpcId++;
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
-      sendRaw({ jsonrpc: "2.0", id, method, params: params || {} });
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         if (!pending.has(id)) return;
         pending.delete(id);
         reject(new Error("RPC timeout: " + method));
       }, 15000);
+      pending.set(id, { resolve, reject, timer });
+      sendRaw({ jsonrpc: "2.0", id, method, params: params || {} });
     });
   }
 
@@ -59,8 +59,20 @@
 
   function applyHostContext(ctx) {
     if (!ctx || typeof ctx !== "object") return;
-    if (ctx.theme === "dark" || ctx.theme === "light") {
-      document.documentElement.dataset.theme = ctx.theme;
+    const rawTheme = typeof ctx.theme === "string" ? ctx.theme.trim().toLowerCase() : "";
+    const normalizedTheme =
+      rawTheme === "light" || rawTheme.includes("light")
+        ? "light"
+        : (rawTheme === "dark" || rawTheme.includes("dark") ? "dark" : "");
+    if (normalizedTheme) {
+      if (document.documentElement) {
+        if (document.documentElement.dataset) {
+          document.documentElement.dataset.theme = normalizedTheme;
+        }
+        if (document.documentElement.style) {
+          document.documentElement.style.colorScheme = normalizedTheme;
+        }
+      }
     }
     const vars = ctx.styles && ctx.styles.variables;
     if (vars && typeof vars === "object") {
@@ -134,12 +146,14 @@
   }
 
   window.addEventListener("message", (event) => {
+    if (window.parent && window.parent !== window && event.source !== window.parent) return;
     const msg = event.data;
     if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
 
     if (msg.id !== undefined && pending.has(msg.id)) {
       const entry = pending.get(msg.id);
       pending.delete(msg.id);
+      if (entry.timer && typeof clearTimeout === "function") clearTimeout(entry.timer);
       if (msg.error) entry.reject(new Error(msg.error.message || "RPC error"));
       else entry.resolve(msg.result);
       return;
@@ -327,6 +341,17 @@
           content: [{ type: "text", text }],
         });
         return true;
+      } catch {
+        return false;
+      }
+    },
+    async openExternalLink(url) {
+      const safeUrl = typeof url === "string" ? url.trim() : "";
+      if (!/^https:\/\//i.test(safeUrl)) return false;
+      if (!hostCapabilities || !hostCapabilities.openLinks) return false;
+      try {
+        const res = await rpcRequest("ui/open-link", { url: safeUrl });
+        return !(res && res.isError);
       } catch {
         return false;
       }

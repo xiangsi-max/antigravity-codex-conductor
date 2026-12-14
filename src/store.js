@@ -7,7 +7,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { validateSavedServiceTier } = require("./service-tier");
 const { assertProviderName, sliceTailCharsSafe } = require("./validate");
-const { withFileLockSync, isPidAlive } = require("./file-lock");
+const { withFileLockSync, isPidAlive, atomicWriteFileSync } = require("./file-lock");
 
 const MAX_STORED_TASKS = 200;
 const MAX_DELETED_TOMBSTONES = 500;
@@ -483,35 +483,7 @@ class TaskStore {
           tasks: nextTasks,
         });
 
-        const tmpPath = path.join(
-          this.dataDir,
-          `state.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`
-        );
-        try {
-          fs.writeFileSync(tmpPath, payload, "utf8");
-          try {
-            fs.renameSync(tmpPath, this.statePath);
-          } catch (err) {
-            const code = err && /** @type {any} */ (err).code;
-            if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
-              fs.copyFileSync(tmpPath, this.statePath);
-              try {
-                fs.unlinkSync(tmpPath);
-              } catch {
-                // Ignore temp cleanup failure after successful copy
-              }
-            } else {
-              throw err;
-            }
-          }
-        } catch (err) {
-          try {
-            fs.unlinkSync(tmpPath);
-          } catch {
-            // Ignore temp cleanup failure
-          }
-          throw err;
-        }
+        atomicWriteFileSync(this.statePath, payload, { encoding: "utf8" });
 
         // Only commit merged state into memory after durable write succeeds
         this.tasks = nextTasks;
@@ -996,29 +968,9 @@ class TaskStore {
   writeDiffSnapshot(taskId, snapshot) {
     const dir = this.ensureTaskDir(taskId);
     const snapPath = path.join(dir, "diff-snapshot.json");
-    const tmpPath = path.join(
-      dir,
-      `diff-snapshot.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`
-    );
     const payload = JSON.stringify(snapshot);
-    try {
-      fs.writeFileSync(tmpPath, payload, "utf8");
-      try {
-        fs.renameSync(tmpPath, snapPath);
-      } catch (err) {
-        const code = err && /** @type {any} */ (err).code;
-        if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
-          fs.copyFileSync(tmpPath, snapPath);
-          try { fs.unlinkSync(tmpPath); } catch {}
-        } else {
-          throw err;
-        }
-      }
-      return { path: snapPath, byteLength: Buffer.byteLength(payload, "utf8") };
-    } catch (err) {
-      try { fs.unlinkSync(tmpPath); } catch {}
-      throw err;
-    }
+    atomicWriteFileSync(snapPath, payload, { encoding: "utf8" });
+    return { path: snapPath, byteLength: Buffer.byteLength(payload, "utf8") };
   }
 
   /**

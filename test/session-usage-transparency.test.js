@@ -410,3 +410,69 @@ test("R06-E: evaluateCostComparison includes failed-sample costs across all stag
   assert.equal(explicitZero.reportable, true);
   assert.equal(explicitZero.savingsPercent, 100);
 });
+
+test("P0-1: implementer(autoApprove=true) does not clobber warm read-only thread, and (sandbox, provider) lanes coexist", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-p01-lanes-"));
+  const repo = path.join(tmpDir, "repo");
+  initGitRepo(repo);
+
+  try {
+    const h = createSessionHarness(tmpDir);
+
+    // 1. First read-only codex_ask seeds the (read-only, default) warm lane
+    const ask1 = await h.manager.ask({ cwd: repo, prompt: "THREAD_ID:th-ro-1 ask-1", syncWaitMs: 8000 });
+    assert.equal(ask1.settled, true);
+    assert.equal(ask1.task.reusedSession, false);
+    const ask1ThreadId = ask1.task.codexThreadId;
+    assert.equal(ask1ThreadId, "th-ro-1");
+
+    // 2. Default implementer (autoApprove=true, workspace-write) runs fresh and MUST NOT pollute the warm read-only lane
+    const impAuto = await h.manager.dispatch({ cwd: repo, role: "implementer", prompt: "THREAD_ID:th-imp-auto imp-auto" });
+    await h.manager.waitForTasks({ taskIds: [impAuto.taskId], timeoutMs: 8000 });
+    const doneImpAuto = h.store.getTask(impAuto.taskId);
+    assert.equal(doneImpAuto.reusedSession, false);
+    assert.equal(doneImpAuto.codexThreadId, "th-imp-auto");
+    assert.ok(doneImpAuto.threadDecision?.reasons.includes("auto_approve_enabled"));
+
+    // 3. Second codex_ask MUST reuse the warm read-only thread without previous_thread_auto_approve or sandbox_mismatch
+    const ask2 = await h.manager.ask({ cwd: repo, prompt: "ask-2", syncWaitMs: 8000 });
+    assert.equal(ask2.settled, true);
+    assert.equal(ask2.task.reusedSession, true);
+    assert.equal(ask2.task.threadDecision?.reused, true);
+    assert.equal(ask2.task.threadDecision?.sourceThreadId, "th-ro-1");
+
+    // 4. Separate (workspace-write, default) lane with autoApprove=false coexists without evicting read-only lane
+    const ww1 = await h.manager.dispatch({
+      cwd: repo,
+      role: "implementer",
+      autoApprove: false,
+      worktree: false,
+      prompt: "THREAD_ID:th-ww-1 ww-1",
+    });
+    await h.manager.waitForTasks({ taskIds: [ww1.taskId], timeoutMs: 8000 });
+    const doneWw1 = h.store.getTask(ww1.taskId);
+    assert.equal(doneWw1.reusedSession, false);
+    assert.ok(doneWw1.threadDecision?.reasons.includes("sandbox_mismatch"));
+    const ww1ThreadId = doneWw1.codexThreadId;
+    assert.equal(ww1ThreadId, "th-ww-1");
+
+    // Read-only ask STILL reuses th-ro-1, and workspace-write reuses th-ww-1!
+    const ask3 = await h.manager.ask({ cwd: repo, prompt: "ask-3", syncWaitMs: 8000 });
+    assert.equal(ask3.task.reusedSession, true);
+    assert.equal(ask3.task.threadDecision?.sourceThreadId, "th-ro-1");
+
+    const ww2 = await h.manager.dispatch({
+      cwd: repo,
+      role: "implementer",
+      autoApprove: false,
+      worktree: false,
+      prompt: "ww-2",
+    });
+    await h.manager.waitForTasks({ taskIds: [ww2.taskId], timeoutMs: 8000 });
+    const doneWw2 = h.store.getTask(ww2.taskId);
+    assert.equal(doneWw2.reusedSession, true);
+    assert.equal(doneWw2.threadDecision?.sourceThreadId, "th-ww-1");
+  } finally {
+    cleanupDir(tmpDir);
+  }
+});

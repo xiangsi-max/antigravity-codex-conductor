@@ -52,6 +52,7 @@ function buildConsoleHtml(options = {}) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
   <title>Codex Conductor — Dashboard</title>
   <style>
 ${safeInlineStyle(css)}
@@ -98,6 +99,7 @@ function buildSidebarHtml(options = {}) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
   <title>Codex Status</title>
   <style>
 ${safeInlineStyle(css)}

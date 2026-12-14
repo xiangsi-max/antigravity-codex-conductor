@@ -242,7 +242,7 @@
     const safeUrl = typeof uc.releaseUrl === "string" && /^https:\/\//i.test(uc.releaseUrl) ? uc.releaseUrl : "";
     return `
       <div class="cs-update-bar">
-        <span>${esc(t("updateAvailable").replace("{latest}", uc.latestVersion))}${safeUrl ? ` · <a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(t("viewRelease"))}</a>` : ""}</span>
+        <span>${esc(t("updateAvailable").replace("{latest}", uc.latestVersion))}${safeUrl ? ` · <a id="cs-update-link" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(t("viewRelease"))}</a>` : ""}</span>
         <button class="cs-btn" id="cs-dismiss-update" title="Dismiss">×</button>
       </div>
     `;
@@ -512,6 +512,19 @@
         if (snapshot && snapshot.updateCheck && snapshot.updateCheck.latestVersion) {
           dismissedUpdateVersions.add(snapshot.updateCheck.latestVersion);
           render();
+        }
+      };
+    }
+
+    const updateLink = document.getElementById("cs-update-link");
+    if (updateLink) {
+      updateLink.onclick = (ev) => {
+        const bridgeCaps = bridge.getCapabilities ? bridge.getCapabilities() : null;
+        const canOpenLinks = Boolean((bridgeCaps && bridgeCaps.openLinks) || (capabilities && capabilities.openLinks));
+        const href = updateLink.getAttribute ? updateLink.getAttribute("href") : updateLink.href;
+        if (canOpenLinks && typeof bridge.openExternalLink === "function" && href) {
+          if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+          void bridge.openExternalLink(href);
         }
       };
     }

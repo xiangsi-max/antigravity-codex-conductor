@@ -5,7 +5,7 @@ const fs = require("fs");
 const net = require("net");
 const os = require("os");
 const path = require("path");
-const crypto = require("crypto");
+const { atomicWriteFileSync, withFileLockSync } = require("./file-lock");
 
 const PROVIDER_PRESETS = Object.freeze({
   deepseek: {
@@ -114,41 +114,42 @@ function normalizeBaseUrl(rawUrl) {
  */
 class ExternalProviderStore {
   /**
-   * @param {{ dataDir?: string, fetchFn?: typeof fetch, now?: () => number }} [opts]
+   * @param {{ dataDir?: string, fetchFn?: typeof fetch, now?: () => number, lockTimeoutMs?: number, isPidAliveFn?: (pid: number) => boolean }} [opts]
    */
   constructor(opts = {}) {
     this.dataDir = path.resolve(
       opts.dataDir || path.join(os.homedir(), ".gemini", "codex-conductor-data")
     );
     this.providersPath = path.join(this.dataDir, "providers.json");
+    this.providersLockPath = path.join(this.dataDir, "providers.json.lock");
     this.fetchFn = opts.fetchFn || globalThis.fetch;
     this.now = opts.now || Date.now;
+    this.lockTimeoutMs = typeof opts.lockTimeoutMs === "number" ? opts.lockTimeoutMs : 5000;
+    this.isPidAliveFn = opts.isPidAliveFn;
     /** @type {any[]} */
     this.providers = [];
     this.load();
   }
 
   load() {
-    if (!fs.existsSync(this.providersPath)) {
-      this.providers = [];
-      return;
-    }
+    this.providers = this._readDiskProviders();
+  }
+
+  _readDiskProviders() {
+    if (!fs.existsSync(this.providersPath)) return [];
     try {
       const raw = JSON.parse(fs.readFileSync(this.providersPath, "utf8"));
-      this.providers = Array.isArray(raw) ? raw : Array.isArray(raw?.providers) ? raw.providers : [];
+      return Array.isArray(raw) ? raw : Array.isArray(raw?.providers) ? raw.providers : [];
     } catch {
-      this.providers = [];
+      return [];
     }
   }
 
-  _persist() {
-    fs.mkdirSync(this.dataDir, { recursive: true });
-    const tmp = `${this.providersPath}.tmp-${process.pid}-${crypto.randomUUID()}`;
-    fs.writeFileSync(tmp, JSON.stringify({ providers: this.providers }, null, 2), {
+  _persist(providers = this.providers) {
+    atomicWriteFileSync(this.providersPath, JSON.stringify({ providers }, null, 2), {
       encoding: "utf8",
       mode: 0o600,
     });
-    fs.renameSync(tmp, this.providersPath);
   }
 
   _sanitize(entry) {
@@ -192,63 +193,76 @@ class ExternalProviderStore {
     }
     const name = String(input.name || id).trim();
     const baseUrl = normalizeBaseUrl(input.baseUrl);
-    const existingIdx = this.providers.findIndex((p) => p.id === id);
-    const existing = existingIdx >= 0 ? this.providers[existingIdx] : null;
+    return withFileLockSync(this.providersLockPath, () => {
+      const latest = this._readDiskProviders();
+      const existingIdx = latest.findIndex((p) => p.id === id);
+      const existing = existingIdx >= 0 ? latest[existingIdx] : null;
 
-    const apiKeyInput = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
-    const sameOrigin = (() => {
-      if (!existing || !existing.baseUrl) return false;
-      try {
-        return new URL(baseUrl).origin === new URL(existing.baseUrl).origin;
-      } catch {
-        return false;
-      }
-    })();
-    const apiKey = apiKeyInput ? apiKeyInput : (sameOrigin ? (existing?.apiKey || "") : "");
-    const defaultModel = String(
-      input.defaultModel !== undefined ? input.defaultModel : (existing?.defaultModel || "")
-    ).trim();
-    const models = Array.isArray(input.models)
-      ? input.models.map((m) => String(m).trim()).filter(Boolean)
-      : (existing?.models || (defaultModel ? [defaultModel] : []));
-    const enabled =
-      typeof input.enabled === "boolean" ? input.enabled : (existing ? Boolean(existing.enabled) : true);
+      const apiKeyInput = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+      const sameOrigin = (() => {
+        if (!existing || !existing.baseUrl) return false;
+        try {
+          return new URL(baseUrl).origin === new URL(existing.baseUrl).origin;
+        } catch {
+          return false;
+        }
+      })();
+      const apiKey = apiKeyInput ? apiKeyInput : (sameOrigin ? (existing?.apiKey || "") : "");
+      const defaultModel = String(
+        input.defaultModel !== undefined ? input.defaultModel : (existing?.defaultModel || "")
+      ).trim();
+      const models = Array.isArray(input.models)
+        ? input.models.map((m) => String(m).trim()).filter(Boolean)
+        : (existing?.models || (defaultModel ? [defaultModel] : []));
+      const enabled =
+        typeof input.enabled === "boolean" ? input.enabled : (existing ? Boolean(existing.enabled) : true);
 
-    const record = {
-      id,
-      name,
-      baseUrl,
-      apiKey,
-      enabled,
-      defaultModel,
-      models: Array.from(new Set(models)).slice(0, 100),
-      lastLatencyMs: existing?.lastLatencyMs ?? null,
-      lastCheckedAt: existing?.lastCheckedAt ?? null,
-      lastError: existing?.lastError ?? null,
-    };
+      const record = {
+        id,
+        name,
+        baseUrl,
+        apiKey,
+        enabled,
+        defaultModel,
+        models: Array.from(new Set(models)).slice(0, 100),
+        configRevision: Number(existing?.configRevision || 0) + 1,
+        lastLatencyMs: existing?.lastLatencyMs ?? null,
+        lastCheckedAt: existing?.lastCheckedAt ?? null,
+        lastError: existing?.lastError ?? null,
+      };
 
-    if (existingIdx >= 0) this.providers[existingIdx] = record;
-    else this.providers.push(record);
-    this._persist();
-    return this._sanitize(record);
+      if (existingIdx >= 0) latest[existingIdx] = record;
+      else latest.push(record);
+      this._persist(latest);
+      this.providers = latest;
+      return this._sanitize(record);
+    }, { timeoutMs: this.lockTimeoutMs, isPidAliveFn: this.isPidAliveFn, purpose: "external providers" });
   }
 
   setEnabled(id, enabled) {
-    const entry = this.getRaw(id);
-    if (!entry) throw new Error(`Unknown external provider: ${id}`);
-    entry.enabled = Boolean(enabled);
-    this._persist();
-    return this._sanitize(entry);
+    return withFileLockSync(this.providersLockPath, () => {
+      const latest = this._readDiskProviders();
+      const entry = latest.find((p) => p.id === String(id || "").trim());
+      if (!entry) {
+        this.providers = latest;
+        throw new Error(`Unknown external provider: ${id}`);
+      }
+      entry.enabled = Boolean(enabled);
+      this._persist(latest);
+      this.providers = latest;
+      return this._sanitize(entry);
+    }, { timeoutMs: this.lockTimeoutMs, isPidAliveFn: this.isPidAliveFn, purpose: "external providers" });
   }
 
   remove(id) {
-    const before = this.providers.length;
-    this.providers = this.providers.filter((p) => p.id !== String(id || "").trim());
-    if (this.providers.length !== before) {
-      this._persist();
-      return true;
-    }
-    return false;
+    return withFileLockSync(this.providersLockPath, () => {
+      const latest = this._readDiskProviders();
+      const next = latest.filter((p) => p.id !== String(id || "").trim());
+      const removed = next.length !== latest.length;
+      if (removed) this._persist(next);
+      this.providers = next;
+      return removed;
+    }, { timeoutMs: this.lockTimeoutMs, isPidAliveFn: this.isPidAliveFn, purpose: "external providers" });
   }
 
   /**
@@ -313,19 +327,24 @@ class ExternalProviderStore {
    * @param {{ timeoutMs?: number }} [opts]
    */
   async pingProvider(id, opts = {}) {
+    if (fs.existsSync(this.providersPath)) {
+      this.providers = this._readDiskProviders();
+    }
     const entry = this.getRaw(id);
     if (!entry) throw new Error(`Unknown external provider: ${id}`);
+    const providerSnapshot = { ...entry, models: Array.isArray(entry.models) ? entry.models.slice() : [] };
     if (typeof this.fetchFn !== "function") {
       throw new Error("Global fetch() is unavailable in this Node runtime.");
     }
 
     const timeoutMs = Math.max(500, Number(opts.timeoutMs || 6000));
     const started = this.now();
-    const url = `${entry.baseUrl.replace(/\/+$/, "")}/models`;
+    const url = `${providerSnapshot.baseUrl.replace(/\/+$/, "")}/models`;
     /** @type {Record<string, string>} */
     const headers = { Accept: "application/json" };
-    if (entry.apiKey) headers.Authorization = `Bearer ${entry.apiKey}`;
+    if (providerSnapshot.apiKey) headers.Authorization = `Bearer ${providerSnapshot.apiKey}`;
 
+    let outcome;
     try {
       const res = await this._fetchSameOriginOnly(url, {
         method: "GET",
@@ -336,59 +355,67 @@ class ExternalProviderStore {
       if (!res.ok) {
         const bodyText = await res.text().catch(() => "");
         const errMsg = `HTTP ${res.status} ${res.statusText}${bodyText ? `: ${bodyText.slice(0, 180)}` : ""}`;
-        entry.lastLatencyMs = latencyMs;
-        entry.lastCheckedAt = new Date(this.now()).toISOString();
-        entry.lastError = errMsg;
-        this._persist();
-        return {
-          ok: false,
-          latencyMs,
-          modelsCount: entry.models.length,
-          models: entry.models.slice(),
-          provider: this._sanitize(entry),
-          error: errMsg,
-        };
+        outcome = { ok: false, latencyMs, lastLatencyMs: latencyMs, checkedAt: new Date(this.now()).toISOString(), error: errMsg, discovered: null };
+      } else {
+        const json = await res.json();
+        const rows = Array.isArray(json?.data) ? json.data : Array.isArray(json) ? json : [];
+        const discovered = rows
+          .map((m) => String(m?.id || m?.name || "").trim())
+          .filter(Boolean)
+          .slice(0, 100);
+        outcome = { ok: true, latencyMs, lastLatencyMs: latencyMs, checkedAt: new Date(this.now()).toISOString(), error: null, discovered };
       }
-
-      const json = await res.json();
-      const rows = Array.isArray(json?.data) ? json.data : Array.isArray(json) ? json : [];
-      const discovered = rows
-        .map((m) => String(m?.id || m?.name || "").trim())
-        .filter(Boolean)
-        .slice(0, 100);
-
-      if (discovered.length > 0) {
-        entry.models = Array.from(new Set(discovered));
-        if (!entry.defaultModel) entry.defaultModel = entry.models[0];
-      }
-      entry.lastLatencyMs = latencyMs;
-      entry.lastCheckedAt = new Date(this.now()).toISOString();
-      entry.lastError = null;
-      this._persist();
-
-      return {
-        ok: true,
-        latencyMs,
-        modelsCount: entry.models.length,
-        models: entry.models.slice(),
-        provider: this._sanitize(entry),
-      };
     } catch (err) {
       const latencyMs = Math.max(1, this.now() - started);
       const errMsg = err && err.message ? err.message : String(err);
-      entry.lastLatencyMs = null;
-      entry.lastCheckedAt = new Date(this.now()).toISOString();
-      entry.lastError = errMsg;
-      this._persist();
-      return {
-        ok: false,
-        latencyMs,
-        modelsCount: entry.models.length,
-        models: entry.models.slice(),
-        provider: this._sanitize(entry),
-        error: errMsg,
-      };
+      outcome = { ok: false, latencyMs, lastLatencyMs: null, checkedAt: new Date(this.now()).toISOString(), error: errMsg, discovered: null };
     }
+
+    const provider = withFileLockSync(this.providersLockPath, () => {
+      const latest = this._readDiskProviders();
+      const index = latest.findIndex((p) => p.id === providerSnapshot.id);
+      const probeModels =
+        outcome.ok && Array.isArray(outcome.discovered) && outcome.discovered.length > 0
+          ? Array.from(new Set(outcome.discovered))
+          : providerSnapshot.models.slice();
+      let resultProvider = {
+        ...providerSnapshot,
+        models: probeModels,
+        defaultModel: providerSnapshot.defaultModel || probeModels[0] || "",
+        lastLatencyMs: outcome.lastLatencyMs,
+        lastCheckedAt: outcome.checkedAt,
+        lastError: outcome.error,
+      };
+      if (index >= 0) {
+        const current = latest[index];
+        const unchangedConfig =
+          current.baseUrl === providerSnapshot.baseUrl &&
+          Number(current.configRevision || 0) === Number(providerSnapshot.configRevision || 0);
+        if (unchangedConfig) {
+          resultProvider = { ...current };
+          if (outcome.ok && outcome.discovered.length > 0) {
+            resultProvider.models = Array.from(new Set(outcome.discovered));
+            if (!resultProvider.defaultModel) resultProvider.defaultModel = resultProvider.models[0];
+          }
+          resultProvider.lastLatencyMs = outcome.lastLatencyMs;
+          resultProvider.lastCheckedAt = outcome.checkedAt;
+          resultProvider.lastError = outcome.error;
+          latest[index] = resultProvider;
+          this._persist(latest);
+        }
+      }
+      this.providers = latest;
+      return this._sanitize(resultProvider);
+    }, { timeoutMs: this.lockTimeoutMs, isPidAliveFn: this.isPidAliveFn, purpose: "external providers" });
+    const result = {
+      ok: outcome.ok,
+      latencyMs: outcome.latencyMs,
+      modelsCount: provider.models?.length || 0,
+      models: Array.isArray(provider.models) ? provider.models.slice() : [],
+      provider,
+    };
+    if (!outcome.ok) result.error = outcome.error;
+    return result;
   }
 
   /** List `<providerId>/<modelId>` choices across enabled external providers. */
@@ -447,6 +474,7 @@ class ExternalProviderStore {
    *   systemPrompt?: string,
    *   userPrompt: string,
    *   timeoutMs?: number,
+   *   signal?: AbortSignal,
    * }} opts
    */
   async chatCompletion(opts) {
@@ -470,35 +498,64 @@ class ExternalProviderStore {
     messages.push({ role: "user", content: userPrompt });
 
     const started = this.now();
-    const res = await this._fetchSameOriginOnly(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ model: modelId, messages }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const latencyMs = Math.max(1, this.now() - started);
-
-    if (!res.ok) {
-      const errBody = await res.text().catch(() => "");
-      throw new Error(
-        `External provider ${provider.id} returned HTTP ${res.status}${errBody ? `: ${errBody.slice(0, 300)}` : ""}`
-      );
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const callerSignal = opts.signal;
+    let signal = timeoutSignal;
+    let cleanupSignals = () => {};
+    if (callerSignal) {
+      if (typeof AbortSignal.any === "function") {
+        signal = AbortSignal.any([timeoutSignal, callerSignal]);
+      } else {
+        const controller = new AbortController();
+        const relayAbort = (source) => {
+          if (!controller.signal.aborted) controller.abort(source.reason);
+        };
+        const onTimeout = () => relayAbort(timeoutSignal);
+        const onCallerAbort = () => relayAbort(callerSignal);
+        if (timeoutSignal.aborted) onTimeout();
+        else timeoutSignal.addEventListener("abort", onTimeout, { once: true });
+        if (callerSignal.aborted) onCallerAbort();
+        else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+        signal = controller.signal;
+        cleanupSignals = () => {
+          timeoutSignal.removeEventListener("abort", onTimeout);
+          callerSignal.removeEventListener("abort", onCallerAbort);
+        };
+      }
     }
+    try {
+      const res = await this._fetchSameOriginOnly(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ model: modelId, messages }),
+        signal,
+      });
+      const latencyMs = Math.max(1, this.now() - started);
 
-    const data = await res.json();
-    const choiceMsg = data?.choices?.[0]?.message || {};
-    const content = String(choiceMsg.content || choiceMsg.reasoning_content || "");
-    const rawUsage = data?.usage || {};
-    const inputTokens = Number(rawUsage.prompt_tokens || 0);
-    const cachedInputTokens = Number(rawUsage.prompt_tokens_details?.cached_tokens || 0);
-    const outputTokens = Number(rawUsage.completion_tokens || 0);
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => "");
+        throw new Error(
+          `External provider ${provider.id} returned HTTP ${res.status}${errBody ? `: ${errBody.slice(0, 300)}` : ""}`
+        );
+      }
 
-    return {
-      content,
-      model: String(data?.model || modelId),
-      usage: { inputTokens, cachedInputTokens, outputTokens },
-      latencyMs,
-    };
+      const data = await res.json();
+      const choiceMsg = data?.choices?.[0]?.message || {};
+      const content = String(choiceMsg.content || choiceMsg.reasoning_content || "");
+      const rawUsage = data?.usage || {};
+      const inputTokens = Number(rawUsage.prompt_tokens || 0);
+      const cachedInputTokens = Number(rawUsage.prompt_tokens_details?.cached_tokens || 0);
+      const outputTokens = Number(rawUsage.completion_tokens || 0);
+
+      return {
+        content,
+        model: String(data?.model || modelId),
+        usage: { inputTokens, cachedInputTokens, outputTokens },
+        latencyMs,
+      };
+    } finally {
+      cleanupSignals();
+    }
   }
 }
 

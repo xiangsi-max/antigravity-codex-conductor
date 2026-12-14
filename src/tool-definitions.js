@@ -58,60 +58,60 @@ function filterToolsForClient(tools, { supportsUi = false, exposeAll = false } =
  * @param {{ openWorld?: boolean }} [opts]
  */
 function buildToolDefinitions({ openWorld = true } = {}) {
-  const workspace = { type: "string", description: "Optional existing working directory, absolute or relative to the server cwd (default: server cwd)." };
-  const taskTitle = { type: "string", description: "Optional short console label; defaults to a prompt excerpt." };
-  const cliModel = { type: "string", description: "Optional Codex CLI model ID from codex_list_models. Defaults to the saved preference; 'auto' uses CLI configuration. External IDs are rejected." };
-  const cliProvider = { type: "string", description: "Optional CLI model_provider name (letters, digits, _, . or -). Defaults to the saved provider; 'auto' follows config.toml." };
+  const workspace = { type: "string", description: "Existing working dir (default: server cwd)." };
+  const taskTitle = { type: "string", description: "Short console label (default: prompt excerpt)." };
+  const cliModel = { type: "string", description: "Codex CLI model ID from codex_list_models ('auto' uses CLI config; external IDs rejected)." };
+  const cliProvider = { type: "string", description: "CLI model_provider name ([A-Za-z0-9_.-]+; 'auto' follows config.toml)." };
   const cliEffort = {
     type: "string",
     enum: ["low", "medium", "high", "xhigh"],
-    description: "Optional CLI reasoning effort: low, medium, high or xhigh. Defaults to the saved preference, then CLI configuration.",
+    description: "CLI reasoning effort (default: saved preference or CLI config).",
   };
   const cliServiceTier = {
     type: "string",
-    description: "Optional Codex speed tier override ('standard', 'priority' with alias 'fast', 'ultrafast', 'flex', or 'auto' to bypass saved preference). Validated locally against the selected model's serviceTiers; unsupported explicit tiers return isError: true listing available tiers.",
+    description: "Speed tier override ('standard', 'priority'/'fast', 'ultrafast', 'flex', or 'auto'). Unsupported explicit tiers fail.",
   };
   const savedServiceTier = {
     type: "string",
-    description: "Optional default Codex speed tier: 'standard', 'priority' (alias 'fast'), 'ultrafast' or 'flex'. Omit to keep the current setting; 'auto' or '' clears the override. Incompatible models degrade explicitly to standard with a warning.",
+    description: "Default speed tier ('standard', 'priority'/'fast', 'ultrafast', 'flex'; 'auto'/'' clears). Incompatible models degrade to standard.",
   };
   const reworkFindingsSchema = {
     type: "array",
     items: {
-      description: "Finding string or object { severity?, file?, line?, title?, detail?, suggestion? } describing an acceptance issue to fix.",
+      description: "Issue string or { severity?, file?, line?, title?, detail?, suggestion? }.",
     },
-    description: "Optional list of structured review findings or issue strings to fix. When omitted and reviewTaskId is provided, imports findings from that review task.",
+    description: "Findings to fix; omitted + reviewTaskId imports findings from that review.",
   };
-  const ephemeral = { type: "boolean", description: "Optional: omit the run from Codex CLI history, not local task records. Defaults to true if CODEX_EPHEMERAL=1, otherwise defaultEphemeral (initially false)." };
+  const ephemeral = { type: "boolean", description: "Omit run from Codex CLI history, not local task records (default: CODEX_EPHEMERAL or false)." };
   const syncWaitMs = {
     type: "integer", minimum: 0, maximum: 150000,
-    description: "Optional foreground wait in ms (0-150000, default 0 for immediate handoff; positive waits start at 100). Expiry does not cancel the worker.",
+    description: "Foreground wait in ms (0-150000, default 0; positive floors at 100). Timeout leaves work running.",
   };
   const idleTimeoutMs = {
     type: "integer", minimum: 0,
-    description: "Optional CLI inactivity limit in ms before termination (>=0; 0 disables). Defaults to CODEX_IDLE_TIMEOUT_MS or 300000.",
+    description: "CLI inactivity timeout in ms (>=0; 0 disables; default CODEX_IDLE_TIMEOUT_MS or 300000).",
   };
-  const skipGitRepoCheck = { type: "boolean", description: "Optional: bypass the CLI Git repository check for a trusted directory (default false)." };
-  const images = { type: "array", items: { type: "string" }, description: "Optional local image paths to attach via CLI -i, e.g. ['ui.png']; none by default." };
-  const outputSchema = { type: "object", description: "Optional JSON Schema for the final response, saved in the task directory and passed via --output-schema. Omit for ordinary text." };
-  const extraContext = { type: "string", description: "Optional background text for this prompt only; omitted by default." };
+  const skipGitRepoCheck = { type: "boolean", description: "Bypass CLI Git repo check for a trusted directory (default false)." };
+  const images = { type: "array", items: { type: "string" }, description: "Local image paths to attach via -i (e.g. ['ui.png'])." };
+  const outputSchema = { type: "object", description: "JSON Schema for final response (--output-schema)." };
+  const extraContext = { type: "string", description: "One-off background text for this prompt." };
   const sharedContext = {
-    sessionKey: { type: "string", description: "Optional workspace path or session slug (e.g. 'api-v2'); defaults to cwd and falls back to it on workspace mismatch." },
+    sessionKey: { type: "string", description: "Workspace path or session slug (default: cwd; falls back on workspace mismatch)." },
     sessionContext: {
-      description: 'Optional plain string note (appended as a decision when sharing is on) or object { goal?, decisions?, constraints?, appendDecision?, appendConstraint? }. Use strings except for the two string arrays, e.g. {"goal":"Fix CI","constraints":["No new dependencies"]}. Omit for no brief change.',
+      description: 'Note string (appended as decision) or { goal?, decisions?, constraints?, appendDecision?, appendConstraint? }.',
     },
-    reuseSession: { type: "boolean", description: "Optional: allow reuse of a compatible CLI thread when autoShareSession is on (default true). False starts fresh without disabling brief sharing." },
+    reuseSession: { type: "boolean", description: "Allow compatible warm CLI thread reuse when autoShareSession is on (default true)." },
   };
   const threadRun = {
-    taskId: { type: "string", description: "Prior Conductor task ID (cdx_...) with a captured codexThreadId. Required unless threadId is supplied; also supplies cwd and model defaults." },
-    threadId: { type: "string", description: "Codex thread ID from codex_status, required without taskId. Takes precedence over the task's captured thread ID." },
-    cwd: { type: "string", description: "Optional existing directory path. Defaults to the parent task's cwd, then the server cwd." },
+    taskId: { type: "string", description: "Prior Conductor task ID (cdx_...) with codexThreadId; supplies fallback cwd/model unless threadId given." },
+    threadId: { type: "string", description: "Codex thread ID (overrides taskId's thread)." },
+    cwd: { type: "string", description: "Existing working dir (default: parent task cwd, then server cwd)." },
     title: taskTitle,
-    model: { type: "string", description: "Optional Codex CLI model ID, not an external model. Defaults to the parent task model, then saved preference; 'auto' follows CLI configuration." },
+    model: { type: "string", description: "Codex CLI model ID (default: parent model, then saved pref; 'auto' follows CLI config; external rejected)." },
     provider: cliProvider,
     reasoningEffort: cliEffort,
     serviceTier: cliServiceTier,
-    worktree: { type: "boolean", description: "Optional: request an isolated Git working tree via --worktree (default false; edits may affect the current checkout)." },
+    worktree: { type: "boolean", description: "Use isolated Git --worktree (default false)." },
     syncWaitMs,
     idleTimeoutMs,
     skipGitRepoCheck,
@@ -119,17 +119,17 @@ function buildToolDefinitions({ openWorld = true } = {}) {
     outputSchema,
   };
 
-  const providerSetting = { type: "string", description: "Optional model_provider name from config.toml (letters, digits, _, . or -; e.g. 'magpie'). Omit, pass an empty string or 'auto' to clear the override." };
-  const collaboration = { type: "boolean", description: "Required: true allows new Codex runs; false blocks codex_ask, codex_dispatch, codex_resume, codex_fork, codex_review and codex_rework without stopping active tasks." };
-  const modelRefresh = { type: "boolean", description: "Optional: bypass the 60s Codex model cache (default false). External models come from local provider records." };
-  const preferredModel = { type: "string", description: "Optional Codex CLI model ID, e.g. gpt-5-codex. Registered external IDs are rejected. Omit to keep the setting; 'auto' or empty clears it." };
-  const fastModel = { type: "string", description: "Optional CLI ID or external providerId/modelId for codex_ask in Quota-Saver mode. Omit to keep; 'auto' or empty clears the override." };
+  const providerSetting = { type: "string", description: "CLI model_provider name ([A-Za-z0-9_.-]+); omit, '' or 'auto' clears override." };
+  const collaboration = { type: "boolean", description: "True enables Codex runs; false blocks ask/dispatch/resume/fork/review/rework without stopping active tasks." };
+  const modelRefresh = { type: "boolean", description: "Bypass 60s Codex model cache (default false)." };
+  const preferredModel = { type: "string", description: "Default Codex CLI model ID ('auto'/'' clears; external IDs rejected)." };
+  const fastModel = { type: "string", description: "CLI or external providerId/modelId for codex_ask in Quota-Saver mode ('auto'/'' clears)." };
   const uiEffort = {
     type: "string", enum: ["", "auto", "low", "medium", "high", "xhigh"],
-    description: "Optional CLI effort: low, medium, high or xhigh. Omit to keep the current setting; 'auto' or an empty string restores CLI defaults.",
+    description: "Default CLI effort ('auto'/'' restores CLI default).",
   };
-  const quotaSaverMode = { type: "boolean", description: "Optional: request concise handoffs, shorten results and use fastModel for codex_ask when set. Omit to keep current setting (initially true)." };
-  const autoShareSession = { type: "boolean", description: "Optional: share workspace briefs and allow compatible thread reuse across runs. Omit to keep current setting (initially true)." };
+  const quotaSaverMode = { type: "boolean", description: "Request concise handoffs, cap summaries to 4 KB and route codex_ask via fastModel (default true)." };
+  const autoShareSession = { type: "boolean", description: "Share workspace briefs and allow compatible warm thread reuse (default true)." };
   const threadManagement = {
     action: {
       type: "string", enum: ["list", "archive", "clear_project", "reset_app_server"],
@@ -347,10 +347,9 @@ function buildToolDefinitions({ openWorld = true } = {}) {
       title: "Resume Codex Thread",
       description:
         "Continue an existing Codex thread with a follow-up prompt. " +
-        "Use to feed test failures back into the same conversation, not to explore an independent alternative (codex_fork). " +
-        "Each call runs codex exec resume, contacts the provider, records a new local task and may overwrite workspace files. Returns immediately by default; a positive syncWaitMs waits without cancelling on expiry. " +
-        "Collaboration Mode OFF, missing thread information, an external model or an unsupported explicit serviceTier returns isError: true; incompatible saved preferredServiceTier degrades explicitly to standard with a warning. " +
-        "Returns status or handoff text and structuredContent {settled, timedOut, task} with parentThreadId and a 24000-character lastMessage budget (Quota-Saver limits only the text handoff to 4000).",
+        "Use to continue the same conversation, not to explore an alternative branch (codex_fork). " +
+        "Runs codex exec resume asynchronously (positive syncWaitMs waits without cancelling on expiry). " +
+        "Returns status/handoff text and structuredContent {settled, timedOut, task} (4000-char lastMessage budget in Quota-Saver mode, 24000 otherwise).",
       inputSchema: {
         type: "object",
         properties: {
@@ -491,10 +490,8 @@ function buildToolDefinitions({ openWorld = true } = {}) {
       name: "codex_status",
       title: "Get Codex Task Status & Diff",
       description:
-        "Inspect one task's current phase, thread ID, events and optional Git diff. " +
-        "Use for immediate detail, not ID discovery (codex_list_tasks) or waiting (codex_wait). " +
-        "This idempotent local read changes no files or settings. Unknown task IDs return isError: true. " +
-        "Returns status text and structuredContent {task, diff} with up to 40 recentEvents by default, a 24000-character lastMessage budget and null diff unless requested.",
+        "Inspect one task's phase, thread ID, events and optional Git diff (local read-only). " +
+        "Returns status text and structuredContent {task, diff} (up to 40 recentEvents by default; 4000-char lastMessage and compact reviewResult in Quota-Saver mode, 24000 otherwise).",
       inputSchema: {
         type: "object",
         properties: {
@@ -518,15 +515,10 @@ function buildToolDefinitions({ openWorld = true } = {}) {
       name: "codex_list_tasks",
       title: "List Codex Tasks",
       description:
-        "List local Conductor tasks newest first. " +
-        "Use to discover task IDs or filter by state, not to inspect events or diffs (codex_status) or await completion (codex_wait).\n" +
-        "Behavior: Synchronous, read-only, idempotent local lookup; works regardless of Collaboration Mode and reads in-memory state (oldest finished tasks prune toward a 200-task limit). " +
-        "Filters by exact status first, sorts descending by parsed createdAt (preserving insertion order on equal timestamps), then slices limit entries.\n" +
-        "Parameters: Omitted, '' or 'all' skips status filtering; unrecognized nonempty status returns [] without error. " +
-        "Omitted, 0 or negative limit falls back to 50; values above 100 are not clamped server-side, though clients may enforce schema bounds (1-100). " +
-        "Example: {status: 'running', limit: 10} or {status: 'failed', limit: 5}.\n" +
-        "Returns: Task lines (or 'No Codex tasks recorded.') and structuredContent {tasks} with sanitized summaries (taskId, status, phase, role, title, cwd, model, codexThreadId, timestamps, lastMessage/error budgets, gitDelta, reviewResult; no recentEvents). " +
-        "No cursor/offset pagination or total count exists; isError: true fires only on internal errors.",
+        "List local Conductor tasks newest first. Use for task ID lookup, not full details (codex_status) or waiting (codex_wait).\n" +
+        "Behavior: Read-only local lookup; works regardless of Collaboration Mode (oldest finished tasks prune toward 200).\n" +
+        "Parameters: status ('all'/'' skips filter), limit (1-100, default 50).\n" +
+        "Returns: Task lines and structuredContent {tasks} with compact summaries (600-char lastMessage preview, compact reviewResult, no recentEvents).",
       inputSchema: {
         type: "object",
         properties: {
@@ -551,15 +543,10 @@ function buildToolDefinitions({ openWorld = true } = {}) {
       name: "codex_cancel",
       title: "Cancel Codex Task",
       description:
-        "Cancel a queued or running Conductor task locally. " +
-        "Use to halt active work, not to inspect status (codex_status) or delete history (codex_manage_threads).\n" +
-        "Behavior: Works regardless of Collaboration Mode; updating status needs write access to local state.json, and stopping a running worker needs OS permission to signal its PID. " +
-        "Verifies existence first; already terminal tasks (completed, failed, cancelled, interrupted) return immediately without modifying state or overwriting task.error with reason. " +
-        "For active tasks, persists status='cancelled' first, then attempts best-effort termination (Windows taskkill /T /F up to 4s; POSIX SIGTERM to the PID, escalating to SIGKILL after 400ms if still alive); waiters unblock as worker exit or cancellation completes. " +
-        "Partial workspace edits remain, external HTTP asks cannot be aborted in flight, and failed kills do not roll back cancellation.\n" +
-        "Parameters: Example: {taskId: 'cdx_20261212101500_a1b2c3', reason: 'Superseded'}. " +
-        "Passing reason='' stores an empty string (returned as task.error=null; only omission uses the default); empty, whitespace, unknown or thread IDs return isError: true without structuredContent.\n" +
-        "Returns: Confirmation text and structuredContent {cancelled, alreadyFinished, task} with boolean flags and a sanitized task summary (24000-char lastMessage budget, no recentEvents).",
+        "Cancel a queued or running Conductor task locally. Use to halt active work, not delete history (codex_manage_threads).\n" +
+        "Behavior: Works regardless of Collaboration Mode; terminal tasks return unchanged. Active tasks persist status='cancelled', abort in-flight external HTTP asks, and terminate CLI process trees (Windows taskkill /T /F; POSIX SIGTERM -> SIGKILL process group).\n" +
+        "Parameters: Required taskId (cdx_...) and optional reason ('' clears error; omission uses default).\n" +
+        "Returns: Confirmation text and structuredContent {cancelled, alreadyFinished, task} (Quota-Saver trimmed, no recentEvents).",
       inputSchema: {
         type: "object",
         properties: {

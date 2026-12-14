@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --cc-bg: var(--color-background-primary, #0d1117);
   --cc-bg-2: var(--color-background-secondary, #151b26);
   --cc-bg-3: var(--color-background-tertiary, #1d2536);
@@ -7,6 +8,8 @@
   --cc-text-muted: var(--color-text-secondary, #9aa8bc);
   --cc-text-dim: var(--color-text-tertiary, #6c7c93);
   --cc-border: var(--color-border-primary, rgba(148, 163, 184, 0.16));
+  --cc-select-menu-bg: #151b26;
+  --cc-select-menu-text: #e8eef7;
   --cc-accent: #38bdf8;
   --cc-accent-2: #818cf8;
   --cc-success: var(--color-text-success, #34d399);
@@ -17,7 +20,14 @@
   --cc-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --cc-select-menu-bg: #151b26;
+  --cc-select-menu-text: #e8eef7;
+}
+
 html[data-theme="light"] {
+  color-scheme: light;
   --cc-bg: var(--color-background-primary, #f6f8fb);
   --cc-bg-2: var(--color-background-secondary, #ffffff);
   --cc-bg-3: var(--color-background-tertiary, #eef2f7);
@@ -26,6 +36,8 @@ html[data-theme="light"] {
   --cc-text-muted: var(--color-text-secondary, #475569);
   --cc-text-dim: var(--color-text-tertiary, #64748b);
   --cc-border: var(--color-border-primary, rgba(15, 23, 42, 0.11));
+  --cc-select-menu-bg: #ffffff;
+  --cc-select-menu-text: #0f172a;
   --cc-accent: #0284c7;
   --cc-accent-2: #4f46e5;
   --cc-success: #059669;
@@ -304,6 +316,7 @@ body {
 
 .cc-select {
   appearance: auto;
+  color-scheme: dark;
   border: 1px solid var(--cc-border);
   background: var(--cc-bg-3);
   color: var(--cc-text);
@@ -313,6 +326,21 @@ body {
   font-weight: 500;
   cursor: pointer;
   max-width: 210px;
+}
+
+html[data-theme="light"] .cc-select {
+  color-scheme: light;
+}
+
+.cc-select option,
+.cc-select optgroup {
+  color-scheme: inherit;
+  background-color: var(--cc-select-menu-bg);
+  color: var(--cc-select-menu-text);
+}
+
+.cc-select option:disabled {
+  color: var(--cc-text-dim);
 }
 
 .cc-select:hover {
@@ -370,7 +398,8 @@ body {
 
 .cc-deck-select .cc-select {
   border: none;
-  background: transparent;
+  background-color: transparent;
+  color: var(--cc-text);
   padding: 1px 2px;
 }
 
