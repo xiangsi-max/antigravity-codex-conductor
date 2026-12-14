@@ -111,7 +111,7 @@ async function main() {
   const proc = spawn(process.execPath, [serverPath, `--data-dir=${dataDir}`], {
     stdio: ["pipe", "pipe", "pipe"],
     env: {
-      ...process.env,
+      ...gitEnv,
       CODEX_PATH: shimPath,
       CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK: "1",
     },
