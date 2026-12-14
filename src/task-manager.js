@@ -1669,40 +1669,47 @@ class TaskManager extends EventEmitter {
       lockKey,
       onCreate: buildInitialTask,
       getTask: () => this.store.getTask(cfg.taskId),
-      prepare: async (ctx) => {
-        if (ctx.isCancelled()) return { beforeSnap: null, workspaceLock: null };
-        let workspaceLock = null;
-        if (needsWriteLock && this.enableCrossProcessWorkspaceLock) {
-          workspaceLock = await acquireWorkspaceLock(cfg.cwd, {
-            taskId: cfg.taskId,
-            execFileFn: this.execFileFn,
-            timeoutMs: this.workspaceLockTimeoutMs,
-            now: this.now,
-            isCancelled: ctx.isCancelled,
-            onCancel: ctx.onCancel,
-          });
-          if (!workspaceLock.acquired || ctx.isCancelled()) {
-            try { workspaceLock.release(); } catch {}
-            return { beforeSnap: null, workspaceLock: null };
-          }
-        }
-        try {
-          const capturePreexistingBaselines = this._isDiffSnapshotEnabled();
-          const beforeSnap = await snapshotGitWorkspace(cfg.cwd, this.execFileFn, {
-            capturePreexistingBaselines,
-          });
-          return { beforeSnap, workspaceLock, captureDiffSnapshot: capturePreexistingBaselines };
-        } catch (err) {
-          if (workspaceLock) {
-            try { workspaceLock.release(); } catch {}
-          }
-          throw err;
+      acquireExternalLock:
+        needsWriteLock && this.enableCrossProcessWorkspaceLock
+          ? async (ctx) => {
+              if (ctx.isCancelled()) return null;
+              const workspaceLock = await acquireWorkspaceLock(cfg.cwd, {
+                taskId: cfg.taskId,
+                execFileFn: this.execFileFn,
+                timeoutMs: this.workspaceLockTimeoutMs,
+                now: this.now,
+                isCancelled: ctx.isCancelled,
+                onCancel: ctx.onCancel,
+                onContended: () => ctx.onWaitingExternalLock(),
+              });
+              if (!workspaceLock.acquired || ctx.isCancelled()) {
+                try { workspaceLock.release(); } catch {}
+                return null;
+              }
+              return workspaceLock;
+            }
+          : undefined,
+      releaseExternalLock: (workspaceLock) => {
+        if (workspaceLock && typeof workspaceLock.release === "function") {
+          workspaceLock.release();
         }
       },
-      onCleanupPrep: (prepResult) => {
-        if (prepResult && prepResult.workspaceLock && typeof prepResult.workspaceLock.release === "function") {
-          prepResult.workspaceLock.release();
-        }
+      onExternalLockWait: () => {
+        const cur = this.store.getTask(cfg.taskId);
+        if (!cur || TERMINAL_STATES.has(cur.status)) return;
+        cur.status = "queued";
+        cur.phase = "queued";
+        cur.updatedAt = new Date(this.now()).toISOString();
+        this._safePersistTask(cur);
+        this.emit("task_updated", cur);
+      },
+      prepare: async (ctx) => {
+        if (ctx.isCancelled()) return { beforeSnap: null, captureDiffSnapshot: false };
+        const capturePreexistingBaselines = this._isDiffSnapshotEnabled();
+        const beforeSnap = await snapshotGitWorkspace(cfg.cwd, this.execFileFn, {
+          capturePreexistingBaselines,
+        });
+        return { beforeSnap, captureDiffSnapshot: capturePreexistingBaselines };
       },
       onPrepareError: failTask,
       onLaunchError: failTask,

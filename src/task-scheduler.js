@@ -79,8 +79,11 @@ class TaskScheduler {
    *   lockKey?: string,
    *   onCreate: (info: { queued: boolean }) => any,
    *   getTask: () => any,
-   *   prepare?: (ctx: { isCancelled: () => boolean, taskId: string }) => Promise<any>,
-   *   launch: (prepResult: any, ctx: { isCancelled: () => boolean, taskId: string }) => { child?: any, run: () => Promise<void> },
+   *   acquireExternalLock?: (ctx: { isCancelled: () => boolean, onCancel: (fn: (reason: string) => void) => void, onWaitingExternalLock: () => void, taskId: string }) => Promise<any>,
+   *   releaseExternalLock?: (extLock: any) => Promise<void> | void,
+   *   onExternalLockWait?: () => void,
+   *   prepare?: (ctx: { isCancelled: () => boolean, onCancel: (fn: (reason: string) => void) => void, taskId: string, externalLock?: any }) => Promise<any>,
+   *   launch: (prepResult: any, ctx: { isCancelled: () => boolean, onCancel: (fn: (reason: string) => void) => void, taskId: string, externalLock?: any }) => { child?: any, run: () => Promise<void> },
    *   onPrepareError?: (err: any) => void,
    *   onLaunchError?: (err: any) => void,
    *   onCleanupPrep?: (prepResult: any) => Promise<void> | void,
@@ -142,6 +145,8 @@ class TaskScheduler {
       slotReleased: false,
       repoReleased: false,
       finishedEmitted: false,
+      externalLock: undefined,
+      externalLockReleased: false,
       prepResult: undefined,
       prepCleaned: false,
       child: null,
@@ -222,11 +227,16 @@ class TaskScheduler {
     entry.cancelReason = reason;
     this._fireCancelListeners(entry, reason);
 
-    if (entry.state === "queued") {
+    if (
+      entry.state === "queued" ||
+      entry.state === "waiting_external_lock" ||
+      entry.state === "waiting_slot"
+    ) {
       entry.state = "settled";
       this._removeFromRepoQueue(entry);
       this._removeFromSlotWaiters(entry);
       const saveErr = handlers.persistCancelled(reason);
+      await this._cleanupExternalLockOnce(entry);
       this._releaseResourcesOnce(entry);
       this._entries.delete(taskId);
       this._emitFinishedOnce(entry);
@@ -238,7 +248,8 @@ class TaskScheduler {
     if (entry.state === "preparing") {
       entry.state = "settled";
       const saveErr = handlers.persistCancelled(reason);
-      // No child process has been spawned yet; release slot & repo lock idempotently so subsequent tasks aren't blocked.
+      // No child process has been spawned yet; release external lock, slot & repo lock idempotently.
+      await this._cleanupExternalLockOnce(entry);
       this._releaseResourcesOnce(entry);
       this._entries.delete(taskId);
       this._emitFinishedOnce(entry);
@@ -304,26 +315,86 @@ class TaskScheduler {
         return;
       }
 
-      // Previously queued same-repo tasks wait for a free global slot once they hold the repo lock.
+      // Cross-process external workspace lock acquisition runs BEFORE committing a global slot.
+      // If another OS process holds the lock, yield any temporary global slot immediately so
+      // unrelated tasks can run while this task waits in `waiting_external_lock` (E3).
+      if (typeof entry.opts.acquireExternalLock === "function") {
+        const yieldSlotForExternalWait = () => {
+          if (entry.cancelled || entry.state === "settled") return;
+          entry.state = "waiting_external_lock";
+          if (entry.holdsSlot) {
+            entry.holdsSlot = false;
+            this._activeSlots.delete(entry.taskId);
+            this._pumpSlotWaiters();
+          }
+          if (typeof entry.opts.onExternalLockWait === "function") {
+            try {
+              entry.opts.onExternalLockWait();
+            } catch {
+              // Ignore observer errors
+            }
+          }
+          // Return queued task to caller without blocking dispatch while waiting on another instance.
+          entry.resolveLaunch(entry.opts.getTask());
+        };
+
+        if (!entry.holdsSlot) {
+          entry.state = "waiting_external_lock";
+        }
+
+        try {
+          entry.externalLock = await entry.opts.acquireExternalLock({
+            ...ctx,
+            onWaitingExternalLock: yieldSlotForExternalWait,
+          });
+        } catch (extErr) {
+          if (!entry.cancelled) {
+            if (typeof entry.opts.onPrepareError === "function") {
+              entry.opts.onPrepareError(extErr);
+            }
+            entry.state = "settled";
+            await this._cleanupExternalLockOnce(entry);
+            this._releaseResourcesOnce(entry);
+            this._entries.delete(entry.taskId);
+            this._emitFinishedOnce(entry);
+            entry.rejectLaunch(extErr);
+          } else {
+            entry.resolveLaunch(entry.opts.getTask());
+          }
+          return;
+        }
+
+        if (entry.cancelled) {
+          await this._cleanupExternalLockOnce(entry);
+          entry.resolveLaunch(entry.opts.getTask());
+          return;
+        }
+      }
+
+      // Queued tasks (or tasks that yielded their slot while waiting on an external lock)
+      // atomically acquire a global execution slot before preparing/launching.
       if (!entry.holdsSlot) {
+        entry.state = "waiting_slot";
         const acquired = await this._acquireSlotForQueued(entry);
         if (!acquired || entry.cancelled) {
+          await this._cleanupExternalLockOnce(entry);
           entry.resolveLaunch(entry.opts.getTask());
           return;
         }
       }
 
       if (entry.cancelled) {
+        await this._cleanupExternalLockOnce(entry);
         entry.resolveLaunch(entry.opts.getTask());
         return;
       }
 
       entry.state = "preparing";
 
-      // Async preparation phase (e.g., git snapshot, cross-instance workspace lock).
+      // Async preparation phase (e.g., git workspace snapshot).
       if (typeof entry.opts.prepare === "function") {
         try {
-          entry.prepResult = await entry.opts.prepare(ctx);
+          entry.prepResult = await entry.opts.prepare({ ...ctx, externalLock: entry.externalLock });
         } catch (prepErr) {
           if (!entry.cancelled) {
             if (typeof entry.opts.onPrepareError === "function") {
@@ -331,6 +402,7 @@ class TaskScheduler {
             }
             entry.state = "settled";
             await this._cleanupPrepOnce(entry);
+            await this._cleanupExternalLockOnce(entry);
             this._releaseResourcesOnce(entry);
             this._entries.delete(entry.taskId);
             this._emitFinishedOnce(entry);
@@ -345,6 +417,7 @@ class TaskScheduler {
       // Critical mutex check immediately after async prep: NEVER spawn if cancelled during prep.
       if (entry.cancelled) {
         await this._cleanupPrepOnce(entry);
+        await this._cleanupExternalLockOnce(entry);
         entry.resolveLaunch(entry.opts.getTask());
         return;
       }
@@ -352,9 +425,10 @@ class TaskScheduler {
       // Synchronous launch section (no await between cancel check and child spawn).
       let launched;
       try {
-        launched = entry.opts.launch(entry.prepResult, ctx);
+        launched = entry.opts.launch(entry.prepResult, { ...ctx, externalLock: entry.externalLock });
       } catch (launchErr) {
         await this._cleanupPrepOnce(entry);
+        await this._cleanupExternalLockOnce(entry);
         if (!entry.cancelled) {
           if (typeof entry.opts.onLaunchError === "function") {
             entry.opts.onLaunchError(launchErr);
@@ -381,6 +455,7 @@ class TaskScheduler {
     } finally {
       entry.state = "settled";
       await this._cleanupPrepOnce(entry);
+      await this._cleanupExternalLockOnce(entry);
       this._releaseResourcesOnce(entry);
       this._entries.delete(entry.taskId);
       this._emitFinishedOnce(entry);
@@ -396,6 +471,27 @@ class TaskScheduler {
         fn(reason);
       } catch {
         // Ignore listener error
+      }
+    }
+  }
+
+  /** @param {any} entry */
+  async _cleanupExternalLockOnce(entry) {
+    if (entry.externalLockReleased) return;
+    if (entry.externalLock === undefined || entry.externalLock === null) return;
+    entry.externalLockReleased = true;
+    const extLock = entry.externalLock;
+    if (typeof entry.opts.releaseExternalLock === "function") {
+      try {
+        await entry.opts.releaseExternalLock(extLock);
+      } catch {
+        // Best-effort cleanup
+      }
+    } else if (typeof extLock.release === "function") {
+      try {
+        await extLock.release();
+      } catch {
+        // Best-effort cleanup
       }
     }
   }

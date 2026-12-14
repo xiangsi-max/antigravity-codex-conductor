@@ -204,3 +204,179 @@ test("TaskScheduler cancel during prepare or queue guarantees 0 launches, single
   assert.equal(scheduler.activeSlotCount(), 0);
   assert.equal(scheduler.isRepoLocked("repo-x"), false);
 });
+
+test("TaskScheduler E3: external lock wait yields global slot, preserves local FIFO, handles cancel/timeout, and releases once", async () => {
+  const scheduler = new TaskScheduler({ maxConcurrent: 1 });
+  const extGate = deferred();
+  const readGate = deferred();
+  const order = [];
+  let extReleaseCount = 0;
+  let finishA = 0;
+
+  // 1. Task A contends on an external lock -> yields slot immediately so unrelated read B runs on maxConcurrent=1
+  const taskA = { taskId: "ext-a", status: "running" };
+  let aSettled;
+  const aDone = new Promise((r) => { aSettled = r; });
+
+  await scheduler.schedule({
+    taskId: "ext-a",
+    lockKey: "repo-a",
+    onCreate: () => taskA,
+    getTask: () => taskA,
+    onExternalLockWait: () => { taskA.status = "queued"; },
+    acquireExternalLock: async (ctx) => {
+      ctx.onWaitingExternalLock();
+      await extGate.promise;
+      return {
+        release: () => {
+          extReleaseCount += 1;
+        },
+      };
+    },
+    launch: () => ({
+      child: null,
+      run: async () => {
+        order.push("ext-a");
+        taskA.status = "completed";
+      },
+    }),
+    onEmitFinished: () => {
+      finishA += 1;
+      aSettled();
+    },
+  });
+
+  assert.equal(taskA.status, "queued");
+  assert.equal(scheduler.getEntryState("ext-a"), "waiting_external_lock");
+  assert.equal(scheduler.activeSlotCount(), 0, "waiting on external lock must consume 0 global slots");
+
+  // 2. Local FIFO writer A2 on same repo queues behind A without consuming a global slot
+  const taskA2 = { taskId: "ext-a2", status: "queued" };
+  let a2Settled;
+  const a2Done = new Promise((r) => { a2Settled = r; });
+  await scheduler.schedule({
+    taskId: "ext-a2",
+    lockKey: "repo-a",
+    onCreate: () => taskA2,
+    getTask: () => taskA2,
+    launch: () => ({
+      child: null,
+      run: async () => {
+        order.push("ext-a2");
+        taskA2.status = "completed";
+      },
+    }),
+    onEmitFinished: () => a2Settled(),
+  });
+  assert.equal(scheduler.activeSlotCount(), 0);
+
+  // 3. Unrelated read B takes the sole slot and runs while A waits on external lock
+  const taskB = { taskId: "read-b", status: "running" };
+  let bSettled;
+  const bDone = new Promise((r) => { bSettled = r; });
+  await scheduler.schedule({
+    taskId: "read-b",
+    onCreate: () => taskB,
+    getTask: () => taskB,
+    launch: () => ({
+      child: null,
+      run: async () => {
+        order.push("read-b-start");
+        await readGate.promise;
+        order.push("read-b-end");
+        taskB.status = "completed";
+      },
+    }),
+    onEmitFinished: () => bSettled(),
+  });
+  assert.equal(scheduler.activeSlotCount(), 1);
+
+  // 4. While B holds the sole slot, another immediate read C is rejected (maxConcurrent=1 enforced!)
+  await assert.rejects(
+    scheduler.schedule({
+      taskId: "read-c",
+      onCreate: () => ({ taskId: "read-c" }),
+      getTask: () => ({ taskId: "read-c" }),
+      launch: () => ({ child: null, run: async () => {} }),
+    }),
+    /Max concurrent Codex workers \(1\) reached/
+  );
+
+  // 5. External lock releases while B is still running -> A enters waiting_slot without exceeding maxConcurrent=1
+  extGate.resolve();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(scheduler.getEntryState("ext-a"), "waiting_slot");
+  assert.equal(scheduler.activeSlotCount(), 1);
+
+  // 6. Release B -> A acquires slot, completes, releases external lock ONCE, then A2 runs FIFO
+  readGate.resolve();
+  await Promise.all([bDone, aDone, a2Done]);
+  assert.deepEqual(order, ["read-b-start", "read-b-end", "ext-a", "ext-a2"]);
+  assert.equal(extReleaseCount, 1, "external lock must be released exactly once");
+  assert.equal(finishA, 1, "onEmitFinished must fire exactly once");
+  assert.equal(scheduler.activeSlotCount(), 0);
+  assert.equal(scheduler.isRepoLocked("repo-a"), false);
+
+  // 7. Cancel while waiting on external lock -> 0 spawns, external lock (even if raced) released once, finish emitted once
+  const cancelGate = deferred();
+  let racedRelease = 0;
+  let cancelSpawn = 0;
+  let cancelFinish = 0;
+  const taskCancel = { taskId: "ext-cancel", status: "running" };
+  await scheduler.schedule({
+    taskId: "ext-cancel",
+    lockKey: "repo-c",
+    onCreate: () => taskCancel,
+    getTask: () => taskCancel,
+    onExternalLockWait: () => { taskCancel.status = "queued"; },
+    acquireExternalLock: async (ctx) => {
+      ctx.onWaitingExternalLock();
+      await cancelGate.promise;
+      return { release: () => { racedRelease += 1; } };
+    },
+    launch: () => {
+      cancelSpawn += 1;
+      return { child: null, run: async () => {} };
+    },
+    onEmitFinished: () => { cancelFinish += 1; },
+  });
+  const cRes = await scheduler.cancel("ext-cancel", "stop ext wait", {
+    persistCancelled: () => { taskCancel.status = "cancelled"; return null; },
+  });
+  assert.equal(cRes.cancelled, true);
+  cancelGate.resolve();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(cancelSpawn, 0);
+  assert.equal(racedRelease, 1, "raced external lock after cancel must be released once");
+  assert.equal(cancelFinish, 1);
+  assert.equal(scheduler.activeSlotCount(), 0);
+  assert.equal(scheduler.isRepoLocked("repo-c"), false);
+
+  // 8. Timeout during external lock wait -> marks failed via onPrepareError, releases repo lock, leaves 0 slots leaked
+  const taskTimeout = { taskId: "ext-timeout", status: "running", error: null };
+  let timeoutDoneResolve;
+  const timeoutDone = new Promise((r) => { timeoutDoneResolve = r; });
+  await scheduler.schedule({
+    taskId: "ext-timeout",
+    lockKey: "repo-d",
+    onCreate: () => taskTimeout,
+    getTask: () => taskTimeout,
+    onExternalLockWait: () => { taskTimeout.status = "queued"; },
+    acquireExternalLock: async (ctx) => {
+      ctx.onWaitingExternalLock();
+      await new Promise((r) => setTimeout(r, 15));
+      throw new Error("ELOCKTIMEOUT simulated");
+    },
+    onPrepareError: (err) => {
+      taskTimeout.status = "failed";
+      taskTimeout.error = err.message;
+    },
+    launch: () => ({ child: null, run: async () => {} }),
+    onEmitFinished: () => timeoutDoneResolve(),
+  });
+  await timeoutDone;
+  assert.equal(taskTimeout.status, "failed");
+  assert.match(taskTimeout.error, /ELOCKTIMEOUT/);
+  assert.equal(scheduler.activeSlotCount(), 0);
+  assert.equal(scheduler.isRepoLocked("repo-d"), false);
+});

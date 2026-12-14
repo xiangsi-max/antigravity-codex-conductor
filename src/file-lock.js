@@ -398,6 +398,7 @@ async function resolveWorkspaceLockPath(cwd, execFileFn = execFile) {
  *   corruptGraceMs?: number,
  *   isCancelled?: () => boolean,
  *   onCancel?: (fn: () => void) => void,
+ *   onContended?: (info: { lockPath: string, canonicalRoot: string, holder: any }) => void,
  * }} [opts]
  * @returns {Promise<{
  *   acquired: boolean,
@@ -432,6 +433,7 @@ async function acquireWorkspaceLock(cwd, opts = {}) {
   const deadline = nowFn() + timeoutMs;
   let lastHolder = null;
   let waitWake = null;
+  let notifiedContended = false;
 
   if (typeof opts.onCancel === "function") {
     opts.onCancel(() => {
@@ -511,6 +513,15 @@ async function acquireWorkspaceLock(cwd, opts = {}) {
         `Workspace write lock for "${canonicalRoot}" is held by ${holderDesc}. Wait for it to finish and retry, or pass worktree=true for isolated parallel edits.`,
         { lockPath, holder: lastHolder, retryable: true }
       );
+    }
+
+    if (!notifiedContended && typeof opts.onContended === "function") {
+      notifiedContended = true;
+      try {
+        opts.onContended({ lockPath, canonicalRoot, holder: lastHolder });
+      } catch {
+        // Ignore observer callback errors
+      }
     }
 
     const sleepMs = Math.min(retryIntervalMs, Math.max(5, deadline - nowFn()));
