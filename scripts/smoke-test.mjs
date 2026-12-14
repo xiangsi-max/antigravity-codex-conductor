@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -64,11 +64,41 @@ function createMcpClient(proc) {
 async function main() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-smoke-"));
   const dataDir = path.join(tmpDir, "data");
+  const smokeRepo = path.join(tmpDir, "repo");
   const mockFixture = path.join(REPO_ROOT, "test", "fixtures", "mock-codex.mjs");
   const shimPath =
     process.platform === "win32"
       ? path.join(tmpDir, "mock-codex.cmd")
       : path.join(tmpDir, "mock-codex.sh");
+
+  // Create a self-contained temp Git repo with an explicit commitSha so `npm run smoke`
+  // never touches REPO_ROOT/.git or depends on REPO_ROOT having a clean working tree.
+  fs.mkdirSync(smokeRepo, { recursive: true });
+  const gitEnv = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : os.devNull,
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+  for (const key of ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR"]) {
+    delete gitEnv[key];
+  }
+  const runSmokeGit = (...args) =>
+    execFileSync(
+      "git",
+      ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", "-c", "commit.gpgSign=false", ...args],
+      { cwd: smokeRepo, env: gitEnv, encoding: "utf8", stdio: "pipe", windowsHide: true }
+    ).trim();
+  runSmokeGit("init", "-q", "-b", "main");
+  runSmokeGit("config", "core.autocrlf", "false");
+  fs.writeFileSync(path.join(smokeRepo, "app.js"), "console.log('v1');\n", "utf8");
+  runSmokeGit("add", "--", "app.js");
+  runSmokeGit("commit", "-qm", "initial smoke commit");
+  fs.writeFileSync(path.join(smokeRepo, "app.js"), "console.log('v2');\n", "utf8");
+  runSmokeGit("add", "--", "app.js");
+  runSmokeGit("commit", "-qm", "update app for smoke review");
+  const smokeCommitSha = runSmokeGit("rev-parse", "HEAD");
+  // Leave an unrelated untracked file in smokeRepo to confirm commitSha reviews stay unaffected.
+  fs.writeFileSync(path.join(smokeRepo, "untracked-note.txt"), "unrelated local note\n", "utf8");
 
   if (process.platform === "win32") {
     fs.writeFileSync(shimPath, `@echo off\r\n"${process.execPath}" "${mockFixture}" %*\r\n`, "utf8");
@@ -125,7 +155,7 @@ async function main() {
 
     const blocked = await client.request("tools/call", {
       name: "codex_dispatch",
-      arguments: { prompt: "Should be blocked", cwd: REPO_ROOT, role: "reviewer" },
+      arguments: { prompt: "Should be blocked", cwd: smokeRepo, role: "reviewer" },
     });
     assert.equal(blocked.isError, true);
 
@@ -137,7 +167,7 @@ async function main() {
 
     const synced = await client.request("tools/call", {
       name: "codex_sync_context",
-      arguments: { action: "update", cwd: REPO_ROOT, goal: "Smoke test session continuity" },
+      arguments: { action: "update", cwd: smokeRepo, goal: "Smoke test session continuity" },
     });
     assert.equal(synced.structuredContent.session.goal, "Smoke test session continuity");
 
@@ -155,14 +185,14 @@ async function main() {
 
     await client.request("tools/call", {
       name: "codex_ui_session",
-      arguments: { action: "clear", cwd: REPO_ROOT },
+      arguments: { action: "clear", cwd: smokeRepo },
     });
 
     const asked = await client.request("tools/call", {
       name: "codex_ask",
       arguments: {
         prompt: "Quick smoke check",
-        cwd: REPO_ROOT,
+        cwd: smokeRepo,
         syncWaitMs: 6000,
       },
     });
@@ -173,7 +203,7 @@ async function main() {
       name: "codex_dispatch",
       arguments: {
         prompt: "Implement helper",
-        cwd: REPO_ROOT,
+        cwd: smokeRepo,
         role: "implementer",
       },
     });
@@ -209,14 +239,20 @@ async function main() {
 
     const rev = await client.request("tools/call", {
       name: "codex_review",
-      arguments: { cwd: REPO_ROOT, mode: "structured" },
+      arguments: { cwd: smokeRepo, mode: "structured", commitSha: smokeCommitSha },
     });
     const revId = rev.structuredContent.task.taskId;
     const revWait = await client.request("tools/call", {
       name: "codex_wait",
       arguments: { taskIds: [revId], mode: "all", timeoutMs: 10000 },
     });
-    assert.equal(revWait.structuredContent.tasks[0].reviewResult.verdict, "approve");
+    const revTask = revWait.structuredContent.tasks[0];
+    assert.equal(revTask.status, "completed");
+    assert.equal(revTask.reviewResult.verdict, "approve");
+    assert.equal(revTask.reviewCoverage.status, "full");
+    assert.equal(revTask.reviewCoverage.complete, true);
+    assert.equal(revTask.reviewAcceptance.eligible, true);
+    assert.equal(revTask.reviewAcceptance.approved, true);
 
     const reworked = await client.request("tools/call", {
       name: "codex_rework",
