@@ -352,6 +352,11 @@ function createConductorServer(opts = {}) {
     updateChecker,
     close: async () => {
       try {
+        await taskManager.terminateActiveWorkers({ graceMs: 150 });
+      } catch {
+        // Ignore worker shutdown cleanup errors
+      }
+      try {
         store.flush();
       } catch (err) {
         try {
@@ -569,10 +574,31 @@ function startStdioServer(argv = process.argv.slice(2)) {
   };
   process.on("exit", safeFlush);
   process.on("beforeExit", safeFlush);
+  let signalShutdownStarted = false;
   for (const sig of ["SIGINT", "SIGTERM"]) {
-    process.once(sig, () => {
+    process.on(sig, () => {
+      const exitCode = sig === "SIGINT" ? 130 : 143;
+      if (signalShutdownStarted) {
+        try { server.taskManager.terminateActiveWorkersSync({ signal: "SIGKILL" }); } catch { /* Ignore */ }
+        safeFlush();
+        process.exit(exitCode);
+        return;
+      }
+      signalShutdownStarted = true;
       safeFlush();
-      process.exit(sig === "SIGINT" ? 130 : 143);
+      const hardTimer = setTimeout(() => {
+        try { server.taskManager.terminateActiveWorkersSync({ signal: "SIGKILL" }); } catch { /* Ignore */ }
+        process.exit(exitCode);
+      }, 1500);
+      if (hardTimer && typeof hardTimer.unref === "function") hardTimer.unref();
+      void server.taskManager
+        .terminateActiveWorkers({ graceMs: 300 })
+        .catch(() => {})
+        .finally(() => {
+          clearTimeout(hardTimer);
+          safeFlush();
+          process.exit(exitCode);
+        });
     });
   }
   process.on("uncaughtException", (err) => {

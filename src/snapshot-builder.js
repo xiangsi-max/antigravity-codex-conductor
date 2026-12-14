@@ -5,6 +5,24 @@ const { truncateText } = require("./event-parser");
 
 const MAX_RESULT_TEXT_CHARS = 24000;
 const COMPACT_HANDOFF_CHARS = 4000;
+const LIST_PREVIEW_TEXT_CHARS = 600;
+
+/**
+ * Inspect whether a user-overridden executable path matches a well-known standard Codex install directory.
+ * Informational only — never upgrades `officialCliOnly` or `provenanceVerified` without signature verification.
+ * @param {string} executablePath
+ * @returns {"known-codex-install-dir" | "custom-path"}
+ */
+function classifyOverrideExecutablePath(executablePath) {
+  const norm = String(executablePath || "").replace(/\\/g, "/").toLowerCase();
+  if (
+    norm.includes("/windowsapps/openai.codex_") ||
+    norm.includes("/.codex/.sandbox-bin/")
+  ) {
+    return "known-codex-install-dir";
+  }
+  return "custom-path";
+}
 
 /**
  * Declared policy commitments (not runtime-measured assertions).
@@ -32,18 +50,24 @@ function buildSafetyAudit(health) {
     binarySource === "option:codexPath";
   const officialCliOnly = Boolean(binaryOk && versionVerified && !isCustomOverride);
   const shellFallback = Boolean(health?.binary?.needsShellFallback);
+  const overridePathKind = isCustomOverride
+    ? classifyOverrideExecutablePath(health?.binary?.executable || "")
+    : null;
   return {
     officialCliOnly,
     officialCliProtocolOnly: true,
     binarySource,
     customOverride: isCustomOverride,
+    overridePathKind,
     binaryProvenance: isCustomOverride
       ? "custom-override"
       : (binaryOk && versionVerified ? "discovered-unverified" : "missing"),
     provenanceVerified: false,
     shellFallback,
     note: isCustomOverride
-      ? `Custom binary override (${binarySource}) is active; official CLI flags are used without scraping cookies or browser sessions, though binary provenance is user-supplied.`
+      ? (overridePathKind === "known-codex-install-dir"
+          ? `Explicit binary path override (${binarySource}) points to a standard Codex install directory; strictly official CLI flags are used (officialCliProtocolOnly=true), while officialCliOnly=false reflects the explicit override and unverified OS signature.`
+          : `Custom binary override (${binarySource}) is active; strictly official CLI flags are used (officialCliProtocolOnly=true) without scraping cookies or browser sessions, though binary provenance is user-supplied.`)
       : (officialCliOnly
           ? `Discovered local Codex CLI (${binarySource}) via official CLI flags without scraping cookies or OAuth tokens (OS publisher signature not verified).`
           : "Codex CLI discovery or version probe did not complete; runtime executes official CLI flags only."),
@@ -59,9 +83,15 @@ function buildSafetyAudit(health) {
 function formatSafetyLines(audit, health) {
   const a = audit || {};
   const lines = [
-    `Official Protocol Safety: officialCliOnly=${Boolean(a.officialCliOnly)}, provenance=${a.binaryProvenance || "missing"}, provenanceVerified=${Boolean(a.provenanceVerified)}, shellFallback=${Boolean(a.shellFallback)}`,
+    `Official Protocol Safety: officialCliOnly=${Boolean(a.officialCliOnly)}, provenance=${a.binaryProvenance || "missing"}, provenanceVerified=${Boolean(a.provenanceVerified)}, shellFallback=${Boolean(a.shellFallback)}, protocolOnly=${a.officialCliProtocolOnly !== false}`,
     "Policy (declared, not measured): noCookieOrSessionAccess, noCredentialExfiltration, localOnlyStorage",
   ];
+  if (a.customOverride) {
+    const hint = a.overridePathKind === "known-codex-install-dir"
+      ? "standard Codex install path, explicit override"
+      : "user-supplied path";
+    lines.push(`Binary override: ACTIVE (source=${a.binarySource || "custom"}, ${hint}; official CLI flags only)`);
+  }
   if (a.shellFallback || health?.binary?.needsShellFallback) {
     const bin = health?.binary?.executable || health?.binary?.spawnCommand || "unknown";
     const reason = health?.binary?.source || "cmd-shim";
@@ -110,7 +140,7 @@ function compactReviewSummary(reviewResult, compact = false) {
 /**
  * Summarize a task cleanly without overflowing CallToolResult size limits.
  * @param {Record<string, any>} task
- * @param {{ includeEvents?: boolean, includeReworkHistory?: boolean, resolvedReworkHistory?: any[], maxMessageChars?: number, compactReview?: boolean }} [opts]
+ * @param {{ includeEvents?: boolean, compactEvents?: boolean, includeReworkHistory?: boolean, resolvedReworkHistory?: any[], maxMessageChars?: number, compactReview?: boolean }} [opts]
  */
 function sanitizeTaskSummary(task, opts = {}) {
   if (!task) return null;
@@ -175,7 +205,22 @@ function sanitizeTaskSummary(task, opts = {}) {
     error: task.error ? truncateText(task.error, 4000) : null,
   };
   if (opts.includeEvents) {
-    out.recentEvents = Array.isArray(task.recentEvents) ? task.recentEvents.slice(-40) : [];
+    const rawEvents = Array.isArray(task.recentEvents) ? task.recentEvents : [];
+    if (opts.compactEvents) {
+      out.recentEvents = rawEvents.slice(-10).map((evt) => {
+        if (!evt || typeof evt !== "object") return evt;
+        const slim = { ...evt };
+        if (typeof slim.text === "string" && slim.text.length > 240) {
+          slim.text = truncateText(slim.text, 240);
+        }
+        if (typeof slim.command === "string" && slim.command.length > 240) {
+          slim.command = truncateText(slim.command, 240);
+        }
+        return slim;
+      });
+    } else {
+      out.recentEvents = rawEvents.slice(-40);
+    }
   }
   return out;
 }
@@ -293,14 +338,22 @@ function createSnapshotHelpers(deps) {
     };
   }
 
-  async function buildThreadsState(args = {}) {
+  async function buildThreadsState(args = {}, opts = {}) {
     const appRes = await appServerClient.listThreads({
       limit: args.limit || 30,
       archived: Boolean(args.archived),
     });
+    const forModel = Boolean(opts && opts.forModel);
+    const compact = forModel && Boolean(store.getSettings().quotaSaverMode);
     const localTasks = store
       .listTasks({ limit: 50 })
-      .map((t) => sanitizeTaskSummary(t, { includeEvents: false }));
+      .map((t) =>
+        sanitizeTaskSummary(t, {
+          includeEvents: false,
+          maxMessageChars: forModel ? LIST_PREVIEW_TEXT_CHARS : MAX_RESULT_TEXT_CHARS,
+          compactReview: compact,
+        })
+      );
     return { appServer: appRes, localTasks };
   }
 
@@ -353,6 +406,7 @@ function createSnapshotHelpers(deps) {
 module.exports = {
   MAX_RESULT_TEXT_CHARS,
   COMPACT_HANDOFF_CHARS,
+  LIST_PREVIEW_TEXT_CHARS,
   buildSafetyPolicy,
   buildSafetyAudit,
   formatSafetyLines,

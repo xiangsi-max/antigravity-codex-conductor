@@ -4,6 +4,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { atomicWriteFileSync, withFileLockSync } = require("./file-lock");
 
 const MAX_TELEMETRY_RECORDS = 2000;
 
@@ -13,16 +14,20 @@ const MAX_TELEMETRY_RECORDS = 2000;
  */
 class TelemetryStore {
   /**
-   * @param {{ dataDir?: string, maxRecords?: number, now?: () => number, env?: Record<string, string | undefined> }} [opts]
+   * @param {{ dataDir?: string, maxRecords?: number, now?: () => number, env?: Record<string, string | undefined>, lockTimeoutMs?: number, isPidAliveFn?: (pid: number) => boolean }} [opts]
    */
   constructor(opts = {}) {
     this.dataDir = path.resolve(
       opts.dataDir || path.join(os.homedir(), ".gemini", "codex-conductor-data")
     );
     this.telemetryPath = path.join(this.dataDir, "telemetry.jsonl");
+    this.telemetryLockPath = path.join(this.dataDir, "telemetry.jsonl.lock");
     this.maxRecords = opts.maxRecords || MAX_TELEMETRY_RECORDS;
     this.now = opts.now || Date.now;
     this.env = opts.env || process.env;
+    this.lockTimeoutMs = typeof opts.lockTimeoutMs === "number" ? opts.lockTimeoutMs : 5000;
+    this.isPidAliveFn = opts.isPidAliveFn;
+    this._writesSincePrune = 0;
   }
 
   /**
@@ -97,9 +102,19 @@ class TelemetryStore {
       entry.title = String(task.title).slice(0, 120);
     }
 
-    fs.mkdirSync(this.dataDir, { recursive: true });
-    fs.appendFileSync(this.telemetryPath, `${JSON.stringify(entry)}\n`, "utf8");
-    this._pruneIfNeeded();
+    withFileLockSync(this.telemetryLockPath, () => {
+      fs.appendFileSync(this.telemetryPath, `${JSON.stringify(entry)}\n`, "utf8");
+    }, { timeoutMs: this.lockTimeoutMs, isPidAliveFn: this.isPidAliveFn, purpose: "telemetry append" });
+    this._writesSincePrune += 1;
+    let size = 0;
+    try { size = fs.statSync(this.telemetryPath).size; } catch { /* A concurrent clear may remove it. */ }
+    const writesThreshold = Math.min(25, Math.max(1, Math.floor(this.maxRecords / 10)));
+    if (
+      size > this.maxRecords * 120 &&
+      (this._writesSincePrune >= writesThreshold || size > this.maxRecords * 600)
+    ) {
+      this._pruneIfNeeded();
+    }
     return true;
   }
 
@@ -126,14 +141,18 @@ class TelemetryStore {
 
   _pruneIfNeeded() {
     try {
-      const records = this.readAll();
-      if (records.length <= this.maxRecords) return;
-      const sliced = records.slice(-this.maxRecords);
-      fs.writeFileSync(
-        this.telemetryPath,
-        `${sliced.map((r) => JSON.stringify(r)).join("\n")}\n`,
-        "utf8"
-      );
+      withFileLockSync(this.telemetryLockPath, () => {
+        const records = this.readAll();
+        if (records.length > this.maxRecords) {
+          const sliced = records.slice(-this.maxRecords);
+          atomicWriteFileSync(
+            this.telemetryPath,
+            `${sliced.map((r) => JSON.stringify(r)).join("\n")}\n`,
+            { encoding: "utf8" }
+          );
+        }
+        this._writesSincePrune = 0;
+      }, { timeoutMs: this.lockTimeoutMs, isPidAliveFn: this.isPidAliveFn, purpose: "telemetry prune" });
     } catch {
       // Ignore prune failure
     }
@@ -295,9 +314,10 @@ class TelemetryStore {
 
   /** @returns {void} */
   clear() {
-    if (fs.existsSync(this.telemetryPath)) {
-      fs.unlinkSync(this.telemetryPath);
-    }
+    withFileLockSync(this.telemetryLockPath, () => {
+      if (fs.existsSync(this.telemetryPath)) fs.unlinkSync(this.telemetryPath);
+      this._writesSincePrune = 0;
+    }, { timeoutMs: this.lockTimeoutMs, isPidAliveFn: this.isPidAliveFn, purpose: "telemetry clear" });
   }
 }
 

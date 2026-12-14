@@ -728,7 +728,7 @@
       .replace("{current}", uc.currentVersion || (snapshot && snapshot.version) || "dev");
     return `
       <div class="cc-update-bar" id="cc-update-bar">
-        <span>${esc(text)}${safeUrl ? ` · <a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(t("viewRelease"))}</a>` : ""}</span>
+        <span>${esc(text)}${safeUrl ? ` · <a id="cc-update-link" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(t("viewRelease"))}</a>` : ""}</span>
         <button class="cc-btn cc-update-dismiss" id="cc-dismiss-update" title="Dismiss">×</button>
       </div>
     `;
@@ -1841,6 +1841,18 @@
         render();
       }
     });
+    const updateLink = document.getElementById("cc-update-link");
+    if (updateLink) {
+      updateLink.onclick = (ev) => {
+        const bridgeCaps = bridge.getCapabilities ? bridge.getCapabilities() : null;
+        const canOpenLinks = Boolean((bridgeCaps && bridgeCaps.openLinks) || (capabilities && capabilities.openLinks));
+        const href = updateLink.getAttribute ? updateLink.getAttribute("href") : updateLink.href;
+        if (canOpenLinks && typeof bridge.openExternalLink === "function" && href) {
+          if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+          void bridge.openExternalLink(href);
+        }
+      };
+    }
     bind("cc-refresh-threads", () => void bridge.manageThreads({ action: "list" }));
     bind("cc-reset-app-server", () => void bridge.manageThreads({ action: "reset_app_server" }));
 

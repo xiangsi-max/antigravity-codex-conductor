@@ -223,3 +223,117 @@ test("ExternalProviderStore blocks cross-origin redirects (307/308) while allowi
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("ExternalProviderStore serializes multi-instance edits and ping merges latest provider state", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-ext-multi-"));
+  let resolvePing;
+  let signalPingStarted;
+  const pingStarted = new Promise((resolve) => { signalPingStarted = resolve; });
+  const pendingFetch = new Promise((resolve) => { resolvePing = resolve; });
+  try {
+    const storeA = new ExternalProviderStore({
+      dataDir: tmpDir,
+      fetchFn: async () => {
+        signalPingStarted();
+        return pendingFetch;
+      },
+    });
+    const storeB = new ExternalProviderStore({ dataDir: tmpDir });
+    storeA.upsert({ id: "alpha", name: "Alpha", baseUrl: "https://alpha.example/v1", apiKey: "sk-alpha" });
+    storeB.upsert({ id: "beta", name: "Beta", baseUrl: "https://beta.example/v1" });
+    storeA.setEnabled("alpha", false);
+    assert.equal(storeA.listSanitized().length, 2);
+    assert.equal(storeA.getRaw("alpha").enabled, false);
+
+    const pingPromise = storeA.pingProvider("alpha");
+    await pingStarted;
+    storeB.upsert({ id: "gamma", name: "Gamma", baseUrl: "https://gamma.example/v1" });
+    resolvePing({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      json: async () => ({ data: [{ id: "alpha-model" }] }),
+    });
+    const ping = await pingPromise;
+    assert.equal(ping.ok, true);
+    assert.equal(ping.provider.name, "Alpha");
+    const reload = new ExternalProviderStore({ dataDir: tmpDir });
+    assert.deepEqual(reload.providers.map((provider) => provider.id).sort(), ["alpha", "beta", "gamma"]);
+    assert.deepEqual(reload.getRaw("alpha").models, ["alpha-model"]);
+    assert.equal(reload.getRaw("alpha").enabled, false);
+
+    let resolveDeletedPing;
+    let signalDeletedPingStarted;
+    const deletedPingStarted = new Promise((resolve) => { signalDeletedPingStarted = resolve; });
+    const deletedFetch = new Promise((resolve) => { resolveDeletedPing = resolve; });
+    const pingStore = new ExternalProviderStore({
+      dataDir: tmpDir,
+      fetchFn: async () => { signalDeletedPingStarted(); return deletedFetch; },
+    });
+    const remover = new ExternalProviderStore({ dataDir: tmpDir });
+    pingStore.upsert({ id: "gone", name: "Gone", baseUrl: "https://gone.example/v1" });
+    const deletedPingPromise = pingStore.pingProvider("gone");
+    await deletedPingStarted;
+    remover.remove("gone");
+    resolveDeletedPing({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      json: async () => ({ data: [{ id: "stale-model" }] }),
+    });
+    const deletedPing = await deletedPingPromise;
+    assert.equal(deletedPing.ok, true);
+    assert.equal(new ExternalProviderStore({ dataDir: tmpDir }).getRaw("gone"), null);
+    assert.equal(pingStore.getRaw("gone"), null, "a completed ping must not resurrect a removed provider");
+
+    // Cross-instance ping picks up freshly added/updated providers from disk instead of stale memory
+    const seenUrls = [];
+    const readerStore = new ExternalProviderStore({
+      dataDir: tmpDir,
+      fetchFn: async (url) => {
+        seenUrls.push(url);
+        return { ok: true, status: 200, statusText: "OK", json: async () => ({ data: [{ id: "fresh-m" }] }) };
+      },
+    });
+    storeB.upsert({ id: "delta", name: "Delta", baseUrl: "https://delta.example/v1" });
+    const crossPing = await readerStore.pingProvider("delta");
+    assert.equal(crossPing.ok, true);
+    assert.equal(seenUrls.at(-1), "https://delta.example/v1/models");
+    assert.deepEqual(crossPing.models, ["fresh-m"]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("ExternalProviderStore chatCompletion aborts when its caller signal is cancelled", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-ext-abort-"));
+  let resolveStarted;
+  const started = new Promise((resolve) => { resolveStarted = resolve; });
+  let requestSignal;
+  const store = new ExternalProviderStore({
+    dataDir: tmpDir,
+    fetchFn: async (_url, init) => {
+      requestSignal = init.signal;
+      resolveStarted();
+      return new Promise((_resolve, reject) => {
+        init.signal.addEventListener("abort", () => reject(init.signal.reason || new Error("aborted")), { once: true });
+      });
+    },
+  });
+  try {
+    const controller = new AbortController();
+    const completion = store.chatCompletion({
+      provider: { id: "abort", baseUrl: "https://abort.example/v1", apiKey: "" },
+      modelId: "m1",
+      userPrompt: "wait for cancellation",
+      signal: controller.signal,
+      timeoutMs: 30000,
+    });
+    await started;
+    controller.abort(new Error("caller cancelled"));
+    await assert.rejects(completion, /caller cancelled/);
+    assert.equal(requestSignal.aborted, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -465,6 +465,7 @@ test("Bridge ignores stale reworkTask selection updates after user switches sele
   // Late response for task_A's rework arrives
   for (const fn of listeners) {
     fn({
+      source: win.parent,
       data: {
         jsonrpc: "2.0",
         id: reworkRpc.id,
@@ -484,4 +485,20 @@ test("Bridge ignores stale reworkTask selection updates after user switches sele
   const snapRpc = posted.find((m) => m.method === "tools/call" && m.params.name === "codex_ui_snapshot");
   assert.ok(snapRpc);
   assert.equal(snapRpc.params.arguments.taskId, "task_B");
+});
+
+test("Console and Sidebar CSS explicitly set dark/light color-scheme and opaque option contrast for native selects", () => {
+  const { buildConsoleHtml, buildSidebarHtml } = require("../src/ui-builder");
+  assert.match(buildConsoleHtml(), /<meta name="color-scheme" content="dark light"\s*\/>/);
+  assert.match(buildSidebarHtml(), /<meta name="color-scheme" content="dark light"\s*\/>/);
+  const consoleCss = fs.readFileSync(path.join(__dirname, "../ui/console.css"), "utf8");
+  const sidebarCss = fs.readFileSync(path.join(__dirname, "../ui/sidebar.css"), "utf8");
+  for (const [label, css] of [["console.css", consoleCss], ["sidebar.css", sidebarCss]]) {
+    assert.match(css, /:root\s*\{[\s\S]*?color-scheme:\s*dark;/, `${label} must set color-scheme: dark on :root`);
+    assert.match(css, /html\[data-theme="light"\]\s*\{[\s\S]*?color-scheme:\s*light;/, `${label} must set color-scheme: light`);
+    assert.match(css, /html\[data-theme="light"\]\s+\.(cc|cs)-select\s*\{\s*color-scheme:\s*light;\s*\}/, `${label} must explicitly switch select color-scheme in light theme`);
+    assert.match(css, /--cc-select-menu-bg:\s*#151b26;/, `${label} must define opaque dark select popup bg`);
+    assert.match(css, /--cc-select-menu-bg:\s*#ffffff;/, `${label} must define opaque light select popup bg`);
+    assert.match(css, /\.(cc|cs)-select option,\s*\n\.(cc|cs)-select optgroup\s*\{[\s\S]*?background-color:\s*var\(--cc-select-menu-bg\);[\s\S]*?color:\s*var\(--cc-select-menu-text\);/, `${label} must style select option/optgroup contrast`);
+  }
 });

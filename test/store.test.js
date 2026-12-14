@@ -594,7 +594,7 @@ test("TaskStore rotates logs at 2 MB, handles consecutive double rotations on Wi
     const origWriteFileSync = fs.writeFileSync;
     try {
       fs.writeFileSync = (filePath, ...rest) => {
-        if (String(filePath).endsWith(".tmp")) {
+        if (String(filePath).includes("state.json.tmp-")) {
           // Simulate partial file creation followed by write-time ENOSPC
           origWriteFileSync(filePath, "partial", "utf8");
           const err = new Error("disk full during write");
@@ -607,7 +607,7 @@ test("TaskStore rotates logs at 2 MB, handles consecutive double rotations on Wi
       storeEdge._dirty = true;
       assert.throws(() => storeEdge.flush(), /disk full during write/);
       assert.throws(() => storeEdge.flush(), /disk full during write/);
-      const lingeringTmps = fs.readdirSync(storeEdge.dataDir).filter((f) => f.endsWith(".tmp"));
+      const lingeringTmps = fs.readdirSync(storeEdge.dataDir).filter((f) => f.startsWith("state.json.tmp-"));
       assert.deepEqual(lingeringTmps, [], "write-time ENOSPC must clean up temp files on every retry");
     } finally {
       fs.writeFileSync = origWriteFileSync;
@@ -702,7 +702,7 @@ test("TaskStore rotates logs at 2 MB, handles consecutive double rotations on Wi
     let failWrite = false;
     try {
       fs.writeFileSync = (filePath, ...rest) => {
-        if (String(filePath).endsWith(".tmp")) {
+        if (String(filePath).includes("state.json.tmp-")) {
           retryWriteCalls += 1;
           if (failWrite) {
             const e = new Error("transient disk full");

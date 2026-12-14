@@ -18,6 +18,45 @@ const DEFAULT_HEARTBEAT_MS = 5000;
 const _sleepArray = new Int32Array(new SharedArrayBuffer(4));
 
 /**
+ * Atomically replace a file using a unique sibling temporary file.
+ * @param {string} targetPath
+ * @param {string | Buffer | Uint8Array} data
+ * @param {{ encoding?: BufferEncoding, mode?: number }} [opts]
+ */
+function atomicWriteFileSync(targetPath, data, opts = {}) {
+  const tmpPath = `${targetPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+  try {
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(tmpPath, data, {
+      encoding: opts.encoding ?? "utf8",
+      ...(opts.mode !== undefined ? { mode: opts.mode } : {}),
+    });
+    let renamed = false;
+    let lastRenameErr = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        fs.renameSync(tmpPath, targetPath);
+        renamed = true;
+        break;
+      } catch (err) {
+        const code = err && /** @type {any} */ (err).code;
+        if (!["EPERM", "EBUSY", "EACCES"].includes(code)) throw err;
+        lastRenameErr = err;
+        if (attempt < 2) sleepSync(15);
+      }
+    }
+    if (!renamed) {
+      if (!lastRenameErr) throw new Error(`Failed to rename ${tmpPath} -> ${targetPath}`);
+      fs.copyFileSync(tmpPath, targetPath);
+      try { fs.unlinkSync(tmpPath); } catch { /* Best-effort cleanup after copy. */ }
+    }
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch { /* Best-effort temporary file cleanup. */ }
+    throw err;
+  }
+}
+
+/**
  * Sleep synchronously without busy-spinning CPU.
  * @param {number} ms
  */
@@ -541,6 +580,7 @@ async function acquireWorkspaceLock(cwd, opts = {}) {
 module.exports = {
   LockTimeoutError,
   isPidAlive,
+  atomicWriteFileSync,
   readLockMetadata,
   tryReclaimStaleLock,
   withFileLockSync,
