@@ -9,12 +9,20 @@ function readStdin() {
   return new Promise((resolve) => {
     if (process.stdin.isTTY) return resolve("");
     let data = "";
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(data);
+    };
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", (c) => {
       data += c;
     });
-    process.stdin.on("end", () => resolve(data));
-    setTimeout(() => resolve(data), 150);
+    process.stdin.on("end", finish);
+    const timer = setTimeout(finish, 3000);
+    if (timer && typeof timer.unref === "function") timer.unref();
   });
 }
 

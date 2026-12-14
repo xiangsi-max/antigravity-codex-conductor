@@ -150,7 +150,7 @@ test("tools/list filters app-only tools by client capability", async () => {
   });
 });
 
-test("tools/list preserves invariants (33 tools, 181 params, exact openWorld/destructive sets, TDQS sections) and matches readable tool-schema snapshot", async () => {
+test("tools/list preserves invariants (33 tools, 190 params, exact openWorld/destructive sets, TDQS sections) and matches readable tool-schema snapshot", async () => {
   await withToolFixture(async ({ server }) => {
     await server.handleMessage({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } } } });
     const { result: { tools } } = await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" });
@@ -170,7 +170,7 @@ test("tools/list preserves invariants (33 tools, 181 params, exact openWorld/des
     ];
 
     assert.equal(tools.length, 33);
-    assert.equal(tools.flatMap((tool) => Object.keys(tool.inputSchema.properties)).length, 181);
+    assert.equal(tools.flatMap((tool) => Object.keys(tool.inputSchema.properties)).length, 190);
     assert.deepEqual(tools.filter((tool) => tool.annotations.openWorldHint).map((t) => t.name).sort(), expectedOpenWorld);
     assert.deepEqual(tools.filter((tool) => tool.annotations.destructiveHint).map((t) => t.name).sort(), expectedDestructive);
     assert.equal(tools.filter((tool) => tool.annotations.title).length, 33);
@@ -455,7 +455,7 @@ test("context key normalization, deduplicated appends, UI replacement and snapsh
 });
 
 test("fork thread precedence, native review criteria rejection and 2/3/4 worker admission boundaries", async () => {
-  await withToolFixture(async ({ call, store, dataDir, workerArgs }) => {
+  await withToolFixture(async ({ call, server, store, dataDir, workerArgs }) => {
     const args = { taskId: "parent", threadId: "explicit", prompt: "Try without cache", syncWaitMs: 10000 };
     assert.equal((await call("codex_fork", args)).isError, true);
     store.setCollaborationEnabled(true);
@@ -472,34 +472,27 @@ test("fork thread precedence, native review criteria rejection and 2/3/4 worker 
     assert.equal(fork.cwd, dataDir);
     assert.equal((await call("codex_review", { mode: "uncommitted", prompt: "Check errors" })).isError, true);
 
-    // 2 existing running workers -> non-locking review succeeds
-    for (const id of ["run_1", "run_2"]) store.tasks[id] = { taskId: id, status: "running" };
-    const allowedAt2 = await call("codex_review", { mode: "uncommitted", cwd: dataDir, syncWaitMs: 10000 });
-    assert.equal(allowedAt2.isError, undefined);
-    assert.equal(allowedAt2.structuredContent.task.status, "completed");
+    // 3 active scheduler slots -> 4th non-locking review succeeds (unified maxConcurrent=4)
+    const scheduler = server.taskManager.scheduler;
+    for (const id of ["run_1", "run_2", "run_3"]) scheduler._activeSlots.add(id);
+    const allowedAt3 = await call("codex_review", { mode: "uncommitted", cwd: dataDir, syncWaitMs: 10000 });
+    assert.equal(allowedAt3.isError, undefined);
+    assert.equal(allowedAt3.structuredContent.task.status, "completed");
     assert.ok(workerArgs.at(-1).includes("--uncommitted"));
 
-    // 3 existing running workers -> non-locking review rejects AFTER recording a failed task
-    store.tasks.run_3 = { taskId: "run_3", status: "running" };
-    const countBefore3 = Object.keys(store.tasks).length;
-    const rejectedAt3 = await call("codex_review", { mode: "uncommitted", cwd: dataDir, syncWaitMs: 1000 });
-    assert.equal(rejectedAt3.isError, true);
-    assert.match(rejectedAt3.content[0].text, /Max concurrent/);
-    assert.equal(Object.keys(store.tasks).length, countBefore3 + 1);
-    const failedRec = Object.values(store.tasks).find((t) => t.status === "failed" && /Max concurrent/.test(t.error || ""));
-    assert.ok(failedRec);
-
-    // 4 existing running workers -> non-locking review rejects BEFORE creating a new task record
-    store.tasks.run_4 = { taskId: "run_4", status: "running" };
+    // 4 active scheduler slots -> immediate non-locking review and unlocked fork both reject BEFORE creating a task record
+    scheduler._activeSlots.add("run_4");
     const countBefore4 = Object.keys(store.tasks).length;
     const rejectedAt4 = await call("codex_review", { mode: "uncommitted", cwd: dataDir, syncWaitMs: 1000 });
     assert.equal(rejectedAt4.isError, true);
+    assert.match(rejectedAt4.content[0].text, /Max concurrent/);
     assert.equal(Object.keys(store.tasks).length, countBefore4);
 
-    // Locking fork (threadId-only -> workspace-write) with a free lock rejects immediately at 4 running workers
     const lockingForkFail = await call("codex_fork", { threadId: "explicit", cwd: dataDir, prompt: "Locking fork" });
     assert.equal(lockingForkFail.isError, true);
-    assert.equal(Object.keys(store.tasks).length, countBefore4 + 1);
+    assert.match(lockingForkFail.content[0].text, /Max concurrent/);
+    assert.equal(Object.keys(store.tasks).length, countBefore4);
+    for (const id of ["run_1", "run_2", "run_3", "run_4"]) scheduler._activeSlots.delete(id);
   });
 });
 
@@ -715,7 +708,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
         parameterCount++;
       }
     }
-    assert.equal(parameterCount, 181);
+    assert.equal(parameterCount, 190);
     const properties = (name) => tools.find((tool) => tool.name === name).inputSchema.properties;
     const efforts = ["low", "medium", "high", "xhigh"];
     for (const name of ["codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review", "codex_rework"]) {

@@ -42,7 +42,17 @@
 
 ---
 
-## What's New in `v0.9.0`
+## What's New in `v0.10.0`
+
+### Engineering Hardening: Strict Reviews, Scheduler Safety, Multi-Instance Locks, Opt-In Diff Snapshots & Metric Transparency (`v0.10.0`)
+- **Strict Structured Review & Coverage Gate (`src/review-engine.js`)**: `codex_review` rejects non-Git paths and invalid `baseBranch` / `commitSha` refs instead of silently falling back to empty/uncommitted diffs, collects commit diffs via `git show --format= --patch` (so empty or patchless merge commits never count as patches), truncates diffs on UTF-8 code-point boundaries, reports `reviewCoverage.status` (`full` | `truncated` | `binary_only` | `partial_binary` | `partial_untracked` | `empty` | `untracked_only`) + `reviewAcceptance` (`eligible` for valid result + complete coverage, `approved` for `eligible && verdict === "approve"`), strictly validates JSON output against `STRUCTURED_REVIEW_SCHEMA`, and blocks `codex_rework` from consuming failed/invalid reviews.
+- **Unified Concurrency Pool & Cancel-Safe Scheduling (`src/task-scheduler.js`)**: All worker modes share one `maxConcurrent` (default `4`) pool; queued same-repo writers and tasks waiting on another instance's cross-process workspace lock wait without occupying global slots; cancelling a queued, lock-waiting, or preparing task guarantees `codex exec` never spawns; slots and write locks release only after confirmed child exit and finalization.
+- **Multi-Instance Concurrency Safety (`src/file-lock.js`, `src/store.js`, `src/shared-session.js`)**: Atomic `wx` file locks + dead-PID-only stale recovery coordinate concurrent Conductor instances sharing a `dataDir` (field-level settings merge, monotonic terminal task merge, deletion tombstones, optimistic `ECONFLICT` via `expectedSettingsVersion` / `expectedBriefRevision`) and serialize same-worktree writes across separate `--data-dir` servers while linked worktrees execute in parallel.
+- **Opt-In Completion Diff Snapshots (`saveDiffSnapshots`, `diffSource: "live" | "snapshot"`)**: Disabled by default (`saveDiffSnapshots: false`); opt in via settings or `CODEX_CONDUCTOR_SAVE_DIFF_SNAPSHOTS=1` to capture a 32 KiB-capped completion diff snapshot in `tasks/<taskId>/diff-snapshot.json` (excluded from `state.json` and `telemetry.jsonl`, auto-deleted on clear/prune). `codex_status` and Console UI clearly distinguish `live` (current workspace, with `readAt` and no deleted-worktree fallback) from `snapshot` (explicit unavailability reasons, never silent fallback).
+- **Thread-Reuse & Usage Metric Transparency**: Tasks expose structured `threadDecision` (`mode`, `outcome`, `reasons[]`, `explanation`) and separate `briefShared` from `reusedSession`. The Overview KPI cards separate provider-reported prompt cache ratio (`Unknown` when omitted, `—` when `inputTokens = 0`) from local 4 KB handoff compaction estimates (`chars compacted · ~tok est. (local)`) without summing them together.
+- **Modular Zero-Dependency Core**: Extracted `src/review-engine.js`, `src/task-scheduler.js`, `src/file-lock.js`, `src/tool-definitions.js`, `src/snapshot-builder.js`, and `src/tool-handlers.js`, keeping 0 npm dependencies and non-UI `tools/list` at **51,839 bytes** (≤ 52,000 byte budget; 19 non-UI / 33 UI tools / 190 documented parameters).
+
+## Previously in `v0.9.0`
 
 ### Hardening, Coalesced Storage, Capability-Filtered `tools/list` & Threat Model (`v0.9.0`)
 - **Capability-Filtered `tools/list` (−33.1% Non-UI Payload)**: Clients without the `io.modelcontextprotocol/ui` extension receive only the 19 model-visible core tools (**51,383 bytes** vs `v0.8.0` baseline **76,774 bytes**); UI clients still receive all 33 tools (76,936 bytes). Set `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` for inspectors/registries such as Glama.
@@ -69,9 +79,9 @@
 
 ### How Dual-Agent Collaboration Saves Quota (Quota-Saver Mode)
 Running two agents should **reduce**, not double, combined token/credit usage. Enabled by default (`quotaSaverMode: true`), Quota-Saver reduces **repeated context tokens and improves prompt-cache hits** — it does **not** change per-token provider pricing:
-1. **Prompt-Cache Reuse (`reusedSession`)**: Warm workspace threads keep system + repo context cached on the Codex side. In the `Quota Efficiency` KPI card:
-   - `cacheHitRate` (`round(totalCachedTokens / totalInputTokens * 100)`) is computed directly from **provider/Codex CLI reported usage fields** (`usage.cachedInputTokens`, `usage.inputTokens`).
-   - `estimatedTokensSaved` (`totalCachedTokens + round(totalSavedChars / 4)`) combines **provider-reported `cachedInputTokens`** with a **local heuristic estimate** (~4 chars/token) for handoff characters trimmed by the 4 KB cap.
+1. **Prompt-Cache Reuse (`reusedSession`) & Separated Reporting**: Warm workspace threads keep system + repo context cached on the Codex side, while every task exposes `threadDecision` (why a thread was reused or isolated) and separates `briefShared` (shared brief injection) from `reusedSession` (thread resume). In the `Quota Efficiency` KPI card and `telemetry` summary:
+   - **Provider Prompt Cache (`providerUsage.cacheHitRate`)**: computed strictly from **provider/Codex CLI reported usage fields** (`usage.cachedInputTokens`, `usage.inputTokens`); displays `Unknown` when the provider omits usage fields and `—` when `inputTokens === 0`.
+   - **Local Handoff Compaction (`handoffCompression`)**: displayed separately as compacted characters + local heuristic estimate (`chars compacted · ~tok est. (local)`), **never summed** with provider `cachedInputTokens` in the UI. Legacy `estimatedTokensSaved` remains populated in JSON for backward compatibility.
 2. **Tiered Fast-Ask Routing (`fastModel`)**: Lightweight `codex_ask` checks route automatically to your cheaper `fastModel` when set, saving flagship quota for coding and deep reviews.
 3. **4 KB Compact Handoffs (`COMPACT_HANDOFF_CHARS = 4000`)**: Caps verbose intermediate logs returned into Antigravity's context window.
 4. **Zero-Token App-Only Polling**: UI refreshes and quota gauges use `visibility: ["app"]` tools (`codex_ui_*`), consuming **0 LLM context tokens** (and hidden from non-UI clients' `tools/list`, reducing payload from 76,936 to 51,383 bytes; −33.1% vs `v0.8.0` baseline 76,774 bytes).
@@ -95,9 +105,9 @@ If you already run `codex exec --worktree` in a terminal and paste review prompt
 | **4 KB Compact Handoffs** | Raw multi-thousand-line stdout/diff floods the parent model's context window | `quotaSaverMode: true` caps handoff message fields (`lastMessage`, compacted `reviewResult`) to `4,000` chars (`COMPACT_HANDOFF_CHARS`), while task logs and `gitDelta` metadata persist on disk and `codex_status({ taskId, includeDiff: true })` computes an on-demand 32 KiB workspace diff |
 | **Live MCP App Console & Sidebar** | Terminal-only text output; manual `config.toml` edits to switch provider/model | `codex_open_console` + `codex_open_status` provide live worker progress, diff viewer, 1-click model/provider/speed-tier switching, and 0-token polling across 14 `visibility: ["app"]` tools |
 
-## Comparison: Why Codex Conductor `v0.9.0`?
+## Comparison: Why Codex Conductor `v0.10.0`?
 
-| Capability | **Codex Conductor `v0.9.0`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | Direct Codex CLI | Single-Worker MCP Wrappers |
+| Capability | **Codex Conductor `v0.10.0`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | Direct Codex CLI | Single-Worker MCP Wrappers |
 | :--- | :--- | :--- | :--- | :--- |
 | **Native Antigravity Plugin** | Built-in `plugin.json`, `hooks.json` & skills — auto-discovered, zero manual config | Antigravity plugin with supervisor workflow & stealth option | N/A | Manual `mcp_config.json` & rule copy |
 | **Quota-Saver Architecture** | Warm-thread cache reuse + tiered `fastModel` + `4 KB` compact handoffs + capability-filtered `tools/list` (`51,383 B` non-UI) + live `Quota Efficiency` KPI | Focuses on task brief & review oversight | Manual flags | Full context re-sent every turn |
@@ -227,6 +237,7 @@ Run these commands from the cloned repository root. Merge the JSON printed by `-
 | `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS` | `0` | Set `1` (or `true`/`yes`) to list all 33 tools even to clients without the MCP Apps UI extension (for registries/inspectors such as Glama). By default non-UI clients get the 19 core tools |
 | `CODEX_CONDUCTOR_SAVE_DELAY_MS` | `400` | Fixed coalescing window (ms) for non-terminal `state.json` writes; terminal transitions always flush immediately. Set `0` to write synchronously on every `putTask` |
 | `CODEX_CONDUCTOR_LOG_MAX_BYTES` | `2097152` (2 MB) | Maximum byte size per task log (`events.jsonl` / `stderr.log`) before rotating to `.1` |
+| `CODEX_CONDUCTOR_SAVE_DIFF_SNAPSHOTS` | `0` | Opt-in (`1`/`true`/`yes`/`on`) to capture a 32 KiB completion diff snapshot (`tasks/<taskId>/diff-snapshot.json`) before releasing the task write lock; overrides `settings.saveDiffSnapshots` |
 
 ---
 

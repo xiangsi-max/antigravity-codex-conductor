@@ -328,3 +328,27 @@ test("AppServerClient validates provider before spawn (shell-fallback injection 
     await ringClient.close();
   }
 });
+
+test("AppServerClient.close falls back to direct child.kill and logs diagnostic when Windows taskkill fails", async () => {
+  if (process.platform !== "win32") return;
+  let killSignal = null;
+  const fakeChild = {
+    pid: 77777,
+    exitCode: null,
+    signalCode: null,
+    kill(sig) {
+      killSignal = sig;
+      return true;
+    },
+  };
+  const client = new AppServerClient({
+    execFileFn: (_cmd, _args, _opts, cb) => {
+      const err = Object.assign(new Error("Access is denied"), { code: 1 });
+      cb(err, "", "ERROR: Access is denied.");
+    },
+  });
+  client.proc = /** @type {any} */ (fakeChild);
+  await client.close();
+  assert.equal(killSignal, "SIGKILL", "must fall back to direct child.kill when taskkill fails");
+  assert.match(client.getStderrTail(2000), /taskkill failed for pid 77777.*Access is denied/i);
+});

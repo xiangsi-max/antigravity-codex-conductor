@@ -14,11 +14,29 @@ const { createStreamParser, truncateText } = require("./event-parser");
 const { TERMINAL_STATES } = require("./store");
 const { assertProviderName, assertSafeShellFallbackArgs } = require("./validate");
 const { buildSharedContextBlock, normalizeSessionKey } = require("./shared-session");
-const { getGitRoot, snapshotGitWorkspace, computeGitDelta, buildScopedDiff, canonicalPath } = require("./git-audit");
+const {
+  getGitRoot,
+  snapshotGitWorkspace,
+  computeGitDelta,
+  buildScopedDiff,
+  captureTaskDiffSnapshot,
+  capUtf8,
+  canonicalPath,
+  DEFAULT_SNAPSHOT_MAX_BYTES,
+  DIFF_SNAPSHOT_RETENTION_POLICY,
+} = require("./git-audit");
 const { resolveServiceTier } = require("./service-tier");
+const {
+  MAX_STRUCTURED_DIFF_BYTES,
+  capUtf8Bytes,
+  collectStructuredReviewDiff,
+  validateStructuredReviewResult,
+  evaluateReviewAcceptance,
+} = require("./review-engine");
+const { TaskScheduler } = require("./task-scheduler");
+const { acquireWorkspaceLock } = require("./file-lock");
 
 const MAX_TIMELINE_EVENTS = 60;
-const MAX_STRUCTURED_DIFF_BYTES = 120 * 1024;
 const MAX_REWORK_HISTORY_ENTRIES = 20;
 const MAX_REWORK_FEEDBACK_CHARS = 1200;
 const MAX_REWORK_FINDINGS_STORED = 20;
@@ -101,24 +119,6 @@ function appendServiceTierOverride(cliArgs, tierInfo) {
 }
 
 /**
- * Truncate UTF-8 text cleanly by byte budget.
- * @param {string} text
- * @param {number} maxBytes
- */
-function capUtf8Bytes(text, maxBytes) {
-  const buf = Buffer.from(String(text || ""), "utf8");
-  if (buf.length <= maxBytes) {
-    return { text: String(text || ""), truncated: false, totalBytes: buf.length };
-  }
-  const sliced = buf.subarray(0, maxBytes).toString("utf8");
-  return {
-    text: `${sliced}\n\n... [diff truncated at ${maxBytes} of ${buf.length} bytes]`,
-    truncated: true,
-    totalBytes: buf.length,
-  };
-}
-
-/**
  * Async orchestrator managing Codex CLI worker processes, threads, reviews, and fan-in waits.
  */
 class TaskManager extends EventEmitter {
@@ -149,6 +149,15 @@ class TaskManager extends EventEmitter {
     this.execFileFn = opts.execFileFn || execFile;
     this.now = opts.now || Date.now;
     this.maxConcurrent = opts.maxConcurrent || 4;
+    this.scheduler = opts.scheduler || new TaskScheduler({ maxConcurrent: this.maxConcurrent });
+    this.workspaceLockTimeoutMs =
+      typeof opts.workspaceLockTimeoutMs === "number" ? opts.workspaceLockTimeoutMs : undefined;
+    this.enableCrossProcessWorkspaceLock = opts.enableCrossProcessWorkspaceLock !== false;
+    this.snapshotMaxFileBytes =
+      typeof opts.snapshotMaxFileBytes === "number" ? opts.snapshotMaxFileBytes : undefined;
+    this.snapshotMaxBytes =
+      typeof opts.snapshotMaxBytes === "number" ? opts.snapshotMaxBytes : DEFAULT_SNAPSHOT_MAX_BYTES;
+    this.env = opts.env || process.env;
     if (typeof opts.defaultIdleTimeoutMs === "number") {
       this.defaultIdleTimeoutMs = opts.defaultIdleTimeoutMs;
     } else if (process.env.CODEX_IDLE_TIMEOUT_MS !== undefined) {
@@ -175,7 +184,7 @@ class TaskManager extends EventEmitter {
   }
 
   _runningCount() {
-    return Object.values(this.store.tasks).filter((t) => t && t.status === "running").length;
+    return this.scheduler.activeSlotCount();
   }
 
   _resolveThreadId(input) {
@@ -210,8 +219,15 @@ class TaskManager extends EventEmitter {
 
   _resolveEphemeral(explicitEphemeral) {
     if (typeof explicitEphemeral === "boolean") return explicitEphemeral;
-    if (String(process.env.CODEX_EPHEMERAL || "").trim() === "1") return true;
+    if (String(this.env.CODEX_EPHEMERAL || "").trim() === "1") return true;
     return Boolean(this.store.getSettings().defaultEphemeral);
+  }
+
+  _isDiffSnapshotEnabled() {
+    const envRaw = String(this.env.CODEX_CONDUCTOR_SAVE_DIFF_SNAPSHOTS || "").trim().toLowerCase();
+    if (envRaw === "1" || envRaw === "true" || envRaw === "yes") return true;
+    if (envRaw === "0" || envRaw === "false" || envRaw === "no") return false;
+    return Boolean(this.store.getSettings().saveDiffSnapshots);
   }
 
   _resolveEffectiveModel(explicitModel, kind = "exec") {
@@ -332,22 +348,54 @@ class TaskManager extends EventEmitter {
 
     // Prevent explicit keys already bound to a different workspace from leaking or mixing briefs
     let sessionKey = requestedKey;
+    let workspaceKeyMismatch = false;
     if (this.sharedSessions) {
       const existingByKey = this.sharedSessions.getSession(requestedKey);
       const existingCanon =
         existingByKey?.canonicalCwd || (existingByKey?.cwd ? canonicalPath(existingByKey.cwd) : null);
       if (existingByKey && existingCanon && existingCanon !== canonCwd) {
         sessionKey = normalizeSessionKey(cwd);
+        workspaceKeyMismatch = true;
       }
     }
 
+    const REASON_LABELS = {
+      auto_share_disabled: "autoShareSession is disabled",
+      reuse_disabled_by_caller: "reuseSession=false requested by caller",
+      ephemeral_run: "ephemeral mode (--ephemeral) does not reuse threads",
+      worktree_isolation: "isolated worktree (--worktree) starts a fresh thread",
+      auto_approve_enabled: "autoApprove (--approve-for-me) cannot be combined with auto-resume",
+      profile_specified: "explicit CLI profile (-p) starts a fresh thread",
+      output_schema_specified: "structured outputSchema starts a fresh thread",
+      images_attached: "attached images start a fresh thread",
+      previous_thread_auto_approve: "previous bound thread used autoApprove",
+      previous_thread_profile: "previous bound thread used a custom CLI profile",
+      workspace_mismatch: "workspace directory changed from bound thread",
+      sandbox_mismatch: "sandbox policy changed from bound thread",
+      provider_mismatch: "model provider changed from bound thread",
+      no_active_thread: "no compatible warm thread bound for this workspace yet",
+      resume_disallowed: "auto-resume disabled for this invocation",
+    };
+
     if (!settings.autoShareSession) {
+      const contextHeader = args.sessionContext ? buildSharedContextBlock(null, args.sessionContext) : "";
       return {
         sessionKey,
         autoResumeThreadId: null,
-        contextHeader: args.sessionContext ? buildSharedContextBlock(null, args.sessionContext) : "",
+        contextHeader,
+        briefShared: Boolean(contextHeader),
         briefRevision: 0,
         recordSession: false,
+        threadDecision: {
+          mode: "new_thread",
+          outcome: "new_thread",
+          attempted: false,
+          reused: false,
+          resumeSucceeded: null,
+          sourceThreadId: null,
+          reasons: ["auto_share_disabled"],
+          explanation: REASON_LABELS.auto_share_disabled,
+        },
       };
     }
 
@@ -359,6 +407,28 @@ class TaskManager extends EventEmitter {
       this.sharedSessions.upsertBrief(sessionKey, briefPatch);
     }
     const session = this.sharedSessions ? this.sharedSessions.getSession(sessionKey) : null;
+    const hasImages = Array.isArray(args.images) && args.images.length > 0;
+    const reasons = [];
+    if (args.reuseSession === false) reasons.push("reuse_disabled_by_caller");
+    if (ephemeral) reasons.push("ephemeral_run");
+    if (worktree) reasons.push("worktree_isolation");
+    if (autoApprove) reasons.push("auto_approve_enabled");
+    if (args.profile) reasons.push("profile_specified");
+    if (args.outputSchema) reasons.push("output_schema_specified");
+    if (hasImages) reasons.push("images_attached");
+    if (allowResume === false && !autoApprove && !args.profile) reasons.push("resume_disallowed");
+    if (workspaceKeyMismatch) reasons.push("workspace_mismatch");
+
+    if (!this.sharedSessions || !session?.activeThreadId) {
+      if (!workspaceKeyMismatch) reasons.push("no_active_thread");
+    } else {
+      if (session.activeThreadAutoApprove) reasons.push("previous_thread_auto_approve");
+      if (session.activeThreadProfile) reasons.push("previous_thread_profile");
+      if (session.activeThreadCwd !== canonCwd) reasons.push("workspace_mismatch");
+      if (session.activeThreadSandbox !== sandbox) reasons.push("sandbox_mismatch");
+      if ((session.activeThreadProvider || null) !== (provider || null)) reasons.push("provider_mismatch");
+    }
+
     const canReuseThread = Boolean(
       this.sharedSessions &&
         allowResume !== false &&
@@ -384,12 +454,40 @@ class TaskManager extends EventEmitter {
           ? buildSharedContextBlock(session, args.sessionContext, { authoritativeUpdate: briefChangedSinceThread })
           : "")
       : buildSharedContextBlock(session, args.sessionContext);
+    const briefShared = Boolean(contextHeader || (session && (session.goal || (session.decisions && session.decisions.length) || (session.constraints && session.constraints.length))));
+    const uniqueReasons = Array.from(new Set(reasons));
+    const threadDecision = canReuseThread
+      ? {
+          mode: "auto_reuse",
+          outcome: "reused",
+          attempted: true,
+          reused: true,
+          resumeSucceeded: null,
+          sourceThreadId: session.activeThreadId,
+          reasons: [],
+          explanation: `Resuming compatible warm thread ${session.activeThreadId} (same workspace, sandbox=${sandbox}, provider=${provider || "default"}).`,
+        }
+      : {
+          mode: "new_thread",
+          outcome: "new_thread",
+          attempted: false,
+          reused: false,
+          resumeSucceeded: null,
+          sourceThreadId: null,
+          reasons: uniqueReasons.length > 0 ? uniqueReasons : ["no_active_thread"],
+          explanation: (uniqueReasons.length > 0 ? uniqueReasons : ["no_active_thread"])
+            .map((code) => REASON_LABELS[code] || code)
+            .join("; "),
+        };
+
     return {
       sessionKey,
       autoResumeThreadId: canReuseThread ? session.activeThreadId : null,
       contextHeader,
+      briefShared,
       briefRevision: briefRev,
       recordSession: true,
+      threadDecision,
     };
   }
 
@@ -506,7 +604,9 @@ class TaskManager extends EventEmitter {
       serviceTierWarning: tierInfo.warning,
       provider: route.provider.id,
       sessionKey: ctxPrep.sessionKey,
+      briefShared: Boolean(ctxPrep.briefShared),
       reusedSession: false,
+      threadDecision: ctxPrep.threadDecision || null,
       compactMode: Boolean(settings.quotaSaverMode),
       savedHandoffChars: 0,
       status: "running",
@@ -790,7 +890,9 @@ class TaskManager extends EventEmitter {
       parentTaskId: null,
       parentThreadId: ctxPrep.autoResumeThreadId || null,
       sessionKey: ctxPrep.sessionKey,
+      briefShared: Boolean(ctxPrep.briefShared),
       reusedSession: Boolean(ctxPrep.autoResumeThreadId),
+      threadDecision: ctxPrep.threadDecision,
       bindThread: Boolean(ctxPrep.recordSession && !ephemeral && !roleCfg.worktree && !args.profile),
       recordSession: Boolean(ctxPrep.recordSession),
       profile: args.profile ? String(args.profile) : null,
@@ -969,13 +1071,13 @@ class TaskManager extends EventEmitter {
     const effectiveEffort = this._resolveEffectiveEffort(args.reasoningEffort);
     const tierInfo = await this._resolveEffectiveServiceTier(args.serviceTier, { model: effectiveModel, provider: effectiveProvider });
     const taskId = this._newTaskId();
-    const taskDir = this.store.ensureTaskDir(taskId);
-    const lastMessagePath = path.join(taskDir, "last-message.txt");
     if (mode === "structured") {
       const diffPayload = await this._collectGitDiffForReview(cwd, {
         baseBranch: args.baseBranch,
         commitSha: args.commitSha,
       });
+      const taskDir = this.store.ensureTaskDir(taskId);
+      const lastMessagePath = path.join(taskDir, "last-message.txt");
       const schemaPath = path.join(taskDir, "review-schema.json");
       fs.writeFileSync(schemaPath, JSON.stringify(STRUCTURED_REVIEW_SCHEMA, null, 2), "utf8");
 
@@ -983,7 +1085,13 @@ class TaskManager extends EventEmitter {
         "[Role: Independent Cross-Model Code Reviewer]",
         "Review the repository changes below critically for bugs, security risks, edge cases, contract mismatches, and missing tests.",
         "Return structured JSON strictly conforming to the output schema. Only cite files/lines actually present in the diff or repository.",
+        `[Review Scope]\n${diffPayload.scope}`,
       ];
+      if (diffPayload.coverage && !diffPayload.coverage.complete && diffPayload.coverage.warning) {
+        promptParts.push(
+          `[Review Coverage Warning]\n${diffPayload.coverage.warning}\nDo not assume unshown or untracked code is defect-free.`
+        );
+      }
       if (customPrompt) {
         promptParts.push(`[Focus Instructions]\n${customPrompt}`);
       }
@@ -1013,38 +1121,59 @@ class TaskManager extends EventEmitter {
       appendServiceTierOverride(cliArgs, tierInfo);
       cliArgs.push("-");
 
-      return this._spawnTask({
-        taskId,
-        kind: "review",
-        role: "reviewer",
-        roleLabel: "Structured Review",
-        title: args.title || "Structured Cross-Model Review",
-        promptSummary: truncateText(args.prompt || `Structured review (${diffPayload.scope})`, 300),
-        cwd,
-        sandbox: "read-only",
-        autoApprove: false,
-        worktree: false,
-        ephemeral: Boolean(effectiveEphemeral),
-        model: effectiveModel || null,
-        reasoningEffort: effectiveEffort || null,
-        serviceTier: tierInfo.effectiveTier,
-        requestedServiceTier: tierInfo.requestedTier,
-        serviceTierDegraded: tierInfo.degraded,
-        serviceTierWarning: tierInfo.warning,
-        provider: effectiveProvider || null,
-        sessionKey: normalizeSessionKey(args.sessionKey || cwd),
-        recordSession: Boolean(this.store.getSettings().autoShareSession),
-        bindThread: false,
-        parentTaskId: null,
-        parentThreadId: null,
-        lastMessagePath,
-        outputSchemaPath: schemaPath,
-        cliArgs,
-        stdinText: promptParts.join("\n\n"),
-        structuredReview: true,
-        idleTimeoutMs: args.idleTimeoutMs,
-      });
+      try {
+        return await this._spawnTask({
+          taskId,
+          kind: "review",
+          role: "reviewer",
+          roleLabel: "Structured Review",
+          title: args.title || "Structured Cross-Model Review",
+          promptSummary: truncateText(args.prompt || `Structured review (${diffPayload.scope})`, 300),
+          cwd,
+          sandbox: "read-only",
+          autoApprove: false,
+          worktree: false,
+          ephemeral: Boolean(effectiveEphemeral),
+          model: effectiveModel || null,
+          reasoningEffort: effectiveEffort || null,
+          serviceTier: tierInfo.effectiveTier,
+          requestedServiceTier: tierInfo.requestedTier,
+          serviceTierDegraded: tierInfo.degraded,
+          serviceTierWarning: tierInfo.warning,
+          provider: effectiveProvider || null,
+          sessionKey: normalizeSessionKey(args.sessionKey || cwd),
+          recordSession: Boolean(this.store.getSettings().autoShareSession),
+          bindThread: false,
+          parentTaskId: null,
+          parentThreadId: null,
+          lastMessagePath,
+          outputSchemaPath: schemaPath,
+          cliArgs,
+          stdinText: promptParts.join("\n\n"),
+          structuredReview: true,
+          reviewCoverage: diffPayload.coverage,
+          idleTimeoutMs: args.idleTimeoutMs,
+        });
+      } catch (spawnErr) {
+        // Clean up temporary schema file if review could not start (e.g. capacity full)
+        try {
+          fs.rmSync(schemaPath, { force: true });
+        } catch {
+          // Ignore cleanup failure
+        }
+        if (!this.store.getTask(taskId)) {
+          try {
+            fs.rmSync(taskDir, { recursive: true, force: true });
+          } catch {
+            // Ignore cleanup failure
+          }
+        }
+        throw spawnErr;
+      }
     }
+
+    const taskDir = this.store.ensureTaskDir(taskId);
+    const lastMessagePath = path.join(taskDir, "last-message.txt");
 
     // Native `codex exec review` (uncommitted | base | commit)
     const cliArgs = ["exec", "review", "--json", "-o", lastMessagePath];
@@ -1124,6 +1253,15 @@ class TaskManager extends EventEmitter {
     const reviewTaskId = args.reviewTaskId ? String(args.reviewTaskId).trim() : "";
     const reviewTask = reviewTaskId ? this.store.getTask(reviewTaskId) : null;
     if (reviewTaskId && !reviewTask) throw new Error(`Review task not found: ${reviewTaskId}`);
+    if (
+      reviewTask &&
+      reviewTask.structuredReview &&
+      (reviewTask.status !== "completed" || !reviewTask.reviewResult)
+    ) {
+      throw new Error(
+        `Review task ${reviewTaskId} did not produce a valid structured review result (status=${reviewTask.status}) and cannot be used for rework.`
+      );
+    }
     const rawFindings = Array.isArray(args.findings)
       ? args.findings
       : Array.isArray(reviewTask?.reviewResult?.findings) ? reviewTask.reviewResult.findings : [];
@@ -1306,6 +1444,18 @@ class TaskManager extends EventEmitter {
           serviceTierWarning: tierInfo.warning,
           provider: effectiveProvider || null,
           sessionKey: scopedSessionKey,
+          briefShared: false,
+          reusedSession: true,
+          threadDecision: {
+            mode: "explicit_rework",
+            outcome: "reused",
+            attempted: true,
+            reused: true,
+            resumeSucceeded: null,
+            sourceThreadId: freshSource.codexThreadId,
+            reasons: ["explicit_rework"],
+            explanation: `Explicit acceptance rework resumes source thread ${freshSource.codexThreadId} in its original workspace.`,
+          },
           recordSession: Boolean(settings.autoShareSession),
           bindThread: false,
           parentTaskId: freshSource.taskId,
@@ -1394,41 +1544,17 @@ class TaskManager extends EventEmitter {
   }
 
   async _collectGitDiffForReview(cwd, { baseBranch, commitSha }) {
-    let scope = "uncommitted";
-    const statusRes = await runGit(cwd, ["status", "--short"], this.execFileFn);
-    let diffRaw = "";
-    if (commitSha) {
-      scope = `commit:${commitSha}`;
-      const r = await runGit(cwd, ["show", "--no-color", commitSha], this.execFileFn);
-      diffRaw = r.ok ? r.stdout : r.stderr;
-    } else if (baseBranch) {
-      scope = `base:${baseBranch}`;
-      const r = await runGit(cwd, ["diff", "--no-color", `${baseBranch}...HEAD`], this.execFileFn);
-      diffRaw = r.ok ? r.stdout : r.stderr;
-    } else {
-      const headDiff = await runGit(cwd, ["diff", "--no-color", "HEAD"], this.execFileFn);
-      if (headDiff.ok && headDiff.stdout.trim()) {
-        diffRaw = headDiff.stdout;
-      } else {
-        const unstaged = await runGit(cwd, ["diff", "--no-color"], this.execFileFn);
-        const staged = await runGit(cwd, ["diff", "--cached", "--no-color"], this.execFileFn);
-        diffRaw = [staged.stdout, unstaged.stdout].filter(Boolean).join("\n");
-      }
-    }
-
-    const capped = capUtf8Bytes(diffRaw, MAX_STRUCTURED_DIFF_BYTES);
-    return {
-      scope,
-      statusText: statusRes.ok ? statusRes.stdout.trim() : "",
-      diffText: capped.text,
-      truncated: capped.truncated,
-    };
+    return collectStructuredReviewDiff(
+      cwd,
+      { baseBranch, commitSha, maxBytes: MAX_STRUCTURED_DIFF_BYTES },
+      this.execFileFn
+    );
   }
 
   /**
    * Internal spawner shared across dispatch / resume / fork / review.
-   * Supports per-Git-root write locks for non-worktree edits, pre/post git delta audit,
-   * live semantic phase tracking, and activity-based idle timeouts.
+   * Delegates unified concurrency slots, per-Git-root FIFO write locks, and cancel/launch
+   * coordination to `TaskScheduler`.
    * @param {Record<string, any>} cfg
    */
   async _spawnTask(cfg) {
@@ -1439,316 +1565,411 @@ class TaskManager extends EventEmitter {
 
     const needsWriteLock = cfg.sandbox !== "read-only" && !cfg.worktree;
     const gitRoot = await getGitRoot(cfg.cwd, this.execFileFn);
+    const rawLockRoot = canonicalPath(gitRoot || path.resolve(cfg.cwd));
     const lockKey = needsWriteLock
-      ? (gitRoot || path.resolve(cfg.cwd)).toLowerCase()
+      ? process.platform === "win32"
+        ? rawLockRoot.toLowerCase()
+        : rawLockRoot
       : "";
 
-    if (!lockKey && this._runningCount() >= this.maxConcurrent) {
-      throw new Error(
-        `Max concurrent Codex workers (${this.maxConcurrent}) reached. Wait for or cancel an active task first.`
-      );
-    }
+    const buildInitialTask = ({ queued }) => {
+      const nowIso = new Date(this.now()).toISOString();
+      const task = {
+        taskId: cfg.taskId,
+        kind: cfg.kind,
+        role: cfg.role,
+        roleLabel: cfg.roleLabel,
+        title: cfg.title,
+        promptSummary: cfg.promptSummary,
+        status: queued ? "queued" : "running",
+        phase: queued ? "queued" : "connecting",
+        cwd: cfg.cwd,
+        worktreePath: null,
+        sandbox: cfg.sandbox,
+        autoApprove: cfg.autoApprove,
+        worktree: cfg.worktree,
+        ephemeral: Boolean(cfg.ephemeral),
+        model: cfg.model,
+        reasoningEffort: cfg.reasoningEffort || null,
+        serviceTier: cfg.serviceTier || null,
+        requestedServiceTier: cfg.requestedServiceTier || null,
+        serviceTierDegraded: Boolean(cfg.serviceTierDegraded),
+        serviceTierWarning: cfg.serviceTierWarning || null,
+        reworkRootTaskId: cfg.reworkRootTaskId || null,
+        reworkRound: typeof cfg.reworkRound === "number" ? cfg.reworkRound : 0,
+        reworkFeedback: cfg.reworkFeedback || null,
+        reworkFindings: Array.isArray(cfg.reworkFindings) ? cfg.reworkFindings : [],
+        reworkSourceReviewTaskId: cfg.reworkSourceReviewTaskId || null,
+        reworkHistory: Array.isArray(cfg.reworkHistory) ? cfg.reworkHistory : [],
+        provider: cfg.provider || null,
+        sessionKey: cfg.sessionKey || null,
+        briefShared: Boolean(cfg.briefShared),
+        reusedSession: Boolean(cfg.reusedSession),
+        threadDecision: cfg.threadDecision ? { ...cfg.threadDecision } : null,
+        compactMode: Boolean(cfg.compactMode),
+        savedHandoffChars: 0,
+        codexThreadId: null,
+        parentTaskId: cfg.parentTaskId,
+        parentThreadId: cfg.parentThreadId,
+        pid: null,
+        serverPid: process.pid,
+        exitCode: null,
+        createdAt: nowIso,
+        startedAt: queued ? null : nowIso,
+        updatedAt: nowIso,
+        finishedAt: null,
+        lastMessagePath: cfg.lastMessagePath,
+        outputSchemaPath: cfg.outputSchemaPath || null,
+        structuredReview: Boolean(cfg.structuredReview),
+        reviewCoverage: cfg.reviewCoverage || null,
+        reviewAcceptance: null,
+        reviewResult: null,
+        lastMessage: "",
+        usage: null,
+        filesChanged: [],
+        gitDelta: null,
+        diffSnapshotMeta: null,
+        commandsRunCount: 0,
+        eventsCount: 0,
+        recentEvents: [],
+        error: null,
+      };
 
-    const nowIso = new Date(this.now()).toISOString();
-    const task = {
-      taskId: cfg.taskId,
-      kind: cfg.kind,
-      role: cfg.role,
-      roleLabel: cfg.roleLabel,
-      title: cfg.title,
-      promptSummary: cfg.promptSummary,
-      status: lockKey ? "queued" : "running",
-      phase: lockKey ? "queued" : "connecting",
-      cwd: cfg.cwd,
-      worktreePath: null,
-      sandbox: cfg.sandbox,
-      autoApprove: cfg.autoApprove,
-      worktree: cfg.worktree,
-      ephemeral: Boolean(cfg.ephemeral),
-      model: cfg.model,
-      reasoningEffort: cfg.reasoningEffort || null,
-      serviceTier: cfg.serviceTier || null,
-      requestedServiceTier: cfg.requestedServiceTier || null,
-      serviceTierDegraded: Boolean(cfg.serviceTierDegraded),
-      serviceTierWarning: cfg.serviceTierWarning || null,
-      reworkRootTaskId: cfg.reworkRootTaskId || null,
-      reworkRound: typeof cfg.reworkRound === "number" ? cfg.reworkRound : 0,
-      reworkFeedback: cfg.reworkFeedback || null,
-      reworkFindings: Array.isArray(cfg.reworkFindings) ? cfg.reworkFindings : [],
-      reworkSourceReviewTaskId: cfg.reworkSourceReviewTaskId || null,
-      reworkHistory: Array.isArray(cfg.reworkHistory) ? cfg.reworkHistory : [],
-      provider: cfg.provider || null,
-      sessionKey: cfg.sessionKey || null,
-      reusedSession: Boolean(cfg.reusedSession),
-      compactMode: Boolean(cfg.compactMode),
-      savedHandoffChars: 0,
-      codexThreadId: null,
-      parentTaskId: cfg.parentTaskId,
-      parentThreadId: cfg.parentThreadId,
-      pid: null,
-      serverPid: process.pid,
-      exitCode: null,
-      createdAt: nowIso,
-      startedAt: lockKey ? null : nowIso,
-      updatedAt: nowIso,
-      finishedAt: null,
-      lastMessagePath: cfg.lastMessagePath,
-      outputSchemaPath: cfg.outputSchemaPath || null,
-      structuredReview: Boolean(cfg.structuredReview),
-      reviewResult: null,
-      lastMessage: "",
-      usage: null,
-      filesChanged: [],
-      gitDelta: null,
-      commandsRunCount: 0,
-      eventsCount: 0,
-      recentEvents: [],
-      error: null,
+      if (cfg.serviceTierWarning) {
+        const warningEvent = { ts: nowIso, kind: "warning", text: cfg.serviceTierWarning };
+        task.eventsCount += 1;
+        task.recentEvents.push(warningEvent);
+        this._safeAppendEvent(task.taskId, warningEvent);
+      }
+
+      this._safePersistTask(task);
+      this.emit("task_updated", task);
+      return task;
     };
 
-    if (cfg.serviceTierWarning) {
-      const warningEvent = { ts: nowIso, kind: "warning", text: cfg.serviceTierWarning };
-      task.eventsCount += 1;
-      task.recentEvents.push(warningEvent);
-      this._safeAppendEvent(task.taskId, warningEvent);
-    }
+    const failTask = (err) => {
+      const cur = this.store.getTask(cfg.taskId);
+      if (!cur || TERMINAL_STATES.has(cur.status)) return;
+      cur.status = "failed";
+      cur.phase = "failed";
+      cur.error = err && /** @type {any} */ (err).message ? /** @type {any} */ (err).message : String(err);
+      cur.finishedAt = new Date(this.now()).toISOString();
+      cur.updatedAt = cur.finishedAt;
+      if (cur.structuredReview) {
+        cur.reviewResult = null;
+        cur.reviewAcceptance = evaluateReviewAcceptance(null, cur.reviewCoverage);
+      }
+      this._syncReworkHistoryStatus(cur);
+      this._safePersistTask(cur, { commit: true });
+      this.emit("task_updated", cur);
+    };
 
-    this._safePersistTask(task);
-    this.emit("task_updated", task);
-
-    const launchInsideLock = () =>
-      new Promise((resolveLaunch, rejectLaunch) => {
-        const execute = async () => {
-          const cur = this.store.getTask(task.taskId);
-          if (!cur || cur.status === "cancelled") {
-            resolveLaunch(cur || task);
-            return;
-          }
-
-          if (this._runningCount() >= this.maxConcurrent) {
-            const errMsg = `Max concurrent Codex workers (${this.maxConcurrent}) reached. Wait for or cancel an active task first.`;
-            cur.status = "failed";
-            cur.phase = "failed";
-            cur.error = errMsg;
-            cur.finishedAt = new Date(this.now()).toISOString();
-            cur.updatedAt = cur.finishedAt;
-            this._syncReworkHistoryStatus(cur);
-            this._safePersistTask(cur, { commit: true });
-            this.emit("task_updated", cur);
-            this.emit("task_finished", cur);
-            rejectLaunch(new Error(errMsg));
-            return;
-          }
-
-          const beforeSnap = await snapshotGitWorkspace(cfg.cwd, this.execFileFn);
-
-          const startIso = new Date(this.now()).toISOString();
-          cur.status = "running";
-          cur.phase = "connecting";
-          cur.startedAt = startIso;
-          cur.updatedAt = startIso;
-
-          const fullArgs = [...(binary.spawnPrefixArgs || []), ...cfg.cliArgs];
-          let child;
-          try {
-            if (binary.needsShellFallback) {
-              assertSafeShellFallbackArgs(cfg.cliArgs);
-            }
-            child = this.spawnFn(binary.spawnCommand, fullArgs, {
-              cwd: cfg.cwd,
-              env: mergeLocalNoProxy(process.env),
-              stdio: ["pipe", "pipe", "pipe"],
-              windowsHide: true,
-            });
-          } catch (spawnErr) {
-            cur.status = "failed";
-            cur.phase = "failed";
-            cur.error = spawnErr && /** @type {any} */ (spawnErr).message ? /** @type {any} */ (spawnErr).message : String(spawnErr);
-            cur.finishedAt = new Date(this.now()).toISOString();
-            cur.updatedAt = cur.finishedAt;
-            this._syncReworkHistoryStatus(cur);
-            this._safePersistTask(cur, { commit: true });
-            this.emit("task_updated", cur);
-            this.emit("task_finished", cur);
-            rejectLaunch(spawnErr);
-            return;
-          }
-
-          cur.pid = child.pid || null;
-          this._syncReworkHistoryStatus(cur);
-          this._safePersistTask(cur);
-          this.processes.set(task.taskId, child);
-          this.emit("task_updated", cur);
-          resolveLaunch(this.store.getTask(task.taskId));
-
-          if (child.stdin) {
-            if (cfg.stdinText) {
-              child.stdin.write(cfg.stdinText, "utf8");
-            }
-            child.stdin.end();
-          }
-
-          const idleMs =
-            typeof cfg.idleTimeoutMs === "number" && Number.isFinite(cfg.idleTimeoutMs)
-              ? Math.max(0, cfg.idleTimeoutMs)
-              : this.defaultIdleTimeoutMs;
-          /** @type {NodeJS.Timeout | null} */
-          let idleTimer = null;
-          let idleTimedOut = false;
-
-          const clearIdleTimer = () => {
-            if (idleTimer) {
-              clearTimeout(idleTimer);
-              idleTimer = null;
-            }
-          };
-
-          const resetIdleTimer = () => {
-            clearIdleTimer();
-            if (idleMs <= 0) return;
-            idleTimer = setTimeout(() => {
-              const latest = this.store.getTask(task.taskId);
-              if (!latest || TERMINAL_STATES.has(latest.status)) return;
-              idleTimedOut = true;
-              latest.error = `Codex worker timed out after ${idleMs}ms of inactivity.`;
-              this._safePersistTask(latest);
-              if (child.pid) {
-                void this._killProcessTree(child.pid, child);
+    return this.scheduler.schedule({
+      taskId: cfg.taskId,
+      lockKey,
+      onCreate: buildInitialTask,
+      onCapacityRejected: () => {
+        if (this.store.tasks && Object.prototype.hasOwnProperty.call(this.store.tasks, cfg.taskId)) {
+          delete this.store.tasks[cfg.taskId];
+          this.store._dirtyTaskIds?.delete?.(cfg.taskId);
+          this.store._persistedStatus?.delete?.(cfg.taskId);
+        }
+      },
+      getTask: () => this.store.getTask(cfg.taskId),
+      acquireExternalLock:
+        needsWriteLock && this.enableCrossProcessWorkspaceLock
+          ? async (ctx) => {
+              if (ctx.isCancelled()) return null;
+              const workspaceLock = await acquireWorkspaceLock(cfg.cwd, {
+                taskId: cfg.taskId,
+                execFileFn: this.execFileFn,
+                timeoutMs: this.workspaceLockTimeoutMs,
+                now: this.now,
+                isCancelled: ctx.isCancelled,
+                onCancel: ctx.onCancel,
+                onContended: () => ctx.onWaitingExternalLock(),
+              });
+              if (!workspaceLock.acquired || ctx.isCancelled()) {
+                try { workspaceLock.release(); } catch {}
+                return null;
               }
-            }, idleMs);
-          };
-
-          resetIdleTimer();
-
-          const seenFiles = new Set();
-          const parser = createStreamParser((evt) => {
-            if (!evt) return;
-            const current = this.store.getTask(task.taskId);
-            if (!current) return;
-
-            const timestamp = new Date(this.now()).toISOString();
-            const stamped = Object.assign({ ts: timestamp }, evt);
-            this._safeAppendEvent(task.taskId, stamped);
-
-            if (evt.threadId && !current.codexThreadId) {
-              current.codexThreadId = evt.threadId;
+              return workspaceLock;
             }
-            if (evt.worktreePath && !current.worktreePath) {
-              current.worktreePath = evt.worktreePath;
+          : undefined,
+      releaseExternalLock: (workspaceLock) => {
+        if (workspaceLock && typeof workspaceLock.release === "function") {
+          workspaceLock.release();
+        }
+      },
+      onExternalLockWait: () => {
+        const cur = this.store.getTask(cfg.taskId);
+        if (!cur || TERMINAL_STATES.has(cur.status)) return;
+        cur.status = "queued";
+        cur.phase = "queued";
+        cur.updatedAt = new Date(this.now()).toISOString();
+        this._safePersistTask(cur);
+        this.emit("task_updated", cur);
+      },
+      prepare: async (ctx) => {
+        if (ctx.isCancelled()) return { beforeSnap: null, captureDiffSnapshot: false };
+        const capturePreexistingBaselines = this._isDiffSnapshotEnabled();
+        const beforeSnap = await snapshotGitWorkspace(cfg.cwd, this.execFileFn, {
+          capturePreexistingBaselines,
+        });
+        return { beforeSnap, captureDiffSnapshot: capturePreexistingBaselines };
+      },
+      onPrepareError: failTask,
+      onLaunchError: failTask,
+      onEmitFinished: () => {
+        const finalTask = this.store.getTask(cfg.taskId);
+        if (finalTask) this.emit("task_finished", finalTask);
+      },
+      launch: (prepResult) => {
+        const beforeSnap = prepResult ? prepResult.beforeSnap : null;
+        const cur = this.store.getTask(cfg.taskId);
+        if (!cur || TERMINAL_STATES.has(cur.status)) {
+          return { child: null, run: async () => {} };
+        }
+
+        const startIso = new Date(this.now()).toISOString();
+        cur.status = "running";
+        cur.phase = "connecting";
+        cur.startedAt = startIso;
+        cur.updatedAt = startIso;
+
+        const fullArgs = [...(binary.spawnPrefixArgs || []), ...cfg.cliArgs];
+        if (binary.needsShellFallback) {
+          assertSafeShellFallbackArgs(cfg.cliArgs);
+        }
+        const child = this.spawnFn(binary.spawnCommand, fullArgs, {
+          cwd: cfg.cwd,
+          env: mergeLocalNoProxy(process.env),
+          stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
+        });
+
+        cur.pid = child.pid || null;
+        this._syncReworkHistoryStatus(cur);
+        this._safePersistTask(cur);
+        this.processes.set(cfg.taskId, child);
+        this.emit("task_updated", cur);
+
+        if (child.stdin) {
+          if (cfg.stdinText) {
+            child.stdin.write(cfg.stdinText, "utf8");
+          }
+          child.stdin.end();
+        }
+
+        const idleMs =
+          typeof cfg.idleTimeoutMs === "number" && Number.isFinite(cfg.idleTimeoutMs)
+            ? Math.max(0, cfg.idleTimeoutMs)
+            : this.defaultIdleTimeoutMs;
+        /** @type {NodeJS.Timeout | null} */
+        let idleTimer = null;
+        let idleTimedOut = false;
+
+        const clearIdleTimer = () => {
+          if (idleTimer) {
+            clearTimeout(idleTimer);
+            idleTimer = null;
+          }
+        };
+
+        const resetIdleTimer = () => {
+          clearIdleTimer();
+          if (idleMs <= 0) return;
+          idleTimer = setTimeout(() => {
+            const latest = this.store.getTask(cfg.taskId);
+            if (!latest || TERMINAL_STATES.has(latest.status)) return;
+            idleTimedOut = true;
+            latest.error = `Codex worker timed out after ${idleMs}ms of inactivity.`;
+            this._safePersistTask(latest);
+            if (child.pid) {
+              void this._killProcessTree(child.pid, child);
             }
-            if (evt.usage) {
-              current.usage = evt.usage;
-            }
-            if (evt.kind === "turn_started" || evt.kind === "reasoning") {
-              current.phase = "thinking";
-            } else if (evt.kind === "file_change") {
-              current.phase = "coding";
-            } else if (evt.kind === "command_execution") {
-              current.phase = evt.status === "completed" ? "thinking" : "executing";
-              if (evt.status === "completed") current.commandsRunCount += 1;
-            }
-            if (evt.kind === "file_change" && Array.isArray(evt.files)) {
-              for (const f of evt.files) {
-                if (f.path && !seenFiles.has(f.path)) {
-                  seenFiles.add(f.path);
-                  current.filesChanged.push(f);
-                }
+          }, idleMs);
+          if (idleTimer && typeof idleTimer.unref === "function") idleTimer.unref();
+        };
+
+        resetIdleTimer();
+
+        const seenFiles = new Set();
+        const parser = createStreamParser((evt) => {
+          if (!evt) return;
+          const current = this.store.getTask(cfg.taskId);
+          if (!current || TERMINAL_STATES.has(current.status)) return;
+
+          const timestamp = new Date(this.now()).toISOString();
+          const stamped = Object.assign({ ts: timestamp }, evt);
+          this._safeAppendEvent(cfg.taskId, stamped);
+
+          if (evt.threadId && !current.codexThreadId) {
+            current.codexThreadId = evt.threadId;
+          }
+          if (evt.worktreePath && !current.worktreePath) {
+            current.worktreePath = evt.worktreePath;
+          }
+          if (evt.usage) {
+            current.usage = evt.usage;
+          }
+          if (evt.kind === "turn_started" || evt.kind === "reasoning") {
+            current.phase = "thinking";
+          } else if (evt.kind === "file_change") {
+            current.phase = "coding";
+          } else if (evt.kind === "command_execution") {
+            current.phase = evt.status === "completed" ? "thinking" : "executing";
+            if (evt.status === "completed") current.commandsRunCount += 1;
+          }
+          if (evt.kind === "file_change" && Array.isArray(evt.files)) {
+            for (const f of evt.files) {
+              if (f.path && !seenFiles.has(f.path)) {
+                seenFiles.add(f.path);
+                current.filesChanged.push(f);
               }
             }
-            if (evt.kind === "agent_message" && evt.text) {
-              current.lastMessage = evt.text;
-            }
+          }
+          if (evt.kind === "agent_message" && evt.text) {
+            current.lastMessage = evt.text;
+          }
 
-            current.eventsCount += 1;
-            current.recentEvents.push(stamped);
-            if (current.recentEvents.length > MAX_TIMELINE_EVENTS) {
-              current.recentEvents = current.recentEvents.slice(-MAX_TIMELINE_EVENTS);
-            }
-            current.updatedAt = timestamp;
-            this._safePersistTask(current);
-            this.emit("task_updated", current);
+          current.eventsCount += 1;
+          current.recentEvents.push(stamped);
+          if (current.recentEvents.length > MAX_TIMELINE_EVENTS) {
+            current.recentEvents = current.recentEvents.slice(-MAX_TIMELINE_EVENTS);
+          }
+          current.updatedAt = timestamp;
+          this._safePersistTask(current);
+          this.emit("task_updated", current);
+        });
+
+        const stderrDecoder = new StringDecoder("utf8");
+        if (child.stdout) {
+          child.stdout.on("data", (chunk) => {
+            resetIdleTimer();
+            parser.push(chunk);
           });
+        }
+        if (child.stderr) {
+          child.stderr.on("data", (chunk) => {
+            resetIdleTimer();
+            const text = Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk);
+            if (text) this._safeAppendStderr(cfg.taskId, text);
+          });
+        }
 
-          const stderrDecoder = new StringDecoder("utf8");
-          if (child.stdout) {
-            child.stdout.on("data", (chunk) => {
-              resetIdleTimer();
-              parser.push(chunk);
-            });
-          }
-          if (child.stderr) {
-            child.stderr.on("data", (chunk) => {
-              resetIdleTimer();
-              const text = Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk);
-              if (text) this._safeAppendStderr(task.taskId, text);
-            });
-          }
-
-          await new Promise((resolveFinish) => {
-            let finalized = false;
-            const finalize = async (code, signal, spawnErr) => {
-              if (finalized) return;
-              finalized = true;
+        const runPromise = new Promise((resolveFinish) => {
+          let finalized = false;
+          const finalize = async (code, signal, spawnErr) => {
+            if (finalized) return;
+            finalized = true;
+            try {
+              clearIdleTimer();
               try {
-                clearIdleTimer();
-                try {
-                  parser.flush();
-                } catch {
-                  // Non-fatal if flushing trailing stream buffer fails during finalization
-                }
-                const trailingStderr = stderrDecoder.end();
-                if (trailingStderr) {
-                  this._safeAppendStderr(task.taskId, trailingStderr);
-                }
-                this.processes.delete(task.taskId);
+                parser.flush();
+              } catch {
+                // Non-fatal if flushing trailing stream buffer fails during finalization
+              }
+              const trailingStderr = stderrDecoder.end();
+              if (trailingStderr) {
+                this._safeAppendStderr(cfg.taskId, trailingStderr);
+              }
+              this.processes.delete(cfg.taskId);
 
-                const current = this.store.getTask(task.taskId);
-                if (!current) {
-                  return;
-                }
+              const current = this.store.getTask(cfg.taskId);
+              if (!current) {
+                return;
+              }
 
-                const endIso = new Date(this.now()).toISOString();
-                if (current.status !== "cancelled") {
-                  if (idleTimedOut) {
-                    current.status = "failed";
-                  } else if (spawnErr) {
-                    current.status = "failed";
-                    current.error = spawnErr.message || String(spawnErr);
-                  } else if (code === 0) {
-                    current.status = "completed";
+              const endIso = new Date(this.now()).toISOString();
+              const alreadyCancelled = current.status === "cancelled";
+              let nextStatus = current.status;
+              let nextError = current.error;
+              if (!alreadyCancelled) {
+                if (idleTimedOut) {
+                  nextStatus = "failed";
+                } else if (spawnErr) {
+                  nextStatus = "failed";
+                  nextError = spawnErr.message || String(spawnErr);
+                } else if (code === 0) {
+                  nextStatus = "completed";
+                } else {
+                  nextStatus = "failed";
+                  const stderrTail = this.store.readStderr(cfg.taskId, 800);
+                  nextError =
+                    stderrTail || `Codex exited with code ${code}${signal ? ` (signal ${signal})` : ""}`;
+                }
+              }
+
+              const fileMsg = this.store.readLastMessage(cfg.taskId);
+              if (fileMsg && !alreadyCancelled) {
+                current.lastMessage = fileMsg;
+              }
+
+              if (current.structuredReview) {
+                if (nextStatus === "completed") {
+                  const validation = validateStructuredReviewResult(current.lastMessage);
+                  if (!validation.ok) {
+                    nextStatus = "failed";
+                    nextError = validation.error;
+                    current.reviewResult = null;
+                    current.reviewAcceptance = evaluateReviewAcceptance(null, current.reviewCoverage);
                   } else {
-                    current.status = "failed";
-                    const stderrTail = this.store.readStderr(task.taskId, 800);
-                    current.error =
-                      stderrTail || `Codex exited with code ${code}${signal ? ` (signal ${signal})` : ""}`;
+                    current.reviewResult = validation.value;
+                    current.reviewAcceptance = evaluateReviewAcceptance(current.reviewResult, current.reviewCoverage);
                   }
+                } else {
+                  current.reviewResult = null;
+                  current.reviewAcceptance = evaluateReviewAcceptance(null, current.reviewCoverage);
                 }
-                current.phase = current.status;
-                current.exitCode = typeof code === "number" ? code : null;
-                current.finishedAt = current.finishedAt || endIso;
-                current.updatedAt = endIso;
-                this._syncReworkHistoryStatus(current);
+              }
 
-                const fileMsg = this.store.readLastMessage(task.taskId);
-                if (fileMsg) {
-                  current.lastMessage = fileMsg;
+              const missingWorktreeReason = current.worktree
+                ? !current.worktreePath
+                  ? {
+                      code: "worktree_unavailable",
+                      message:
+                        "Task ran in an isolated worktree whose path was not captured; skipping main-workspace delta and snapshot fallback.",
+                    }
+                  : !fs.existsSync(current.worktreePath)
+                    ? {
+                        code: "worktree_deleted",
+                        message: `Isolated worktree directory no longer exists (${current.worktreePath}); skipping main-workspace delta and snapshot fallback.`,
+                      }
+                    : null
+                : null;
+
+              const shouldSaveSnapshot = Boolean(prepResult?.captureDiffSnapshot || this._isDiffSnapshotEnabled());
+
+              if (missingWorktreeReason) {
+                current.gitDelta = {
+                  available: false,
+                  reason: missingWorktreeReason.message,
+                };
+                if (shouldSaveSnapshot) {
+                  current.diffSnapshotMeta = {
+                    available: false,
+                    reasonCode: missingWorktreeReason.code,
+                    reason: missingWorktreeReason.message,
+                    capturedAt: endIso,
+                    retentionPolicy: DIFF_SNAPSHOT_RETENTION_POLICY,
+                  };
+                } else {
+                  current.diffSnapshotMeta = {
+                    available: false,
+                    reasonCode: "disabled",
+                    reason:
+                      "Diff snapshots are disabled (enable saveDiffSnapshots or CODEX_CONDUCTOR_SAVE_DIFF_SNAPSHOTS=1).",
+                    capturedAt: endIso,
+                    retentionPolicy: DIFF_SNAPSHOT_RETENTION_POLICY,
+                  };
                 }
-
-                if (current.structuredReview && current.lastMessage) {
-                  try {
-                    current.reviewResult = JSON.parse(current.lastMessage);
-                  } catch {
-                    // Keep raw lastMessage if non-JSON
-                  }
-                }
-
-                const diffDir =
-                  current.worktreePath && fs.existsSync(current.worktreePath)
-                    ? current.worktreePath
-                    : current.cwd;
+              } else {
+                const diffDir = current.worktreePath || current.cwd;
+                let afterSnap = null;
+                let baselineSnap = beforeSnap;
                 try {
-                  const afterSnap = await snapshotGitWorkspace(diffDir, this.execFileFn);
-                  let baselineSnap = beforeSnap;
+                  afterSnap = await snapshotGitWorkspace(diffDir, this.execFileFn);
                   // Linked worktree starts clean at beforeSnap.head; avoid blaming main-checkout dirty files
                   if (
                     beforeSnap &&
@@ -1761,6 +1982,7 @@ class TaskManager extends EventEmitter {
                       head: beforeSnap.head,
                       unborn: beforeSnap.unborn,
                       entries: Object.create(null),
+                      preexistingBaselines: Object.create(null),
                     };
                   }
                   current.gitDelta = await computeGitDelta(baselineSnap, afterSnap, this.execFileFn);
@@ -1768,81 +1990,139 @@ class TaskManager extends EventEmitter {
                   // Non-fatal if git delta inspection fails
                 }
 
-                if (current.compactMode && current.lastMessage && current.lastMessage.length > 4000) {
-                  current.savedHandoffChars = current.lastMessage.length - 4000;
-                }
-
-                if (this.sharedSessions && cfg.recordSession && current.status === "completed") {
+                // Capture completion diff snapshot BEFORE releasing the write lock (R05)
+                if (shouldSaveSnapshot && typeof this.store.writeDiffSnapshot === "function") {
                   try {
-                    this.sharedSessions.recordTurn(cfg.sessionKey || current.cwd, {
-                      taskId: current.taskId,
-                      cwd: current.cwd,
-                      role: current.role,
-                      threadId: current.codexThreadId,
-                      sandbox: current.sandbox,
-                      autoApprove: current.autoApprove,
-                      profile: cfg.profile || null,
-                      provider: current.provider,
-                      bindThread: cfg.bindThread === true,
-                      briefRevision: cfg.briefRevision,
-                      summary: current.lastMessage,
-                    });
-                  } catch {
-                    // Non-fatal session persistence failure
+                    const snap = await captureTaskDiffSnapshot(
+                      baselineSnap,
+                      afterSnap,
+                      current.gitDelta,
+                      {
+                        taskId: current.taskId,
+                        maxBytes: this.snapshotMaxBytes,
+                        maxFileBytes: this.snapshotMaxFileBytes,
+                        capturedAt: endIso,
+                      },
+                      this.execFileFn
+                    );
+                    if (snap.available) {
+                      const saved = this.store.writeDiffSnapshot(current.taskId, snap);
+                      current.diffSnapshotMeta = {
+                        available: true,
+                        capturedAt: snap.capturedAt,
+                        baseHead: snap.baseHead,
+                        headAfter: snap.headAfter,
+                        directory: snap.directory,
+                        fileCount: Array.isArray(snap.files) ? snap.files.length : 0,
+                        complete: Boolean(snap.complete),
+                        truncated: Boolean(snap.truncated),
+                        incompleteFiles: snap.incompleteFiles || [],
+                        attributionUncertain: Boolean(snap.attributionUncertain),
+                        byteLength: saved.byteLength,
+                        retentionPolicy: snap.retentionPolicy || DIFF_SNAPSHOT_RETENTION_POLICY,
+                      };
+                    } else {
+                      current.diffSnapshotMeta = {
+                        available: false,
+                        reasonCode: snap.reasonCode || "not_captured",
+                        reason: snap.reason || "Diff snapshot unavailable.",
+                        capturedAt: endIso,
+                        retentionPolicy: DIFF_SNAPSHOT_RETENTION_POLICY,
+                      };
+                    }
+                  } catch (snapErr) {
+                    current.diffSnapshotMeta = {
+                      available: false,
+                      reasonCode: "write_failed",
+                      reason: `Failed to persist diff snapshot: ${snapErr && /** @type {any} */ (snapErr).message ? /** @type {any} */ (snapErr).message : String(snapErr)}`,
+                      capturedAt: endIso,
+                      retentionPolicy: DIFF_SNAPSHOT_RETENTION_POLICY,
+                    };
                   }
+                } else {
+                  current.diffSnapshotMeta = {
+                    available: false,
+                    reasonCode: "disabled",
+                    reason: "Diff snapshots are disabled (enable saveDiffSnapshots or CODEX_CONDUCTOR_SAVE_DIFF_SNAPSHOTS=1).",
+                    capturedAt: endIso,
+                    retentionPolicy: DIFF_SNAPSHOT_RETENTION_POLICY,
+                  };
                 }
-
-                if (this.telemetry) {
-                  try {
-                    this.telemetry.record(current, this.store.getSettings());
-                  } catch {
-                    // Non-fatal telemetry write error
-                  }
-                }
-
-                // Always synchronously commit the completed final record (including gitDelta & lastMessage)
-                // without crashing the process or stranding write locks if disk persistence fails (e.g. ENOSPC).
-                this._safePersistTask(current, { commit: true });
-                this.emit("task_updated", current);
-                this.emit("task_finished", current);
-              } finally {
-                resolveFinish();
               }
-            };
 
-            child.once("error", (err) => {
-              void finalize(1, null, err);
-            });
-            child.once("close", (code, signal) => {
-              void finalize(code, signal, null);
-            });
-          });
-        };
+              // Re-check cancelled flag in case cancelTask ran during async gitDelta inspection
+              const finalStatus = current.status === "cancelled" ? "cancelled" : nextStatus;
+              current.status = finalStatus;
+              current.phase = finalStatus;
+              if (finalStatus !== "cancelled") {
+                current.error = nextError;
+              }
+              current.exitCode = typeof code === "number" ? code : null;
+              current.finishedAt = current.finishedAt || endIso;
+              current.updatedAt = endIso;
+              this._syncReworkHistoryStatus(current);
 
-        if (!lockKey) {
-          void execute();
-          return;
-        }
+              if (current.threadDecision && current.threadDecision.attempted) {
+                const succeeded = current.status === "completed";
+                current.threadDecision.resumeSucceeded = succeeded;
+                current.threadDecision.outcome = succeeded ? "reused" : "resume_failed";
+              }
 
-        const prev = this.writeLocks.get(lockKey) || Promise.resolve();
-        const runChain = prev
-          .catch(() => {})
-          .then(() => execute())
-          .finally(() => {
-            if (this.writeLocks.get(lockKey) === runChain) {
-              this.writeLocks.delete(lockKey);
+              if (current.compactMode && current.lastMessage && current.lastMessage.length > 4000) {
+                current.savedHandoffChars = current.lastMessage.length - 4000;
+              }
+
+              if (this.sharedSessions && cfg.recordSession && current.status === "completed") {
+                try {
+                  this.sharedSessions.recordTurn(cfg.sessionKey || current.cwd, {
+                    taskId: current.taskId,
+                    cwd: current.cwd,
+                    role: current.role,
+                    threadId: current.codexThreadId,
+                    sandbox: current.sandbox,
+                    autoApprove: current.autoApprove,
+                    profile: cfg.profile || null,
+                    provider: current.provider,
+                    bindThread: cfg.bindThread === true,
+                    briefRevision: cfg.briefRevision,
+                    summary: current.lastMessage,
+                  });
+                } catch {
+                  // Non-fatal session persistence failure
+                }
+              }
+
+              if (this.telemetry) {
+                try {
+                  this.telemetry.record(current, this.store.getSettings());
+                } catch {
+                  // Non-fatal telemetry write error
+                }
+              }
+
+              // Always synchronously commit the completed final record (including gitDelta & lastMessage)
+              // without crashing the process or stranding write locks if disk persistence fails (e.g. ENOSPC).
+              this._safePersistTask(current, { commit: true });
+              this.emit("task_updated", current);
+            } finally {
+              resolveFinish();
             }
+          };
+
+          child.once("error", (err) => {
+            void finalize(1, null, err);
           });
-        this.writeLocks.set(lockKey, runChain);
-      });
+          child.once("close", (code, signal) => {
+            void finalize(code, signal, null);
+          });
+        });
 
-    // If write-lock is already held by another unisolated writer, return queued task immediately
-    if (lockKey && this.writeLocks.has(lockKey)) {
-      void launchInsideLock().catch(() => {});
-      return this.store.getTask(task.taskId);
-    }
-
-    return await launchInsideLock();
+        return {
+          child,
+          run: () => runPromise,
+        };
+      },
+    });
   }
 
   /**
@@ -1964,17 +2244,18 @@ class TaskManager extends EventEmitter {
   _waitInternal(taskIds, mode, timeoutMs) {
 
     const getSnapshot = () => taskIds.map((id) => this.store.getTask(id)).filter(Boolean);
+    const isTaskSettled = (t) => Boolean(t && TERMINAL_STATES.has(t.status) && !this.scheduler.hasTask(t.taskId));
     const isSettled = (tasks) => {
       if (tasks.length < taskIds.length) {
         // Missing task IDs don't block forever
-        const existingTerminal = tasks.filter((t) => TERMINAL_STATES.has(t.status));
+        const existingTerminal = tasks.filter(isTaskSettled);
         if (mode === "any") return existingTerminal.length > 0;
         return existingTerminal.length === tasks.length;
       }
       if (mode === "any") {
-        return tasks.some((t) => TERMINAL_STATES.has(t.status));
+        return tasks.some(isTaskSettled);
       }
-      return tasks.every((t) => TERMINAL_STATES.has(t.status));
+      return tasks.every(isTaskSettled);
     };
 
     const initial = getSnapshot();
@@ -2023,7 +2304,9 @@ class TaskManager extends EventEmitter {
   }
 
   /**
-   * Terminate a running Codex task cleanly across Windows and POSIX.
+   * Terminate a running or queued Codex task cleanly across Windows and POSIX.
+   * Coordinates atomically with `TaskScheduler` so cancelled tasks never spawn afterward
+   * and terminal events / slot releases fire at most once.
    * @param {string} taskId
    * @param {string} [reason]
    */
@@ -2036,24 +2319,60 @@ class TaskManager extends EventEmitter {
       return { cancelled: false, alreadyFinished: true, task };
     }
 
-    const nowIso = new Date(this.now()).toISOString();
-    task.status = "cancelled";
-    task.phase = "cancelled";
-    task.finishedAt = nowIso;
-    task.updatedAt = nowIso;
-    task.error = reason;
-    this._syncReworkHistoryStatus(task);
-    const saveErr = this._safePersistTask(task, { commit: true });
+    const persistCancelled = (cancelReason) => {
+      const cur = this.store.getTask(taskId);
+      if (!cur || TERMINAL_STATES.has(cur.status)) return null;
+      const nowIso = new Date(this.now()).toISOString();
+      cur.status = "cancelled";
+      cur.phase = "cancelled";
+      cur.finishedAt = nowIso;
+      cur.updatedAt = nowIso;
+      cur.error = cancelReason;
+      if (cur.structuredReview) {
+        cur.reviewResult = null;
+        cur.reviewAcceptance = evaluateReviewAcceptance(null, cur.reviewCoverage);
+      }
+      this._syncReworkHistoryStatus(cur);
+      const saveErr = this._safePersistTask(cur, { commit: true });
+      this.emit("task_updated", cur);
+      return saveErr;
+    };
 
+    if (this.scheduler.hasTask(taskId)) {
+      const res = await this.scheduler.cancel(taskId, reason, {
+        persistCancelled,
+        killChild: async (child) => {
+          const pid = child?.pid || this.store.getTask(taskId)?.pid;
+          if (pid) {
+            await this._killProcessTree(pid, child);
+          }
+        },
+      });
+      const out = {
+        cancelled: res.cancelled,
+        alreadyFinished: res.alreadyFinished,
+        task: this.store.getTask(taskId) || task,
+      };
+      if (res.saveErr) {
+        out.saveError =
+          res.saveErr && /** @type {any} */ (res.saveErr).message
+            ? /** @type {any} */ (res.saveErr).message
+            : String(res.saveErr);
+      }
+      return out;
+    }
+
+    // Store-only / non-scheduler task (e.g. external ask or synthetic test fixture)
+    const saveErr = persistCancelled(reason);
     const child = this.processes.get(taskId);
     const pid = child?.pid || task.pid;
     if (pid) {
       await this._killProcessTree(pid, child);
     }
 
-    this.emit("task_updated", task);
-    this.emit("task_finished", task);
-    const out = { cancelled: true, alreadyFinished: false, task: this.store.getTask(taskId) };
+    const latest = this.store.getTask(taskId) || task;
+    this.emit("task_finished", latest);
+    const out = { cancelled: true, alreadyFinished: false, task: latest };
     if (saveErr) {
       out.saveError = saveErr && /** @type {any} */ (saveErr).message ? /** @type {any} */ (saveErr).message : String(saveErr);
     }
@@ -2062,11 +2381,54 @@ class TaskManager extends EventEmitter {
 
   async _killProcessTree(pid, child) {
     if (process.platform === "win32") {
-      await new Promise((resolve) => {
-        execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 4000 }, () => {
-          resolve();
-        });
+      /** @type {{ ok: boolean, code: any, detail: string }} */
+      const tk = await new Promise((resolve) => {
+        execFile(
+          "taskkill",
+          ["/PID", String(pid), "/T", "/F"],
+          { windowsHide: true, timeout: 4000 },
+          (err, stdout, stderr) => {
+            if (!err) {
+              resolve({ ok: true, code: 0, detail: "" });
+              return;
+            }
+            resolve({
+              ok: false,
+              code: /** @type {any} */ (err).code ?? null,
+              detail: String(stderr || stdout || err.message || "").trim(),
+            });
+          }
+        );
       });
+      if (!tk.ok) {
+        const stillRunning = !child || (child.exitCode === null && child.signalCode == null);
+        if (stillRunning) {
+          let fallbackErr = null;
+          try {
+            if (child && typeof child.kill === "function") {
+              child.kill("SIGKILL");
+            } else {
+              process.kill(pid, "SIGKILL");
+            }
+          } catch (killErr) {
+            if (!(killErr && /** @type {any} */ (killErr).code === "ESRCH")) {
+              fallbackErr =
+                killErr && /** @type {any} */ (killErr).message
+                  ? /** @type {any} */ (killErr).message
+                  : String(killErr);
+            }
+          }
+          if (tk.code !== 128 || fallbackErr) {
+            try {
+              process.stderr.write(
+                `[codex-conductor] Windows taskkill failed for pid ${pid} (code=${tk.code ?? "err"}): ${tk.detail || "unknown error"}${fallbackErr ? `; fallback kill failed: ${fallbackErr}` : "; attempted direct child.kill fallback"}\n`
+              );
+            } catch {
+              // Ignore stderr write failure
+            }
+          }
+        }
+      }
       return;
     }
     try {
@@ -2086,30 +2448,168 @@ class TaskManager extends EventEmitter {
 
   /**
    * Inspect git status & diff for a task's working directory or worktree.
+   * Supports `opts.diffSource`:
+   * - `"live"` (default): reads current workspace (refuses main-workspace fallback if isolated worktree was deleted).
+   * - `"snapshot"`: reads persisted task-completion snapshot (never auto-falls back to live diff).
    * @param {string} taskId
    * @param {number} [maxBytes]
+   * @param {{ diffSource?: "live" | "snapshot" }} [opts]
    */
-  async getTaskDiff(taskId, maxBytes = 32 * 1024) {
+  async getTaskDiff(taskId, maxBytes = 32 * 1024, opts = {}) {
     const task = this.store.getTask(taskId);
     if (!task) throw new Error(`Task not found: ${taskId}`);
-    const targetDir = task.worktreePath && fs.existsSync(task.worktreePath) ? task.worktreePath : task.cwd;
+    const diffSource = opts && opts.diffSource === "snapshot" ? "snapshot" : "live";
+
+    if (diffSource === "snapshot") {
+      const readRes =
+        typeof this.store.readDiffSnapshot === "function"
+          ? this.store.readDiffSnapshot(taskId)
+          : { exists: false, snapshot: null, error: null };
+
+      if (readRes.exists && readRes.snapshot && readRes.snapshot.available) {
+        const snap = readRes.snapshot;
+        let patch = String(snap.patch || "");
+        let truncated = Boolean(snap.truncated);
+        let complete = Boolean(snap.complete);
+        if (typeof maxBytes === "number" && maxBytes > 0 && Buffer.byteLength(patch, "utf8") > maxBytes) {
+          const recapped = capUtf8(patch, maxBytes);
+          patch = recapped.text;
+          truncated = true;
+          complete = false;
+        }
+        return {
+          ...snap,
+          available: true,
+          source: "snapshot",
+          sourceLabel: "task completion snapshot",
+          taskId: task.taskId,
+          patch,
+          truncated,
+          complete,
+        };
+      }
+
+      const meta = task.diffSnapshotMeta || null;
+      let reasonCode = "not_captured";
+      let reason = "No completion diff snapshot was captured for this task (legacy task or not yet finished).";
+      if (readRes.exists && readRes.error) {
+        reasonCode = "write_failed";
+        reason = `Saved diff snapshot could not be read: ${readRes.error}`;
+      } else if (meta && meta.available === true && !readRes.exists) {
+        reasonCode = "cleaned_up";
+        reason = "Saved diff snapshot file is no longer present (cleaned up or removed).";
+      } else if (meta && meta.reasonCode) {
+        reasonCode = meta.reasonCode;
+        reason = meta.reason || reason;
+      }
+
+      return {
+        available: false,
+        source: "snapshot",
+        sourceLabel: "task completion snapshot",
+        taskId: task.taskId,
+        reasonCode,
+        reason,
+        canSwitchToLive: true,
+        baseHead: meta?.baseHead ?? task.gitDelta?.headBefore ?? null,
+        headAfter: meta?.headAfter ?? task.gitDelta?.headAfter ?? null,
+        capturedAt: meta?.capturedAt ?? null,
+        files: task.gitDelta?.allTouchedFiles || [],
+        complete: false,
+        truncated: false,
+        incompleteFiles: meta?.incompleteFiles || [],
+        attributionUncertain: Boolean(meta?.attributionUncertain),
+        retentionPolicy: meta?.retentionPolicy || DIFF_SNAPSHOT_RETENTION_POLICY,
+        stat: "",
+        status: "",
+        patch: "",
+      };
+    }
+
+    // Live workspace diff (default)
+    const readAt = new Date(this.now()).toISOString();
+    // Never fall back to main workspace when an isolated worktree was recorded and later deleted (R05)
+    if (task.worktreePath) {
+      if (!fs.existsSync(task.worktreePath)) {
+        return {
+          available: false,
+          source: "live",
+          sourceLabel: "current workspace",
+          readAt,
+          taskId: task.taskId,
+          reasonCode: "worktree_deleted",
+          reason: `Original task worktree no longer exists (${task.worktreePath}); refusing to fall back to main workspace.`,
+          directory: task.worktreePath,
+          stat: "",
+          status: "",
+          patch: "",
+        };
+      }
+    } else if (task.worktree) {
+      return {
+        available: false,
+        source: "live",
+        sourceLabel: "current workspace",
+        readAt,
+        taskId: task.taskId,
+        reasonCode: "worktree_unavailable",
+        reason: "Task ran in an isolated worktree whose path was not captured; refusing to fall back to main workspace.",
+        directory: null,
+        stat: "",
+        status: "",
+        patch: "",
+      };
+    }
+
+    const targetDir = task.worktreePath || task.cwd;
     if (!targetDir || !fs.existsSync(targetDir)) {
-      return { available: false, reason: "Working directory not found", stat: "", status: "", patch: "" };
+      return {
+        available: false,
+        source: "live",
+        sourceLabel: "current workspace",
+        readAt,
+        taskId: task.taskId,
+        reasonCode: "cwd_missing",
+        reason: "Working directory not found",
+        directory: targetDir || null,
+        stat: "",
+        status: "",
+        patch: "",
+      };
     }
 
     const checkRepo = await runGit(targetDir, ["rev-parse", "--is-inside-work-tree"], this.execFileFn);
     if (!checkRepo.ok || checkRepo.stdout.trim() !== "true") {
-      return { available: false, reason: "Not a Git repository", stat: "", status: "", patch: "" };
+      return {
+        available: false,
+        source: "live",
+        sourceLabel: "current workspace",
+        readAt,
+        taskId: task.taskId,
+        reasonCode: "not_git_repo",
+        reason: "Not a Git repository",
+        directory: targetDir,
+        stat: "",
+        status: "",
+        patch: "",
+      };
     }
 
     if (task.gitDelta && task.gitDelta.available) {
-      return buildScopedDiff(
+      const scoped = await buildScopedDiff(
         targetDir,
         task.gitDelta.allTouchedFiles || [],
         maxBytes,
         this.execFileFn,
         { headBefore: task.gitDelta.headBefore ?? null }
       );
+      return {
+        ...scoped,
+        source: "live",
+        sourceLabel: "current workspace",
+        readAt,
+        taskId: task.taskId,
+      };
     }
 
     const [statusRes, statRes, patchRes] = await Promise.all([
@@ -2121,6 +2621,10 @@ class TaskManager extends EventEmitter {
     const capped = capUtf8Bytes(patchRes.stdout, maxBytes);
     return {
       available: true,
+      source: "live",
+      sourceLabel: "current workspace",
+      readAt,
+      taskId: task.taskId,
       directory: targetDir,
       status: statusRes.stdout.trim(),
       stat: statRes.stdout.trim(),

@@ -7,11 +7,122 @@ const path = require("path");
 const crypto = require("crypto");
 const { validateSavedServiceTier } = require("./service-tier");
 const { assertProviderName, sliceTailCharsSafe } = require("./validate");
+const { withFileLockSync, isPidAlive } = require("./file-lock");
 
 const MAX_STORED_TASKS = 200;
+const MAX_DELETED_TOMBSTONES = 500;
 const DEFAULT_LOG_MAX_BYTES = 2 * 1024 * 1024; // 2 MB
 const DEFAULT_EVENTS_LIMIT = 500;
 const TERMINAL_STATES = new Set(["completed", "failed", "cancelled", "interrupted"]);
+
+class ConflictError extends Error {
+  /**
+   * @param {string} message
+   * @param {{ field?: string, expectedVersion?: number, currentVersion?: number }} [meta]
+   */
+  constructor(message, meta = {}) {
+    super(message);
+    this.name = "ConflictError";
+    this.code = "ECONFLICT";
+    this.field = meta.field || null;
+    this.expectedVersion = typeof meta.expectedVersion === "number" ? meta.expectedVersion : null;
+    this.currentVersion = typeof meta.currentVersion === "number" ? meta.currentVersion : null;
+  }
+}
+
+function defaultSettingsObject() {
+  return {
+    preferredProvider: null,
+    preferredModel: null,
+    fastModel: null,
+    preferredReasoningEffort: null,
+    preferredServiceTier: null,
+    collaborationEnabled: false,
+    defaultEphemeral: false,
+    telemetryEnabled: true,
+    hideTelemetryContent: false,
+    showQuotaBanner: true,
+    autoShareSession: true,
+    quotaSaverMode: true,
+    saveDiffSnapshots: false,
+  };
+}
+
+/** @param {Record<string, any> | null | undefined} s */
+function normalizeSettings(s) {
+  const raw = s && typeof s === "object" ? s : {};
+  return {
+    preferredProvider:
+      typeof raw.preferredProvider === "string" && raw.preferredProvider.trim()
+        ? raw.preferredProvider.trim()
+        : null,
+    preferredModel:
+      typeof raw.preferredModel === "string" && raw.preferredModel.trim()
+        ? raw.preferredModel.trim()
+        : null,
+    fastModel:
+      typeof raw.fastModel === "string" && raw.fastModel.trim()
+        ? raw.fastModel.trim()
+        : null,
+    preferredReasoningEffort:
+      typeof raw.preferredReasoningEffort === "string" && raw.preferredReasoningEffort.trim()
+        ? raw.preferredReasoningEffort.trim()
+        : null,
+    preferredServiceTier: (() => {
+      try {
+        return validateSavedServiceTier(raw.preferredServiceTier);
+      } catch {
+        return null;
+      }
+    })(),
+    collaborationEnabled: Boolean(raw.collaborationEnabled),
+    defaultEphemeral: Boolean(raw.defaultEphemeral),
+    telemetryEnabled: typeof raw.telemetryEnabled === "boolean" ? raw.telemetryEnabled : true,
+    hideTelemetryContent: Boolean(raw.hideTelemetryContent),
+    showQuotaBanner: typeof raw.showQuotaBanner === "boolean" ? raw.showQuotaBanner : true,
+    autoShareSession: typeof raw.autoShareSession === "boolean" ? raw.autoShareSession : true,
+    quotaSaverMode: typeof raw.quotaSaverMode === "boolean" ? raw.quotaSaverMode : true,
+    saveDiffSnapshots: Boolean(raw.saveDiffSnapshots),
+  };
+}
+
+/**
+ * Cap tombstone map to the newest `maxEntries` deletions so state.json stays bounded.
+ * @param {Record<string, string>} map
+ * @param {number} [maxEntries]
+ */
+function capTombstones(map, maxEntries = MAX_DELETED_TOMBSTONES) {
+  const entries = Object.entries(map || {}).filter(([, ts]) => typeof ts === "string" && ts);
+  if (entries.length <= maxEntries) {
+    return Object.fromEntries(entries);
+  }
+  entries.sort((a, b) => Date.parse(a[1] || "0") - Date.parse(b[1] || "0"));
+  return Object.fromEntries(entries.slice(-maxEntries));
+}
+
+/**
+ * Merge a single task record across concurrent instances without regressing terminal states.
+ * @param {Record<string, any> | null | undefined} diskTask
+ * @param {Record<string, any>} localTask
+ */
+function mergeTaskRecord(diskTask, localTask) {
+  if (!diskTask || typeof diskTask !== "object") return localTask;
+  const diskTerminal = TERMINAL_STATES.has(diskTask.status);
+  const localTerminal = TERMINAL_STATES.has(localTask.status);
+  // Monotonic terminal state invariant: never regress a terminal task back to queued/running
+  if (diskTerminal && !localTerminal) return diskTask;
+  if (localTerminal && !diskTerminal) return localTask;
+
+  const diskUpdated = Date.parse(diskTask.updatedAt || diskTask.finishedAt || diskTask.createdAt || "0") || 0;
+  const localUpdated = Date.parse(localTask.updatedAt || localTask.finishedAt || localTask.createdAt || "0") || 0;
+  if (diskUpdated > localUpdated) return diskTask;
+  if (localUpdated > diskUpdated) return localTask;
+
+  const diskEvents = Number(diskTask.eventsCount || 0);
+  const localEvents = Number(localTask.eventsCount || 0);
+  if (diskEvents > localEvents) return diskTask;
+  return localTask;
+}
 
 /**
  * Return the trailing UTF-8 suffix of `str` that fits strictly within `maxBytes`,
@@ -31,27 +142,11 @@ function tailUtf8WithinBytes(str, maxBytes) {
 }
 
 /**
- * Check whether an OS PID is currently alive.
- * @param {number | null | undefined} pid
- * @returns {boolean}
- */
-function isPidAlive(pid) {
-  if (!pid || typeof pid !== "number" || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    // EPERM means process exists but belongs to another user/context
-    return Boolean(err && /** @type {any} */ (err).code === "EPERM");
-  }
-}
-
-/**
  * Persistent task and artifact store backed by JSON + per-task directories.
  */
 class TaskStore {
   /**
-   * @param {{ dataDir?: string, maxTasks?: number, now?: () => number, saveDelayMs?: number, logMaxBytes?: number, env?: Record<string, string | undefined> }} [opts]
+   * @param {{ dataDir?: string, maxTasks?: number, now?: () => number, saveDelayMs?: number, logMaxBytes?: number, lockTimeoutMs?: number, isPidAliveFn?: (pid: number) => boolean, env?: Record<string, string | undefined> }} [opts]
    */
   constructor(opts = {}) {
     this.dataDir = path.resolve(
@@ -59,9 +154,13 @@ class TaskStore {
     );
     this.tasksDir = path.join(this.dataDir, "tasks");
     this.statePath = path.join(this.dataDir, "state.json");
+    this.stateLockPath = path.join(this.dataDir, "state.json.lock");
+    this.stateRevPath = path.join(this.dataDir, "state.rev");
     this.maxTasks = opts.maxTasks || MAX_STORED_TASKS;
     this.now = opts.now || Date.now;
     this.env = opts.env || process.env;
+    this.lockTimeoutMs = typeof opts.lockTimeoutMs === "number" ? opts.lockTimeoutMs : 5000;
+    this.isPidAliveFn = opts.isPidAliveFn;
     const envDelayRaw = this.env.CODEX_CONDUCTOR_SAVE_DELAY_MS;
     const envDelay =
       envDelayRaw !== undefined && String(envDelayRaw).trim() !== ""
@@ -92,26 +191,29 @@ class TaskStore {
     this._retryDelayMs = 0;
     /** @type {Map<string, string>} */
     this._persistedStatus = new Map();
+    /** @type {Set<string>} */
+    this._dirtyTaskIds = new Set();
+    /** @type {Map<string, string>} */
+    this._deletedTaskIds = new Map();
+    /** @type {Set<string>} */
+    this._pendingDirRemovals = new Set();
+    /** @type {Record<string, any>} */
+    this._dirtySettingsPatch = Object.create(null);
+    /** @type {Record<string, string>} */
+    this._deletedTasks = {};
+    this._settingsVersion = 0;
+    /** @type {Record<string, number>} */
+    this._settingsFieldVersions = Object.create(null);
+    /** @type {string | null} */
+    this._lastDiskNonce = null;
+    this._lastDiskSize = -1;
+    this._lastDiskMtimeMs = -1;
     this.writeCount = 0;
     /** @type {{ code: string | null, message: string, at: string } | null} */
     this.lastSaveError = null;
     /** @type {Record<string, any>} */
     this.tasks = {};
-    /** @type {{ preferredProvider: string | null, preferredModel: string | null, fastModel: string | null, preferredReasoningEffort: string | null, preferredServiceTier: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean, showQuotaBanner: boolean, autoShareSession: boolean, quotaSaverMode: boolean }} */
-    this.settings = {
-      preferredProvider: null,
-      preferredModel: null,
-      fastModel: null,
-      preferredReasoningEffort: null,
-      preferredServiceTier: null,
-      collaborationEnabled: false,
-      defaultEphemeral: false,
-      telemetryEnabled: true,
-      hideTelemetryContent: false,
-      showQuotaBanner: true,
-      autoShareSession: true,
-      quotaSaverMode: true,
-    };
+    this.settings = defaultSettingsObject();
     this._ensureDirs();
     this.load();
   }
@@ -121,123 +223,342 @@ class TaskStore {
     fs.mkdirSync(this.tasksDir, { recursive: true });
   }
 
-  /** @returns {void} */
-  load() {
-    const defaults = {
-      preferredProvider: null,
-      preferredModel: null,
-      fastModel: null,
-      preferredReasoningEffort: null,
-      preferredServiceTier: null,
-      collaborationEnabled: false,
-      defaultEphemeral: false,
-      telemetryEnabled: true,
-      hideTelemetryContent: false,
-      showQuotaBanner: true,
-      autoShareSession: true,
-      quotaSaverMode: true,
-    };
+  /** @returns {number} */
+  getSettingsVersion() {
+    return this._settingsVersion;
+  }
+
+  /** @returns {{ exists: boolean, parsed: Record<string, any> | null, size: number, mtimeMs: number }} */
+  _readDiskStateRaw() {
     if (!fs.existsSync(this.statePath)) {
-      this.tasks = {};
-      this.settings = { ...defaults };
-      this._persistedStatus.clear();
-      return;
+      return { exists: false, parsed: null, size: -1, mtimeMs: -1 };
     }
     try {
+      const st = fs.statSync(this.statePath);
       const raw = fs.readFileSync(this.statePath, "utf8");
       const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object" && parsed.tasks && typeof parsed.tasks === "object") {
-        this.tasks = parsed.tasks;
-      } else {
-        this.tasks = {};
-      }
-      this._persistedStatus.clear();
-      for (const t of Object.values(this.tasks)) {
-        if (t && t.taskId) this._persistedStatus.set(t.taskId, t.status);
-      }
-      const s = parsed && typeof parsed === "object" && parsed.settings && typeof parsed.settings === "object"
-        ? parsed.settings
-        : {};
-      this.settings = {
-        preferredProvider:
-          typeof s.preferredProvider === "string" && s.preferredProvider.trim()
-            ? s.preferredProvider.trim()
-            : null,
-        preferredModel:
-          typeof s.preferredModel === "string" && s.preferredModel.trim()
-            ? s.preferredModel.trim()
-            : null,
-        fastModel:
-          typeof s.fastModel === "string" && s.fastModel.trim()
-            ? s.fastModel.trim()
-            : null,
-        preferredReasoningEffort:
-          typeof s.preferredReasoningEffort === "string" && s.preferredReasoningEffort.trim()
-            ? s.preferredReasoningEffort.trim()
-            : null,
-        preferredServiceTier: (() => {
-          try {
-            return validateSavedServiceTier(s.preferredServiceTier);
-          } catch {
-            return null;
-          }
-        })(),
-        collaborationEnabled: Boolean(s.collaborationEnabled),
-        defaultEphemeral: Boolean(s.defaultEphemeral),
-        telemetryEnabled: typeof s.telemetryEnabled === "boolean" ? s.telemetryEnabled : true,
-        hideTelemetryContent: Boolean(s.hideTelemetryContent),
-        showQuotaBanner: typeof s.showQuotaBanner === "boolean" ? s.showQuotaBanner : true,
-        autoShareSession: typeof s.autoShareSession === "boolean" ? s.autoShareSession : true,
-        quotaSaverMode: typeof s.quotaSaverMode === "boolean" ? s.quotaSaverMode : true,
+      return {
+        exists: true,
+        parsed: parsed && typeof parsed === "object" ? parsed : null,
+        size: st.size,
+        mtimeMs: st.mtimeMs,
       };
     } catch {
-      this.tasks = {};
-      this.settings = { ...defaults };
-      this._persistedStatus.clear();
+      return { exists: true, parsed: null, size: -1, mtimeMs: -1 };
     }
   }
 
-  /**
-   * Atomically persist state.json using compact JSON + temp file + rename (with Windows EPERM/EBUSY fallback).
-   */
-  _writeNow() {
-    this._ensureDirs();
-    this._pruneIfNeeded();
-    const payload = JSON.stringify({
-      version: 1,
-      updatedAt: new Date(this.now()).toISOString(),
-      settings: this.settings,
-      tasks: this.tasks,
-    });
-    const tmpPath = path.join(
-      this.dataDir,
-      `state.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`
-    );
+  /** @returns {string | null} */
+  _readDiskRevNonce() {
     try {
-      fs.writeFileSync(tmpPath, payload, "utf8");
-      try {
-        fs.renameSync(tmpPath, this.statePath);
-      } catch (err) {
-        const code = err && /** @type {any} */ (err).code;
-        if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
-          fs.copyFileSync(tmpPath, this.statePath);
+      return fs.readFileSync(this.stateRevPath, "utf8").trim() || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** @param {string} nonce */
+  _writeDiskRevNonce(nonce) {
+    try {
+      fs.writeFileSync(this.stateRevPath, nonce, "utf8");
+    } catch {
+      // Best-effort fast-path marker; correctness never depends solely on state.rev
+    }
+  }
+
+  /** @returns {void} */
+  load() {
+    const defaults = defaultSettingsObject();
+    this._dirtyTaskIds.clear();
+    this._deletedTaskIds.clear();
+    this._dirtySettingsPatch = Object.create(null);
+
+    const disk = this._readDiskStateRaw();
+    if (!disk.exists || !disk.parsed) {
+      this.tasks = {};
+      this.settings = { ...defaults };
+      this._persistedStatus.clear();
+      this._deletedTasks = {};
+      this._settingsVersion = 0;
+      this._settingsFieldVersions = Object.create(null);
+      this._lastDiskNonce = null;
+      this._lastDiskSize = -1;
+      this._lastDiskMtimeMs = -1;
+      return;
+    }
+
+    const parsed = disk.parsed;
+    this.tasks = parsed.tasks && typeof parsed.tasks === "object" ? parsed.tasks : {};
+    this._persistedStatus.clear();
+    for (const t of Object.values(this.tasks)) {
+      if (t && t.taskId) this._persistedStatus.set(t.taskId, t.status);
+    }
+    this.settings = normalizeSettings(parsed.settings);
+    this._deletedTasks =
+      parsed.deletedTasks && typeof parsed.deletedTasks === "object"
+        ? capTombstones(parsed.deletedTasks)
+        : {};
+    this._settingsVersion =
+      typeof parsed.settingsVersion === "number" && Number.isFinite(parsed.settingsVersion)
+        ? parsed.settingsVersion
+        : 0;
+    this._settingsFieldVersions = Object.assign(
+      Object.create(null),
+      parsed.settingsFieldVersions && typeof parsed.settingsFieldVersions === "object"
+        ? parsed.settingsFieldVersions
+        : {}
+    );
+    this._lastDiskNonce = typeof parsed.writeNonce === "string" ? parsed.writeNonce : null;
+    this._lastDiskSize = disk.size;
+    this._lastDiskMtimeMs = disk.mtimeMs;
+  }
+
+  /**
+   * Atomically persist state.json under a cross-process lock, merging concurrent
+   * field-level settings, task-by-ID records, and deletion tombstones.
+   * Uses a fast path when no other process modified state.json since our last write.
+   * @param {{ expectedSettingsVersion?: number }} [opts]
+   */
+  _writeNow(opts = {}) {
+    this._ensureDirs();
+    return withFileLockSync(
+      this.stateLockPath,
+      () => {
+        const hasExplicitExpected =
+          typeof opts.expectedSettingsVersion === "number" && Number.isFinite(opts.expectedSettingsVersion);
+        const dirtySettingsKeys = Object.keys(this._dirtySettingsPatch);
+
+        // Check whether another process modified state.json since our last read/write
+        let canUseFastPath = false;
+        if (!hasExplicitExpected && this._lastDiskNonce !== null && fs.existsSync(this.statePath)) {
+          try {
+            const st = fs.statSync(this.statePath);
+            const revNonce = this._readDiskRevNonce();
+            if (
+              revNonce === this._lastDiskNonce &&
+              st.size === this._lastDiskSize &&
+              st.mtimeMs === this._lastDiskMtimeMs
+            ) {
+              canUseFastPath = true;
+            }
+          } catch {
+            canUseFastPath = false;
+          }
+        }
+
+        let nextTasks;
+        let nextSettings;
+        let nextSettingsVersion;
+        let nextFieldVersions;
+        let nextDeletedTasks;
+
+        if (canUseFastPath) {
+          nextTasks = this.tasks;
+          nextSettings = { ...this.settings };
+          nextSettingsVersion = this._settingsVersion;
+          nextFieldVersions = Object.assign(Object.create(null), this._settingsFieldVersions);
+          nextDeletedTasks = { ...this._deletedTasks };
+          for (const [delId, delIso] of this._deletedTaskIds.entries()) {
+            nextDeletedTasks[delId] = delIso;
+            delete nextTasks[delId];
+          }
+          if (dirtySettingsKeys.length > 0) {
+            nextSettingsVersion += 1;
+            for (const key of dirtySettingsKeys) {
+              nextSettings[key] = this._dirtySettingsPatch[key];
+              nextFieldVersions[key] = nextSettingsVersion;
+            }
+          }
+        } else {
+          // Re-read latest disk state inside the lock and perform conflict-checked merge
+          const disk = this._readDiskStateRaw();
+          const parsed = disk.exists && disk.parsed ? disk.parsed : null;
+          const diskTasks = parsed && parsed.tasks && typeof parsed.tasks === "object" ? parsed.tasks : {};
+          const diskSettings = parsed ? normalizeSettings(parsed.settings) : defaultSettingsObject();
+          const diskDeleted =
+            parsed && parsed.deletedTasks && typeof parsed.deletedTasks === "object"
+              ? { ...parsed.deletedTasks }
+              : {};
+          const diskSettingsVersion =
+            parsed && typeof parsed.settingsVersion === "number" && Number.isFinite(parsed.settingsVersion)
+              ? parsed.settingsVersion
+              : 0;
+          const diskFieldVersions = Object.assign(
+            Object.create(null),
+            parsed && parsed.settingsFieldVersions && typeof parsed.settingsFieldVersions === "object"
+              ? parsed.settingsFieldVersions
+              : {}
+          );
+
+          // 1. Merge settings by field with stale-client conflict detection
+          nextSettings = { ...diskSettings };
+          nextSettingsVersion = diskSettingsVersion;
+          nextFieldVersions = Object.assign(Object.create(null), diskFieldVersions);
+
+          if (dirtySettingsKeys.length > 0) {
+            for (const key of dirtySettingsKeys) {
+              const incomingVal = this._dirtySettingsPatch[key];
+              const diskFieldVer = Number(diskFieldVersions[key] || 0);
+              const baseVer = hasExplicitExpected
+                ? /** @type {number} */ (opts.expectedSettingsVersion)
+                : Math.max(this._settingsVersion, Number(this._settingsFieldVersions[key] || 0));
+              if (diskFieldVer > baseVer && diskSettings[key] !== incomingVal) {
+                throw new ConflictError(
+                  `Settings conflict on "${key}": updated by another instance (your version ${baseVer}, current disk version ${diskSettingsVersion}). Refresh settings and retry.`,
+                  {
+                    field: key,
+                    expectedVersion: baseVer,
+                    currentVersion: diskSettingsVersion,
+                  }
+                );
+              }
+            }
+            let anyChanged = false;
+            for (const key of dirtySettingsKeys) {
+              const incomingVal = this._dirtySettingsPatch[key];
+              if (nextSettings[key] !== incomingVal || !nextFieldVersions[key]) {
+                anyChanged = true;
+              }
+            }
+            if (anyChanged || dirtySettingsKeys.length > 0) {
+              nextSettingsVersion = diskSettingsVersion + 1;
+              for (const key of dirtySettingsKeys) {
+                nextSettings[key] = this._dirtySettingsPatch[key];
+                nextFieldVersions[key] = nextSettingsVersion;
+              }
+            }
+          }
+
+          // 2. Merge deletion tombstones and tasks by ID (no terminal regressions, no deleted resurrections)
+          nextDeletedTasks = { ...diskDeleted };
+          for (const [delId, delIso] of this._deletedTaskIds.entries()) {
+            const prevIso = nextDeletedTasks[delId];
+            if (!prevIso || delIso > prevIso) {
+              nextDeletedTasks[delId] = delIso;
+            }
+          }
+
+          nextTasks = { ...diskTasks };
+          for (const delId of Object.keys(nextDeletedTasks)) {
+            const candidate = nextTasks[delId];
+            if (candidate && (!candidate.createdAt || candidate.createdAt <= nextDeletedTasks[delId])) {
+              delete nextTasks[delId];
+            }
+          }
+
+          for (const [id, localTask] of Object.entries(this.tasks)) {
+            if (!localTask) continue;
+            if (this._deletedTaskIds.has(id)) continue;
+            const tombIso = nextDeletedTasks[id];
+            if (tombIso && (!localTask.createdAt || localTask.createdAt <= tombIso)) {
+              // Deleted by another process -> do not resurrect
+              continue;
+            }
+            const diskTask = nextTasks[id];
+            if (diskTask && !this._dirtyTaskIds.has(id)) {
+              // Keep disk version when local process did not modify this task
+              continue;
+            }
+            nextTasks[id] = mergeTaskRecord(diskTask, localTask);
+          }
+        }
+
+        // Prune excess finished tasks and record tombstones
+        const prunedIds = this._pruneTaskMap(nextTasks);
+        const nowIso = new Date(this.now()).toISOString();
+        for (const pid of prunedIds) {
+          nextDeletedTasks[pid] = nowIso;
+        }
+        nextDeletedTasks = capTombstones(nextDeletedTasks);
+
+        const nextNonce = crypto.randomBytes(8).toString("hex");
+        const payload = JSON.stringify({
+          version: 1,
+          writeNonce: nextNonce,
+          settingsVersion: nextSettingsVersion,
+          settingsFieldVersions: nextFieldVersions,
+          updatedAt: nowIso,
+          settings: nextSettings,
+          deletedTasks: nextDeletedTasks,
+          tasks: nextTasks,
+        });
+
+        const tmpPath = path.join(
+          this.dataDir,
+          `state.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`
+        );
+        try {
+          fs.writeFileSync(tmpPath, payload, "utf8");
+          try {
+            fs.renameSync(tmpPath, this.statePath);
+          } catch (err) {
+            const code = err && /** @type {any} */ (err).code;
+            if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
+              fs.copyFileSync(tmpPath, this.statePath);
+              try {
+                fs.unlinkSync(tmpPath);
+              } catch {
+                // Ignore temp cleanup failure after successful copy
+              }
+            } else {
+              throw err;
+            }
+          }
+        } catch (err) {
           try {
             fs.unlinkSync(tmpPath);
           } catch {
-            // Ignore temp cleanup failure after successful copy
+            // Ignore temp cleanup failure
           }
-        } else {
           throw err;
         }
+
+        // Only commit merged state into memory after durable write succeeds
+        this.tasks = nextTasks;
+        this.settings = nextSettings;
+        this._settingsVersion = nextSettingsVersion;
+        this._settingsFieldVersions = nextFieldVersions;
+        this._deletedTasks = nextDeletedTasks;
+        this._dirtyTaskIds.clear();
+        this._deletedTaskIds.clear();
+        this._dirtySettingsPatch = Object.create(null);
+
+        // Delete pruned task directories ONLY AFTER durable state.json write succeeded
+        const dirsToRemove = new Set(prunedIds);
+        for (const pendingId of this._pendingDirRemovals) {
+          if (!nextTasks[pendingId]) {
+            dirsToRemove.add(pendingId);
+          }
+        }
+        this._pendingDirRemovals.clear();
+        for (const dirTaskId of dirsToRemove) {
+          this._persistedStatus.delete(dirTaskId);
+          this._clearLogSizeCache(dirTaskId);
+          try {
+            fs.rmSync(this.getTaskDir(dirTaskId), { recursive: true, force: true });
+          } catch {
+            // Ignore cleanup failure
+          }
+        }
+
+        this._writeDiskRevNonce(nextNonce);
+        this._lastDiskNonce = nextNonce;
+        try {
+          const stAfter = fs.statSync(this.statePath);
+          this._lastDiskSize = stAfter.size;
+          this._lastDiskMtimeMs = stAfter.mtimeMs;
+        } catch {
+          this._lastDiskSize = -1;
+          this._lastDiskMtimeMs = -1;
+        }
+      },
+      {
+        timeoutMs: this.lockTimeoutMs,
+        purpose: "state.json",
+        now: this.now,
+        isPidAliveFn: this.isPidAliveFn,
       }
-    } catch (err) {
-      try {
-        fs.unlinkSync(tmpPath);
-      } catch {
-        // Ignore temp cleanup failure
-      }
-      throw err;
-    }
+    );
   }
 
   /** @param {number} delayMs */
@@ -276,9 +597,10 @@ class TaskStore {
   /**
    * Flush dirty state to disk immediately. Retries with exponential backoff (400ms..30s) on failure.
    * @param {boolean} [force]
+   * @param {{ expectedSettingsVersion?: number }} [writeOpts]
    * @returns {boolean}
    */
-  flush(force = false) {
+  flush(force = false, writeOpts = {}) {
     if (this._timer) {
       clearTimeout(this._timer);
       this._timer = null;
@@ -286,8 +608,12 @@ class TaskStore {
     if (!this._dirty && !force) return false;
     this._dirty = false;
     try {
-      this._writeNow();
+      this._writeNow(writeOpts);
     } catch (err) {
+      if (err instanceof ConflictError) {
+        // Conflicts are caller-actionable, not transient disk write failures
+        throw err;
+      }
       this._dirty = true;
       this.lastSaveError = {
         code: (err && /** @type {any} */ (err).code) || null,
@@ -312,9 +638,9 @@ class TaskStore {
   }
 
   /** Synchronous persistence entrypoint preserved for settings, pruning, and cleanup operations. */
-  save() {
+  save(writeOpts = {}) {
     this._dirty = true;
-    return this.flush();
+    return this.flush(true, writeOpts);
   }
 
   getHealth() {
@@ -323,30 +649,39 @@ class TaskStore {
       dirty: this._dirty,
       writeCount: this.writeCount,
       saveDelayMs: this.saveDelayMs,
+      settingsVersion: this._settingsVersion,
     };
   }
 
-  _pruneIfNeeded() {
-    const keys = Object.keys(this.tasks);
-    if (keys.length <= this.maxTasks) return;
+  /** @param {Record<string, any>} taskMap */
+  _pruneTaskMap(taskMap) {
+    const keys = Object.keys(taskMap);
+    if (keys.length <= this.maxTasks) return [];
 
     const finished = keys
-      .map((id) => this.tasks[id])
+      .map((id) => taskMap[id])
       .filter((t) => t && TERMINAL_STATES.has(t.status))
       .sort((a, b) => Date.parse(a.updatedAt || a.createdAt || 0) - Date.parse(b.updatedAt || b.createdAt || 0));
 
     let excess = keys.length - this.maxTasks;
+    const removedIds = [];
     for (const task of finished) {
       if (excess <= 0) break;
-      delete this.tasks[task.taskId];
-      this._persistedStatus.delete(task.taskId);
-      this._clearLogSizeCache(task.taskId);
-      try {
-        fs.rmSync(this.getTaskDir(task.taskId), { recursive: true, force: true });
-      } catch {
-        // Ignore cleanup failure
-      }
+      delete taskMap[task.taskId];
+      removedIds.push(task.taskId);
       excess -= 1;
+    }
+    return removedIds;
+  }
+
+  _pruneIfNeeded() {
+    const removed = this._pruneTaskMap(this.tasks);
+    if (removed.length > 0) {
+      const nowIso = new Date(this.now()).toISOString();
+      for (const id of removed) {
+        this._deletedTaskIds.set(id, nowIso);
+        this._pendingDirRemovals.add(id);
+      }
     }
   }
 
@@ -379,6 +714,8 @@ class TaskStore {
             }
           }
           changed.push(task.taskId);
+          this._dirtyTaskIds.add(task.taskId);
+          if (task.reworkRootTaskId) this._dirtyTaskIds.add(task.reworkRootTaskId);
         }
       }
     }
@@ -644,6 +981,68 @@ class TaskStore {
   }
 
   /** @param {string} taskId */
+  getDiffSnapshotPath(taskId) {
+    return path.join(this.getTaskDir(taskId), "diff-snapshot.json");
+  }
+
+  /**
+   * Atomically persist a task's completion diff snapshot separate from state.json.
+   * @param {string} taskId
+   * @param {Record<string, any>} snapshot
+   */
+  writeDiffSnapshot(taskId, snapshot) {
+    const dir = this.ensureTaskDir(taskId);
+    const snapPath = path.join(dir, "diff-snapshot.json");
+    const tmpPath = path.join(
+      dir,
+      `diff-snapshot.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`
+    );
+    const payload = JSON.stringify(snapshot);
+    try {
+      fs.writeFileSync(tmpPath, payload, "utf8");
+      try {
+        fs.renameSync(tmpPath, snapPath);
+      } catch (err) {
+        const code = err && /** @type {any} */ (err).code;
+        if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
+          fs.copyFileSync(tmpPath, snapPath);
+          try { fs.unlinkSync(tmpPath); } catch {}
+        } else {
+          throw err;
+        }
+      }
+      return { path: snapPath, byteLength: Buffer.byteLength(payload, "utf8") };
+    } catch (err) {
+      try { fs.unlinkSync(tmpPath); } catch {}
+      throw err;
+    }
+  }
+
+  /**
+   * Read a persisted task diff snapshot from tasks/<taskId>/diff-snapshot.json.
+   * @param {string} taskId
+   */
+  readDiffSnapshot(taskId) {
+    const snapPath = this.getDiffSnapshotPath(taskId);
+    if (!fs.existsSync(snapPath)) {
+      return { exists: false, snapshot: null, error: null };
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(snapPath, "utf8"));
+      if (!parsed || typeof parsed !== "object") {
+        return { exists: true, snapshot: null, error: "Snapshot file is not a JSON object." };
+      }
+      return { exists: true, snapshot: parsed, error: null };
+    } catch (err) {
+      return {
+        exists: true,
+        snapshot: null,
+        error: err && /** @type {any} */ (err).message ? /** @type {any} */ (err).message : String(err),
+      };
+    }
+  }
+
+  /** @param {string} taskId */
   readLastMessage(taskId) {
     const task = this.tasks[taskId];
     const msgPath = task?.lastMessagePath || path.join(this.getTaskDir(taskId), "last-message.txt");
@@ -703,6 +1102,8 @@ class TaskStore {
    */
   commitTask(task) {
     this.tasks[task.taskId] = task;
+    this._dirtyTaskIds.add(task.taskId);
+    this._deletedTaskIds.delete(task.taskId);
     if (Object.keys(this.tasks).length > this.maxTasks) {
       this._pruneIfNeeded();
     }
@@ -714,6 +1115,8 @@ class TaskStore {
   /** @param {Record<string, any>} task */
   putTask(task) {
     this.tasks[task.taskId] = task;
+    this._dirtyTaskIds.add(task.taskId);
+    this._deletedTaskIds.delete(task.taskId);
     if (Object.keys(this.tasks).length > this.maxTasks) {
       this._pruneIfNeeded();
     }
@@ -791,6 +1194,7 @@ class TaskStore {
         typeof this.settings?.quotaSaverMode === "boolean"
           ? this.settings.quotaSaverMode
           : true,
+      saveDiffSnapshots: Boolean(this.settings?.saveDiffSnapshots),
     };
   }
 
@@ -798,8 +1202,12 @@ class TaskStore {
    * Persist partial settings patch atomically.
    * @param {Partial<{ preferredProvider: string | null, preferredModel: string | null, fastModel: string | null, preferredReasoningEffort: string | null, preferredServiceTier: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean, showQuotaBanner: boolean, autoShareSession: boolean, quotaSaverMode: boolean }>} patch
    */
-  updateSettings(patch = {}) {
+  updateSettings(patch = {}, opts = {}) {
+    const prevSettings = this.getSettings();
     const next = this.getSettings();
+    /** @type {Record<string, any>} */
+    const fieldDelta = Object.create(null);
+
     if (Object.prototype.hasOwnProperty.call(patch, "preferredProvider")) {
       const raw =
         patch.preferredProvider === null || patch.preferredProvider === undefined
@@ -810,6 +1218,7 @@ class TaskStore {
       } else {
         next.preferredProvider = assertProviderName(raw);
       }
+      fieldDelta.preferredProvider = next.preferredProvider;
     }
     const cleanModelVal = (val) => {
       if (val === null || val === undefined) return null;
@@ -822,9 +1231,11 @@ class TaskStore {
     };
     if (Object.prototype.hasOwnProperty.call(patch, "preferredModel")) {
       next.preferredModel = cleanModelVal(patch.preferredModel);
+      fieldDelta.preferredModel = next.preferredModel;
     }
     if (Object.prototype.hasOwnProperty.call(patch, "fastModel")) {
       next.fastModel = cleanModelVal(patch.fastModel);
+      fieldDelta.fastModel = next.fastModel;
     }
     if (Object.prototype.hasOwnProperty.call(patch, "preferredReasoningEffort")) {
       const raw = patch.preferredReasoningEffort ? String(patch.preferredReasoningEffort).trim().toLowerCase() : "";
@@ -835,39 +1246,51 @@ class TaskStore {
       } else {
         throw new Error(`Invalid reasoningEffort: ${raw}`);
       }
+      fieldDelta.preferredReasoningEffort = next.preferredReasoningEffort;
     }
     if (Object.prototype.hasOwnProperty.call(patch, "preferredServiceTier")) {
       next.preferredServiceTier = validateSavedServiceTier(patch.preferredServiceTier);
+      fieldDelta.preferredServiceTier = next.preferredServiceTier;
     }
-    if (typeof patch.collaborationEnabled === "boolean") {
-      next.collaborationEnabled = patch.collaborationEnabled;
+    for (const boolKey of [
+      "collaborationEnabled",
+      "defaultEphemeral",
+      "telemetryEnabled",
+      "hideTelemetryContent",
+      "showQuotaBanner",
+      "autoShareSession",
+      "quotaSaverMode",
+      "saveDiffSnapshots",
+    ]) {
+      if (typeof patch[boolKey] === "boolean") {
+        next[boolKey] = patch[boolKey];
+        fieldDelta[boolKey] = patch[boolKey];
+      }
     }
-    if (typeof patch.defaultEphemeral === "boolean") {
-      next.defaultEphemeral = patch.defaultEphemeral;
-    }
-    if (typeof patch.telemetryEnabled === "boolean") {
-      next.telemetryEnabled = patch.telemetryEnabled;
-    }
-    if (typeof patch.hideTelemetryContent === "boolean") {
-      next.hideTelemetryContent = patch.hideTelemetryContent;
-    }
-    if (typeof patch.showQuotaBanner === "boolean") {
-      next.showQuotaBanner = patch.showQuotaBanner;
-    }
-    if (typeof patch.autoShareSession === "boolean") {
-      next.autoShareSession = patch.autoShareSession;
-    }
-    if (typeof patch.quotaSaverMode === "boolean") {
-      next.quotaSaverMode = patch.quotaSaverMode;
-    }
+
+    const expectedSettingsVersion =
+      typeof opts.expectedSettingsVersion === "number"
+        ? opts.expectedSettingsVersion
+        : typeof /** @type {any} */ (patch).expectedSettingsVersion === "number"
+          ? /** @type {any} */ (patch).expectedSettingsVersion
+          : undefined;
+
+    const prevDirtyPatch = Object.assign(Object.create(null), this._dirtySettingsPatch);
+    Object.assign(this._dirtySettingsPatch, fieldDelta);
     this.settings = next;
-    this.save();
+    try {
+      this.save({ expectedSettingsVersion });
+    } catch (err) {
+      this.settings = prevSettings;
+      this._dirtySettingsPatch = prevDirtyPatch;
+      throw err;
+    }
     return this.getSettings();
   }
 
   /**
    * Update default model, fast ask model, reasoning effort, and quota-saver toggles together.
-   * @param {{ model?: string | null, fastModel?: string | null, reasoningEffort?: string | null, serviceTier?: string | null, quotaSaverMode?: boolean, autoShareSession?: boolean }} [opts]
+   * @param {{ model?: string | null, fastModel?: string | null, reasoningEffort?: string | null, serviceTier?: string | null, quotaSaverMode?: boolean, autoShareSession?: boolean, expectedSettingsVersion?: number }} [opts]
    */
   setModelSettings(opts = {}) {
     /** @type {Record<string, any>} */
@@ -880,7 +1303,7 @@ class TaskStore {
     if (Object.prototype.hasOwnProperty.call(opts, "serviceTier")) patch.preferredServiceTier = opts.serviceTier;
     if (typeof opts.quotaSaverMode === "boolean") patch.quotaSaverMode = opts.quotaSaverMode;
     if (typeof opts.autoShareSession === "boolean") patch.autoShareSession = opts.autoShareSession;
-    return this.updateSettings(patch);
+    return this.updateSettings(patch, { expectedSettingsVersion: opts.expectedSettingsVersion });
   }
 
   /**
@@ -904,22 +1327,47 @@ class TaskStore {
    * @returns {number} count removed
    */
   clearFinished() {
-    let removed = 0;
+    /** @type {string[]} */
+    const removedIds = [];
+    /** @type {Record<string, any>} */
+    const removedRecords = {};
+    const nowIso = new Date(this.now()).toISOString();
     for (const [id, task] of Object.entries(this.tasks)) {
       if (task && TERMINAL_STATES.has(task.status)) {
-        delete this.tasks[id];
-        this._persistedStatus.delete(id);
-        this._clearLogSizeCache(id);
-        try {
-          fs.rmSync(this.getTaskDir(id), { recursive: true, force: true });
-        } catch {
-          // Ignore cleanup failure
-        }
-        removed += 1;
+        removedIds.push(id);
+        removedRecords[id] = task;
       }
     }
-    if (removed > 0) this.save();
-    return removed;
+    if (removedIds.length === 0) return 0;
+
+    const prevDirty = new Set(this._dirtyTaskIds);
+    const prevDeleted = new Map(this._deletedTaskIds);
+    for (const id of removedIds) {
+      delete this.tasks[id];
+      this._dirtyTaskIds.delete(id);
+      this._deletedTaskIds.set(id, nowIso);
+    }
+    try {
+      this.save();
+    } catch (err) {
+      for (const id of removedIds) {
+        this.tasks[id] = removedRecords[id];
+      }
+      this._dirtyTaskIds = prevDirty;
+      this._deletedTaskIds = prevDeleted;
+      throw err;
+    }
+    // Remove per-task artifact directories only after durable state.json write succeeded
+    for (const id of removedIds) {
+      this._persistedStatus.delete(id);
+      this._clearLogSizeCache(id);
+      try {
+        fs.rmSync(this.getTaskDir(id), { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+    return removedIds.length;
   }
 
   /**
@@ -935,29 +1383,54 @@ class TaskStore {
       return process.platform === "win32" ? resolved.toLowerCase() : resolved;
     };
     const target = normalizeProjectPath(rawProjectPath);
-    let removed = 0;
+    /** @type {string[]} */
+    const removedIds = [];
+    /** @type {Record<string, any>} */
+    const removedRecords = {};
+    const nowIso = new Date(this.now()).toISOString();
     for (const [id, task] of Object.entries(this.tasks)) {
       if (!task || !TERMINAL_STATES.has(task.status) || !task.cwd) continue;
       const taskCwd = normalizeProjectPath(task.cwd);
       if (taskCwd === target) {
-        delete this.tasks[id];
-        this._persistedStatus.delete(id);
-        this._clearLogSizeCache(id);
-        try {
-          fs.rmSync(this.getTaskDir(id), { recursive: true, force: true });
-        } catch {
-          // Ignore cleanup failure
-        }
-        removed += 1;
+        removedIds.push(id);
+        removedRecords[id] = task;
       }
     }
-    if (removed > 0) this.save();
-    return removed;
+    if (removedIds.length === 0) return 0;
+
+    const prevDirty = new Set(this._dirtyTaskIds);
+    const prevDeleted = new Map(this._deletedTaskIds);
+    for (const id of removedIds) {
+      delete this.tasks[id];
+      this._dirtyTaskIds.delete(id);
+      this._deletedTaskIds.set(id, nowIso);
+    }
+    try {
+      this.save();
+    } catch (err) {
+      for (const id of removedIds) {
+        this.tasks[id] = removedRecords[id];
+      }
+      this._dirtyTaskIds = prevDirty;
+      this._deletedTaskIds = prevDeleted;
+      throw err;
+    }
+    for (const id of removedIds) {
+      this._persistedStatus.delete(id);
+      this._clearLogSizeCache(id);
+      try {
+        fs.rmSync(this.getTaskDir(id), { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+    return removedIds.length;
   }
 }
 
 module.exports = {
   TaskStore,
+  ConflictError,
   TERMINAL_STATES,
   isPidAlive,
 };

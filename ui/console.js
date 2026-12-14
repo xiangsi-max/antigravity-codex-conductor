@@ -66,9 +66,12 @@
       relayModeSub: "Official app-server + Isolated --worktree + Prompt Cache Reuse",
       kpiRuns: "Total Runs",
       kpiSuccess: "Success Rate",
-      kpiTokens: "Total Tokens",
-      kpiEfficiency: "Quota Efficiency",
+      kpiTokens: "Provider Usage",
+      kpiEfficiency: "Cache & Compaction",
       kpiAvgDur: "Avg Duration",
+      usageUnknown: "Unknown",
+      threadSelectionLabel: "Thread Selection",
+      briefSharedBadge: "Brief Shared",
       trendTitle: "7-Day Activity",
       metricRuns: "Runs",
       metricTokens: "Tokens",
@@ -117,6 +120,10 @@
       reviewFindings: "Structured Review Findings",
       lastMessage: "Handoff Summary",
       diffStat: "Scoped Git Status & Diff",
+      diffSourceLive: "Current Workspace",
+      diffSourceSnapshot: "Task Snapshot",
+      diffSnapshotsLabel: "Save Task Completion Diff Snapshots",
+      diffSnapshotsDesc: "Store per-task completion diffs (32 KiB cap) under tasks/<taskId>/diff-snapshot.json before releasing write locks.",
       timeline: "Live Event Timeline",
       sev: "Severity",
       file: "File",
@@ -244,9 +251,12 @@
       relayModeSub: "官方 app-server + 隔离 --worktree + 热线程 Prompt Cache 复用",
       kpiRuns: "累计调用",
       kpiSuccess: "成功率",
-      kpiTokens: "累计 Token",
-      kpiEfficiency: "省额与缓存效率",
+      kpiTokens: "服务端用量",
+      kpiEfficiency: "缓存与本地压缩",
       kpiAvgDur: "平均耗时",
+      usageUnknown: "未知",
+      threadSelectionLabel: "线程选择说明",
+      briefSharedBadge: "已共享简报",
       trendTitle: "近 7 天趋势",
       metricRuns: "次数",
       metricTokens: "Token",
@@ -295,6 +305,10 @@
       reviewFindings: "结构化交叉评审结果",
       lastMessage: "交接摘要",
       diffStat: "作用域 Git 状态与着色 Diff",
+      diffSourceLive: "当前工作区",
+      diffSourceSnapshot: "任务结束快照",
+      diffSnapshotsLabel: "保存任务结束差异快照",
+      diffSnapshotsDesc: "在释放写锁前将任务结束时的差异正文（32 KiB 上限）单独保存到 tasks/<taskId>/diff-snapshot.json，不进入遥测。",
       timeline: "实时事件流",
       sev: "级别",
       file: "文件",
@@ -941,6 +955,32 @@
     const byRole = tel.byRole && typeof tel.byRole === "object" ? Object.entries(tel.byRole) : [];
     const byProject = Array.isArray(tel.byProject) ? tel.byProject : [];
 
+    // Separate provider-reported usage, server cache ratio, and local handoff compaction estimate (R06-D)
+    const pu = tel.providerUsage && typeof tel.providerUsage === "object" ? tel.providerUsage : null;
+    const hc = tel.handoffCompression && typeof tel.handoffCompression === "object" ? tel.handoffCompression : null;
+    const sc = tel.sessionContinuity && typeof tel.sessionContinuity === "object" ? tel.sessionContinuity : null;
+
+    const usageAvailable = pu ? Boolean(pu.available) : Boolean((tel.totalInputTokens || 0) > 0 || (tel.totalOutputTokens || 0) > 0);
+    const providerInput = pu ? Number(pu.inputTokens || 0) : Number(tel.totalInputTokens || 0);
+    const providerCached = pu ? Number(pu.cachedInputTokens || 0) : Number(tel.totalCachedTokens || 0);
+    const providerTotal = pu ? Number(pu.totalTokens || 0) : Number(tel.totalTokens || 0);
+    const cacheRateValue = !usageAvailable
+      ? t("usageUnknown")
+      : (providerInput > 0
+          ? `${pu && typeof pu.cacheHitRate === "number" ? pu.cacheHitRate : Math.round((providerCached / providerInput) * 100)}%`
+          : "—");
+    const savedChars = hc ? Number(hc.savedChars || 0) : 0;
+    const estAvoidedTok = hc ? Number(hc.estimatedTokensAvoided || 0) : Math.round(savedChars / 4);
+    const warmTurns = sc ? Number(sc.reusedThreadRuns || 0) : Number(tel.reusedSessionRuns || 0);
+    const sharedBriefs = sc ? Number(sc.briefSharedRuns || 0) : 0;
+    const tokensDisplay = usageAvailable ? fmtTokens(providerTotal) : t("usageUnknown");
+    const tokensSub = usageAvailable
+      ? `${fmtTokens(providerCached)} / ${fmtTokens(providerInput)} cached (provider)`
+      : (lang === "zh" ? "提供方未上报用量" : "usage not reported by provider");
+    const compactionSub = lang === "zh"
+      ? `压缩 ${savedChars} 字符 · 估算少传约 ${estAvoidedTok} tok (本地估算) · ${warmTurns} 热线程 / ${sharedBriefs} 简报`
+      : `${savedChars} chars compacted · ~${estAvoidedTok} tok est. (local) · ${warmTurns} warm turns / ${sharedBriefs} briefs`;
+
     return `
       <div class="cc-page">
         ${renderQuotaOrRelayBanner(health, settings)}
@@ -957,13 +997,13 @@
           </div>
           <div class="cc-kpi-card">
             <div class="cc-kpi-label">${esc(t("kpiTokens"))}</div>
-            <div class="cc-kpi-value">${esc(fmtTokens(tel.totalTokens || 0))}</div>
-            <div class="cc-kpi-sub">${esc(fmtTokens(tel.totalCachedTokens || 0))} cached</div>
+            <div class="cc-kpi-value">${esc(tokensDisplay)}</div>
+            <div class="cc-kpi-sub">${esc(tokensSub)}</div>
           </div>
           <div class="cc-kpi-card highlight">
             <div class="cc-kpi-label">${esc(t("kpiEfficiency"))}</div>
-            <div class="cc-kpi-value" style="color:var(--cc-success)">${esc(tel.cacheHitRate || 0)}%</div>
-            <div class="cc-kpi-sub">~${esc(fmtTokens(tel.estimatedTokensSaved || 0))} saved · ${esc(tel.reusedSessionRuns || 0)} warm turns</div>
+            <div class="cc-kpi-value" style="color:var(--cc-success)">${esc(cacheRateValue)}</div>
+            <div class="cc-kpi-sub">${esc(compactionSub)}</div>
           </div>
           <div class="cc-kpi-card">
             <div class="cc-kpi-label">${esc(t("kpiAvgDur"))}</div>
@@ -1103,12 +1143,21 @@
       const findings = selectedTask.reviewResult && Array.isArray(selectedTask.reviewResult.findings)
         ? selectedTask.reviewResult.findings
         : [];
+      const revCov = selectedTask.reviewCoverage || null;
+      const revAcc = selectedTask.reviewAcceptance || null;
+      const incompleteCoverage = Boolean(revCov && revCov.complete === false);
+      const verdictDisplay = selectedTask.reviewResult
+        ? (selectedTask.reviewResult.verdict === "approve" && revAcc && revAcc.approved === false
+            ? `${selectedTask.reviewResult.verdict} (not auto-approved — coverage ${revCov ? revCov.status : "incomplete"})`
+            : selectedTask.reviewResult.verdict)
+        : "";
       const reviewSection = selectedTask.reviewResult
         ? `<div class="cc-card">
              <div class="cc-card-head">
-               <h3 class="cc-section-title">${esc(t("reviewFindings"))} — ${esc(selectedTask.reviewResult.verdict)} (${esc(selectedTask.reviewResult.riskLevel)})</h3>
+               <h3 class="cc-section-title">${esc(t("reviewFindings"))} — ${esc(verdictDisplay)} (${esc(selectedTask.reviewResult.riskLevel)})</h3>
                ${canReworkFromReview ? `<button class="cc-btn cc-btn-warn" id="cc-rework-from-review">${esc(t("reworkFromReview"))}</button>` : ""}
              </div>
+             ${incompleteCoverage ? `<div class="cc-warn-callout">${esc(revCov.warning || `Incomplete review coverage (${revCov.status}); automatic approval is blocked.`)}</div>` : ""}
              <div style="font-size:12px">${esc(selectedTask.reviewResult.summary || "")}</div>
              ${findings.length === 0 ? "" : `
                <table class="cc-table">
@@ -1185,6 +1234,19 @@
         : "";
 
       const hasPatch = selectedDiff && selectedDiff.available && (selectedDiff.stat || selectedDiff.patch || selectedDiff.status);
+      const showDiffCard = Boolean(selectedDiff);
+      const diffIsSnapshot = Boolean(selectedDiff && selectedDiff.source === "snapshot");
+      const diffSourceBadge = selectedDiff
+        ? (diffIsSnapshot ? t("diffSourceSnapshot") : t("diffSourceLive"))
+        : t("diffSourceLive");
+      const diffMetaLine = selectedDiff
+        ? [
+            selectedDiff.capturedAt ? `captured ${selectedDiff.capturedAt}` : (selectedDiff.readAt ? `read ${selectedDiff.readAt}` : ""),
+            selectedDiff.baseHead ? `base ${String(selectedDiff.baseHead).slice(0, 8)}` : "",
+            selectedDiff.complete === false ? "incomplete" : (diffIsSnapshot && selectedDiff.available ? "complete" : ""),
+          ].filter(Boolean).join(" · ")
+        : "";
+      const incompleteList = selectedDiff && Array.isArray(selectedDiff.incompleteFiles) ? selectedDiff.incompleteFiles : [];
       const events = Array.isArray(selectedTask.recentEvents) ? selectedTask.recentEvents : [];
 
       inspectorHtml = `
@@ -1193,6 +1255,7 @@
             <h3 class="cc-section-title">${esc(t("metadata"))}</h3>
             <div style="display:flex;gap:6px;flex-wrap:wrap">
               ${selectedTask.reworkRound > 0 ? `<span class="cc-badge role">${esc(t("reworkRoundBadge").replace("{n}", String(selectedTask.reworkRound)))}</span>` : ""}
+              ${selectedTask.briefShared ? `<span class="cc-badge">${esc(t("briefSharedBadge"))}</span>` : ""}
               ${selectedTask.reusedSession ? `<span class="cc-badge reused">${esc(t("reusedBadge"))}</span>` : ""}
               ${delta ? `<span class="cc-badge status-completed">${esc(t("gitDeltaBadge"))}</span>` : ""}
             </div>
@@ -1205,6 +1268,9 @@
             <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("sandbox"))}</span><span class="cc-meta-v">${esc(selectedTask.sandbox)}</span></div>
             <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("duration"))}</span><span class="cc-meta-v">${esc(fmtDur(selectedTask))}</span></div>
             <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("tokenBreakdown"))}</span><span class="cc-meta-v">${esc(tokenText)}</span></div>
+            ${selectedTask.threadDecision && selectedTask.threadDecision.explanation
+              ? `<div class="cc-meta-item" style="grid-column:1 / -1"><span class="cc-meta-k">${esc(t("threadSelectionLabel"))}</span><span class="cc-meta-v">${esc(selectedTask.threadDecision.reused ? (selectedTask.threadDecision.resumeSucceeded === false ? "resume_failed" : "reused") : "new_thread")} — ${esc(selectedTask.threadDecision.explanation)}</span></div>`
+              : ""}
             <div class="cc-meta-item" style="grid-column:1 / -1"><span class="cc-meta-k">${esc(t("cwd"))}</span><span class="cc-meta-v">${esc(diffCwd)}</span></div>
           </div>
           ${selectedTask.codexThreadId ? `
@@ -1233,14 +1299,25 @@
             <h3 class="cc-section-title">${esc(t("lastMessage"))}</h3>
             <pre class="cc-pre">${esc(selectedTask.lastMessage || selectedTask.error)}</pre>
           </div>` : ""}
-        ${hasPatch ? `
+        ${showDiffCard ? `
           <div class="cc-card">
             <div class="cc-card-head">
               <h3 class="cc-section-title">${esc(t("diffStat"))}</h3>
-              ${selectedDiff.scoped ? `<span class="cc-badge worktree">scoped</span>` : ""}
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                <span class="cc-badge ${diffIsSnapshot ? "role" : "worktree"}">${esc(diffSourceBadge)}</span>
+                ${selectedDiff.scoped ? `<span class="cc-badge worktree">scoped</span>` : ""}
+                <div class="cc-seg">
+                  <button class="cc-seg-btn ${!diffIsSnapshot ? "active" : ""}" id="cc-diff-live">${esc(t("diffSourceLive"))}</button>
+                  <button class="cc-seg-btn ${diffIsSnapshot ? "active" : ""}" id="cc-diff-snapshot">${esc(t("diffSourceSnapshot"))}</button>
+                </div>
+              </div>
             </div>
-            ${selectedDiff.stat ? `<pre class="cc-pre" style="max-height:110px">${esc(selectedDiff.stat)}</pre>` : ""}
-            ${selectedDiff.patch ? `<pre class="cc-pre">${colorizeDiffHtml(selectedDiff.patch)}</pre>` : ""}
+            ${diffMetaLine ? `<div style="font-size:11px;color:var(--cc-text-muted)">${esc(diffMetaLine)}</div>` : ""}
+            ${incompleteList.length > 0 ? `<div class="cc-warn-callout">Incomplete snapshot files: ${esc(incompleteList.map((f) => `${f.path} (${f.reason})`).join(", "))}</div>` : ""}
+            ${selectedDiff.available
+              ? `${selectedDiff.stat ? `<pre class="cc-pre" style="max-height:110px">${esc(selectedDiff.stat)}</pre>` : ""}
+                 ${selectedDiff.patch ? `<pre class="cc-pre">${colorizeDiffHtml(selectedDiff.patch)}</pre>` : ""}`
+              : `<div class="cc-empty" style="padding:12px">${esc(selectedDiff.reason || "Diff unavailable.")}</div>`}
           </div>` : ""}
         <div class="cc-card">
           <h3 class="cc-section-title">${esc(t("timeline"))} (${events.length})</h3>
@@ -1588,6 +1665,7 @@
           ${toggleRow("cc-set-quota-saver", t("quotaSaverLabel"), t("quotaSaverDesc"), settings.quotaSaverMode !== false)}
           ${toggleRow("cc-set-quota-banner", t("quotaBannerLabel"), t("quotaBannerDesc"), settings.showQuotaBanner !== false)}
           ${toggleRow("cc-set-ephemeral", t("ephemeralLabel"), t("ephemeralDesc"), Boolean(settings.defaultEphemeral))}
+          ${toggleRow("cc-set-diff-snapshots", t("diffSnapshotsLabel"), t("diffSnapshotsDesc"), Boolean(settings.saveDiffSnapshots))}
           ${toggleRow("cc-set-telemetry", t("telemetryLabel"), t("telemetryDesc"), settings.telemetryEnabled !== false)}
           ${toggleRow("cc-set-privacy", t("privacyLabel"), t("privacyDesc"), Boolean(settings.hideTelemetryContent))}
           <div style="display:flex;justify-content:flex-end;margin-top:6px">
@@ -2199,10 +2277,19 @@
       );
     });
 
+    bind("cc-diff-live", () => {
+      if (typeof bridge.setDiffSource === "function") bridge.setDiffSource("live");
+      void bridge.refresh();
+    });
+    bind("cc-diff-snapshot", () => {
+      if (typeof bridge.setDiffSource === "function") bridge.setDiffSource("snapshot");
+      void bridge.refresh();
+    });
     bind("cc-set-auto-share", () => void bridge.updateSettings({ autoShareSession: settings.autoShareSession === false }));
     bind("cc-set-quota-saver", () => void bridge.updateSettings({ quotaSaverMode: settings.quotaSaverMode === false }));
     bind("cc-set-quota-banner", () => void bridge.updateSettings({ showQuotaBanner: settings.showQuotaBanner === false }));
     bind("cc-set-ephemeral", () => void bridge.updateSettings({ defaultEphemeral: !settings.defaultEphemeral }));
+    bind("cc-set-diff-snapshots", () => void bridge.updateSettings({ saveDiffSnapshots: !settings.saveDiffSnapshots }));
     bind("cc-set-telemetry", () => void bridge.updateSettings({ telemetryEnabled: settings.telemetryEnabled === false }));
     bind("cc-set-privacy", () => void bridge.updateSettings({ hideTelemetryContent: !settings.hideTelemetryContent }));
     bind("cc-clear-telemetry", () => void bridge.clearTelemetry());
