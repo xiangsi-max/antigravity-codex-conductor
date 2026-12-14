@@ -511,11 +511,20 @@ async function buildScopedDiff(cwd, touchedFiles, maxBytes = 32 * 1024, execFile
 
 /**
  * Compute a unified diff between an in-memory pre-task Buffer and a post-task working-tree file
- * (or deletion) using `git diff --no-index`, rewriting temp headers back to `a/<relPath>` / `b/<relPath>`.
+ * (or deletion) using `git diff --no-index`, rewriting ONLY temp file headers BEFORE the first
+ * `@@` hunk marker back to `a/<relPath>` / `b/<relPath>` so hunk body lines starting with
+ * `--- ` or `+++ ` are preserved verbatim.
+ *
+ * `git diff --no-index` exit semantics:
+ * - exit code `0`: identical (ok, empty patch)
+ * - exit code `1`: differences exist (ok, unified patch)
+ * - exit code >= 2 / null / signal: execution error (`ok: false`)
+ *
  * @param {string} relPath
  * @param {Buffer} beforeBuf
  * @param {Buffer | null} afterBuf
  * @param {typeof execFile} [execFileFn]
+ * @returns {Promise<{ ok: boolean, patch: string, exitCode: number | null, error: string | null }>}
  */
 async function diffBuffersUnified(relPath, beforeBuf, afterBuf, execFileFn = execFile) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-snap-diff-"));
@@ -530,23 +539,51 @@ async function diffBuffersUnified(relPath, beforeBuf, afterBuf, execFileFn = exe
       execFileFn,
       6000
     );
-    // git diff --no-index exits 1 when differences exist, 0 when identical
+    // git diff --no-index exits 0 (identical) or 1 (differences found); any other exit is an error.
+    const normalExit = res.ok || res.exitCode === 1;
+    if (!normalExit) {
+      return {
+        ok: false,
+        patch: "",
+        exitCode: res.exitCode,
+        error: `git diff --no-index failed (exit ${res.exitCode ?? "error"}): ${(res.stderr || "unknown error").trim()}`,
+      };
+    }
     const raw = (res.stdout || "").trimEnd();
-    if (!raw) return "";
+    if (!raw) {
+      return { ok: true, patch: "", exitCode: res.exitCode, error: null };
+    }
     const lines = raw.split(/\r?\n/);
     const out = [];
+    let inHunk = false;
+    let rewroteDiffHeader = false;
+    let rewroteMinusHeader = false;
+    let rewrotePlusHeader = false;
     for (const line of lines) {
-      if (line.startsWith("diff --git ")) {
-        out.push(`diff --git a/${relPath} b/${relPath}`);
-      } else if (line.startsWith("--- ")) {
-        out.push(`--- a/${relPath}`);
-      } else if (line.startsWith("+++ ")) {
-        out.push(afterBuf === null ? "+++ /dev/null" : `+++ b/${relPath}`);
+      if (!inHunk && line.startsWith("@@ ")) {
+        inHunk = true;
+        out.push(line);
+        continue;
+      }
+      if (!inHunk) {
+        if (!rewroteDiffHeader && line.startsWith("diff --git ")) {
+          rewroteDiffHeader = true;
+          out.push(`diff --git a/${relPath} b/${relPath}`);
+        } else if (!rewroteMinusHeader && line.startsWith("--- ")) {
+          rewroteMinusHeader = true;
+          out.push(`--- a/${relPath}`);
+        } else if (!rewrotePlusHeader && line.startsWith("+++ ")) {
+          rewrotePlusHeader = true;
+          out.push(afterBuf === null ? "+++ /dev/null" : `+++ b/${relPath}`);
+        } else {
+          out.push(line);
+        }
       } else {
+        // Inside hunk(s): preserve every line verbatim (including leading "--- ", "+++ ", spaces).
         out.push(line);
       }
     }
-    return out.join("\n");
+    return { ok: true, patch: out.join("\n"), exitCode: res.exitCode, error: null };
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -729,10 +766,22 @@ async function captureTaskDiffSnapshot(beforeSnap, afterSnap, delta, opts = {}, 
         ? beforeBaselines[relPath]
         : null;
       if (baseRec && baseRec.available && Buffer.isBuffer(baseRec.content)) {
-        const taskOnlyDiff = await diffBuffersUnified(relPath, baseRec.content, postBuf, execFileFn);
-        if (taskOnlyDiff) {
+        const diffRes = await diffBuffersUnified(relPath, baseRec.content, postBuf, execFileFn);
+        if (!diffRes.ok) {
+          const detail = diffRes.error || "git diff --no-index failed";
+          incompleteFiles.push({
+            path: relPath,
+            reason: "git_diff_failed",
+            detail,
+          });
+          statLines.push(` ${relPath} | diff failed (${detail})`);
+          fileSections.push({
+            path: relPath,
+            text: `diff --git a/${relPath} b/${relPath}\n[diff capture failed: ${detail}]`,
+          });
+        } else if (diffRes.patch) {
           statLines.push(` ${relPath} | modified (task delta vs pre-task baseline)`);
-          fileSections.push({ path: relPath, text: taskOnlyDiff });
+          fileSections.push({ path: relPath, text: diffRes.patch });
         } else {
           statLines.push(` ${relPath} | metadata/index status changed`);
           fileSections.push({
@@ -785,6 +834,8 @@ async function captureTaskDiffSnapshot(beforeSnap, afterSnap, delta, opts = {}, 
 
     // Tracked file (modified, deleted, or committed during task)
     let diffText = "";
+    let diffFailed = false;
+    let diffFailureDetail = "";
     if (baseRef) {
       const r = await runGitCommand(
         root,
@@ -792,18 +843,52 @@ async function captureTaskDiffSnapshot(beforeSnap, afterSnap, delta, opts = {}, 
         execFileFn,
         6000
       );
-      if (r.ok) diffText = r.stdout.trimEnd();
+      if (r.ok) {
+        diffText = r.stdout.trimEnd();
+      } else {
+        diffFailed = true;
+        diffFailureDetail = `git diff failed (exit ${r.exitCode ?? "error"}): ${(r.stderr || "unknown error").trim()}`;
+      }
     } else {
       const [stagedR, unstagedR] = await Promise.all([
         runGitCommand(root, ["--literal-pathspecs", "diff", "--cached", "--no-color", "--", relPath], execFileFn, 6000),
         runGitCommand(root, ["--literal-pathspecs", "diff", "--no-color", "--", relPath], execFileFn, 6000),
       ]);
+      /** @type {string[]} */
+      const failedSides = [];
+      if (!stagedR.ok) {
+        failedSides.push(
+          `staged diff failed (exit ${stagedR.exitCode ?? "error"}): ${(stagedR.stderr || "unknown error").trim()}`
+        );
+      }
+      if (!unstagedR.ok) {
+        failedSides.push(
+          `unstaged diff failed (exit ${unstagedR.exitCode ?? "error"}): ${(unstagedR.stderr || "unknown error").trim()}`
+        );
+      }
+      if (failedSides.length > 0) {
+        diffFailed = true;
+        diffFailureDetail = failedSides.join("; ");
+      }
       diffText = [stagedR.ok ? stagedR.stdout.trimEnd() : "", unstagedR.ok ? unstagedR.stdout.trimEnd() : ""]
         .filter(Boolean)
         .join("\n");
     }
 
-    if (/^Binary files .* differ$/m.test(diffText)) {
+    if (diffFailed) {
+      incompleteFiles.push({
+        path: relPath,
+        reason: "git_diff_failed",
+        detail: diffFailureDetail,
+      });
+      statLines.push(` ${relPath} | diff failed (${diffFailureDetail})`);
+      fileSections.push({
+        path: relPath,
+        text: diffText
+          ? `${diffText}\n\n[incomplete diff capture for ${relPath}: ${diffFailureDetail}]`
+          : `diff --git a/${relPath} b/${relPath}\n[diff capture failed: ${diffFailureDetail}]`,
+      });
+    } else if (/^Binary files .* differ$/m.test(diffText)) {
       incompleteFiles.push({
         path: relPath,
         reason: "binary",

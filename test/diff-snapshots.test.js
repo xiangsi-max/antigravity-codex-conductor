@@ -5,12 +5,13 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { execFileSync, spawn } = require("node:child_process");
+const { execFile, execFileSync, spawn } = require("node:child_process");
 
 const { TaskStore } = require("../src/store");
 const { TelemetryStore } = require("../src/telemetry");
 const { TaskManager } = require("../src/task-manager");
 const { createConductorServer } = require("../src/server");
+const { snapshotGitWorkspace, computeGitDelta, captureTaskDiffSnapshot } = require("../src/git-audit");
 
 const MOCK_CODEX = path.resolve(__dirname, "fixtures", "mock-codex.mjs");
 
@@ -326,6 +327,90 @@ test("R05-C: deleted worktree preserves snapshot review, refuses live main-works
     assert.ok(!uncapSnap.patch.includes("MAIN_WORKSPACE_SECRET"));
   } finally {
     try { execFileSync("git", ["worktree", "remove", "--force", linkedWt], { cwd: mainRepo, windowsHide: true }); } catch {}
+    cleanupDir(tmpDir);
+  }
+});
+
+test("E4 & E5: detects single-side staged/unstaged diff failures, --no-index errors, and preserves hunk header-like lines verbatim", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-e4e5-"));
+  const unbornRepo = path.join(tmpDir, "unborn");
+  const dirtyRepo = path.join(tmpDir, "dirty");
+  try {
+    // 1. Unborn repo: app.txt created, staged, and further edited during task; single-side diff failure marks git_diff_failed
+    fs.mkdirSync(unbornRepo, { recursive: true });
+    execFileSync("git", ["init", "-b", "main"], { cwd: unbornRepo, windowsHide: true });
+    const beforeUnborn = await snapshotGitWorkspace(unbornRepo, execFile);
+    fs.writeFileSync(path.join(unbornRepo, "app.txt"), "staged-v1\n", "utf8");
+    execFileSync("git", ["add", "app.txt"], { cwd: unbornRepo, windowsHide: true });
+    fs.writeFileSync(path.join(unbornRepo, "app.txt"), "staged-v1\nunstaged-v2\n", "utf8");
+    const afterUnborn = await snapshotGitWorkspace(unbornRepo, execFile);
+    const deltaUnborn = await computeGitDelta(beforeUnborn, afterUnborn, execFile);
+
+    const snapUnstagedFail = await captureTaskDiffSnapshot(
+      beforeUnborn,
+      afterUnborn,
+      deltaUnborn,
+      { taskId: "e4-unstaged-fail" },
+      (file, args, opts, cb) => {
+        if (args.includes("diff") && !args.includes("--cached")) {
+          const e = Object.assign(new Error("unstaged git error"), { code: 128 });
+          return process.nextTick(cb, e, "", "fatal: unstaged diff error");
+        }
+        return execFile(file, args, opts, cb);
+      }
+    );
+    assert.equal(snapUnstagedFail.complete, false);
+    assert.ok(snapUnstagedFail.incompleteFiles.some((f) => f.path === "app.txt" && f.reason === "git_diff_failed" && /unstaged/i.test(f.detail)));
+    assert.doesNotMatch(snapUnstagedFail.patch, /File mode or index metadata changed/);
+
+    // Reverse: staged fails with exit 128, unstaged succeeds -> also marks git_diff_failed
+    const snapStagedFail = await captureTaskDiffSnapshot(
+      beforeUnborn,
+      afterUnborn,
+      deltaUnborn,
+      { taskId: "e4-staged-fail" },
+      (file, args, opts, cb) => {
+        if (args.includes("diff") && args.includes("--cached")) {
+          const e = Object.assign(new Error("staged git error"), { code: 128 });
+          return process.nextTick(cb, e, "", "fatal: staged diff error");
+        }
+        return execFile(file, args, opts, cb);
+      }
+    );
+    assert.equal(snapStagedFail.complete, false);
+    assert.ok(snapStagedFail.incompleteFiles.some((f) => f.path === "app.txt" && f.reason === "git_diff_failed" && /staged/i.test(f.detail)));
+
+    // 2. Pre-existing dirty file: --no-index exit 1 succeeds preserving "--- "/"+++ "/"diff --git " hunk content; exit 2 fails cleanly
+    initGitRepo(dirtyRepo, { "doc.md": "base\n" });
+    fs.writeFileSync(path.join(dirtyRepo, "doc.md"), "-- old item\n  keep indent\n", "utf8");
+    const beforeDirty = await snapshotGitWorkspace(dirtyRepo, execFile, { capturePreexistingBaselines: true });
+    fs.writeFileSync(path.join(dirtyRepo, "doc.md"), "++ new item\n  keep indent\ndiff --git literal body\n", "utf8");
+    const afterDirty = await snapshotGitWorkspace(dirtyRepo, execFile);
+    const deltaDirty = await computeGitDelta(beforeDirty, afterDirty, execFile);
+
+    const snapOk = await captureTaskDiffSnapshot(beforeDirty, afterDirty, deltaDirty, { taskId: "e5-ok" }, execFile);
+    assert.equal(snapOk.complete, true);
+    assert.match(snapOk.patch, /^--- a\/doc\.md\r?\n\+\+\+ b\/doc\.md$/m);
+    assert.match(snapOk.patch, /^--- old item\r?\n\+\+\+ new item$/m);
+    assert.match(snapOk.patch, /^   keep indent$/m);
+    assert.match(snapOk.patch, /^\+diff --git literal body$/m);
+
+    const snapNoIndexErr = await captureTaskDiffSnapshot(
+      beforeDirty,
+      afterDirty,
+      deltaDirty,
+      { taskId: "e4-noindex-err" },
+      (file, args, opts, cb) => {
+        if (args.includes("--no-index")) {
+          const e = Object.assign(new Error("no-index fatal"), { code: 128 });
+          return process.nextTick(cb, e, "", "fatal: no-index error");
+        }
+        return execFile(file, args, opts, cb);
+      }
+    );
+    assert.equal(snapNoIndexErr.complete, false);
+    assert.ok(snapNoIndexErr.incompleteFiles.some((f) => f.path === "doc.md" && f.reason === "git_diff_failed"));
+  } finally {
     cleanupDir(tmpDir);
   }
 });
