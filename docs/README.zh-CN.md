@@ -10,7 +10,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/xiangsi-max/antigravity-codex-conductor?style=flat&color=38bdf8)](https://github.com/xiangsi-max/antigravity-codex-conductor/stargazers)
 [![CI](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml/badge.svg)](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/antigravity-codex-conductor?color=cb3837&logo=npm)](https://www.npmjs.com/package/antigravity-codex-conductor)
-[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.9.0-6366f1.svg)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xiangsi-max%2Fantigravity-codex-conductor/versions/latest)
+[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.10.0-6366f1.svg)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xiangsi-max%2Fantigravity-codex-conductor/versions/latest)
 [![Glama MCP Server](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor/badges/score.svg)](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor)
 
 **默认开启 Quota-Saver 省额架构，双 Agent 协同反而更省配额** —— 通过热线程 Prompt Cache 自动复用（`reusedSession`）、轻量只读 `codex_ask` 分层路由至 `fastModel`、`4 KB`（`4,000` 字符上限）精简交接摘要，以及 `14` 个 `visibility: ["app"]` 零 Token 控制台轮询工具，从机制上压缩 Antigravity 与 Codex 的综合消耗。Antigravity 负责总控与验收，Codex 在 `--worktree` 隔离沙箱里落地实现，支持 `codex_rework` 一键打回返工、模型感知 `service_tier` 速度档位（标准 / `Fast` / `Ultrafast`）、**0 运行时依赖**（`Node >= 20`，推荐 22 或 24；33 个 MCP 工具，`codex app-server --stdio` + `codex exec` 双引擎）。
