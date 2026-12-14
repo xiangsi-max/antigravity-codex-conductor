@@ -4,7 +4,7 @@ All notable changes to **Antigravity × Codex Conductor** will be documented in 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.10.0] - 2026-12-14
 
 ### Fixed
 - **Strict Structured Review Engine (`src/review-engine.js`, `src/task-manager.js`, `ui/console.js`)**:
@@ -23,8 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Multi-Instance Concurrency Safety (`src/file-lock.js`, `src/store.js`, `src/shared-session.js`, `src/task-manager.js`)**:
   - Added atomic `wx` file locking with `lockId` ownership, PID heartbeat, and dead-PID-only stale recovery (live holder locks are never stolen).
   - Protected `state.json` and `sessions.json` updates with lock-protected re-read + field-level settings merge, monotonic terminal task-state merging, deletion tombstones (preventing stale instances from resurrecting cleared tasks/sessions), and optimistic conflict detection (`ECONFLICT`, `expectedSettingsVersion`, `expectedBriefRevision`), while keeping single-instance coalesced burst performance within the pinned benchmark ceiling via a fast-path `state.rev` generation nonce.
-  - Added per-worktree cross-instance write locks (`<git-dir>/codex-conductor.write.lock` for Git worktrees; temp hash lock outside Git) so two MCP servers with separate `--data-dir` paths still serialize same-worktree edits while linked worktrees run in parallel.
-  - Added legacy `v0.9.0` `state.json` / `sessions.json` upgrade, restart, and rollback-schema compatibility tests (`test/multi-instance.test.js`).
+  - Added per-worktree cross-instance write locks (`<git-dir>/codex-conductor.write.lock` for Git worktrees, canonicalized via `realpathSync.native` across macOS symlinks and Windows 8.3 short paths; temp hash lock outside Git) so two MCP servers with separate `--data-dir` paths still serialize same-worktree edits while linked worktrees run in parallel.
+  - Added legacy `v0.9.0` `state.json` / `sessions.json` upgrade, restart, and rollback-schema compatibility tests (`test/multi-instance.test.js`) and isolated `scripts/smoke-test.mjs` against a self-contained temp Git repo with an explicit `commitSha` review.
 - **Opt-In Completion Diff Snapshots (`src/git-audit.js`, `src/store.js`, `src/task-manager.js`, `ui/console.js`, `ui/bridge.js`)**:
   - Added opt-in `saveDiffSnapshots` setting (default `false`; env override `CODEX_CONDUCTOR_SAVE_DIFF_SNAPSHOTS=1`) capturing a 32 KiB-capped completion diff snapshot under `tasks/<taskId>/diff-snapshot.json` before releasing the task write lock (never storing patch bodies in `state.json` or `telemetry.jsonl`, and auto-deleting snapshots on clear/prune).
   - Pre-existing dirty files are diffed against task-start baselines (`git diff --no-index` header rewriting strictly before `@@` so hunk lines starting with `---`/`+++` stay intact; non-0/1 exit codes and per-file/single-side Git diff failures are recorded as `git_diff_failed` in `incompleteFiles`), and untracked/binary/oversized/truncated files are listed in `incompleteFiles`.

@@ -1,6 +1,6 @@
-# Threat Model — Antigravity × Codex Conductor (`v0.9.0`)
+# Threat Model — Antigravity × Codex Conductor (`v0.10.0`)
 
-This document records the concrete security boundaries of `antigravity-codex-conductor` verified directly against the `v0.9.0` source tree.
+This document records the concrete security boundaries of `antigravity-codex-conductor` verified directly against the `v0.10.0` source tree.
 
 ---
 
@@ -85,11 +85,11 @@ Every outbound network call in `src/` (cross-checked against `grep -n "fetch(\|h
 
 - Conductor executes exclusively documented `codex exec` and `codex app-server --stdio` subcommands and flags.
 - It never reads browser cookies, scrapes web UIs, hijacks OAuth sessions, or performs UI automation.
-- In `v0.9.0`, `codex_doctor` and `--doctor` strictly separate **measured diagnostics** (`safetyAudit`: `officialCliOnly`, `binaryProvenance`, `provenanceVerified`, `shellFallback`) from **declared policy commitments** (`safetyPolicy`: `noCookieOrSessionAccess`, `noCredentialExfiltration`, `localOnlyStorage`). Deprecated policy aliases in `safetyAudit` remain dual-written for `v0.9.x` compatibility and will be removed in `v0.10`.
+- Since `v0.9.0`, `codex_doctor` and `--doctor` strictly separate **measured diagnostics** (`safetyAudit`: `officialCliOnly`, `binaryProvenance`, `provenanceVerified`, `shellFallback`) from **declared policy commitments** (`safetyPolicy`: `noCookieOrSessionAccess`, `noCredentialExfiltration`, `localOnlyStorage`). Legacy policy aliases in `safetyAudit` remain dual-written for backward compatibility.
 
 ---
 
-## 7. Known Unmitigated Risks (`v0.9.0`)
+## 7. Known Unmitigated Risks (`v0.10.0`)
 
 1. **Cross-host / network-filesystem lock limits**: Local multi-instance coordination (`src/file-lock.js`, `src/store.js`, `src/shared-session.js`, `src/task-manager.js`) uses atomic `wx` lockfiles, same-host PID liveness verification, and lock-protected re-read/merge with deletion tombstones. Stale lock recovery and mutual exclusion assume processes run on the same host against a local filesystem and are not guaranteed across remote NFS/SMB mounts shared by multiple hosts.
 2. **Unverified OS binary signature**: `binaryProvenance` distinguishes `discovered-unverified` vs `custom-override`, but OS code-signing / publisher signatures on the resolved `codex` binary are not cryptographically verified (`provenanceVerified: false`).
