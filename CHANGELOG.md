@@ -4,6 +4,22 @@ All notable changes to **Antigravity × Codex Conductor** will be documented in 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.2] - 2026-12-14
+
+### Fixed
+- **Dark-Mode Native `<select>` Contrast & MCP App Bridge Hardening (`src/ui-builder.js`, `ui/console.css`, `ui/sidebar.css`, `ui/bridge.js`, `ui/console.js`, `ui/sidebar.js`)**:
+  - Fixed native `<select>` dropdown popups (model, reasoning effort, provider, and speed tier) rendering white-on-white in Antigravity dark mode by adding `<meta name="color-scheme" content="dark light" />`, syncing `document.documentElement.style.colorScheme` and normalized theme values inside `ui/bridge.js`, and styling `select` / `option` / `optgroup` with opaque surface/text tokens (`--cc-select-menu-bg`, `--cc-select-menu-text`).
+  - Hardened `postMessage` handling with `event.source === window.parent` checks, cleared 15 s RPC timers on settlement, and added SEP-1865 `ui/open-link` support (`bridge.openExternalLink`) for release update links.
+- **Per-Lane Warm Thread Scoping (`src/shared-session.js`, `src/task-manager.js`)**: Scoped warm reusable threads per `(sandbox, provider)` lane (`activeThreads` via `buildThreadLaneKey`, keeping legacy `activeThreadId` backward-compatible) so read-only `codex_ask` and writable `codex_dispatch` or multi-provider runs no longer clobber each other's warm slot; `autoApprove` and `profile` tasks no longer overwrite reusable slots.
+- **Unified Quota-Saver Handoff & Timeline Budgets (`src/tool-handlers.js`, `src/snapshot-builder.js`)**: Unified the 4 KB `lastMessage` cap, compacted `reviewResult`, 600-character `codex_list_tasks` preview budget (`LIST_PREVIEW_TEXT_CHARS`), and `compactEvents` (last 10 events / 240 chars each in Quota-Saver mode for model-facing `codex_status`) across all model-visible task tools while preserving full 40-event timelines and full messages/reviews in `codex_ui_snapshot`.
+- **External Ask Concurrency Scheduling & Cancellation (`src/external-providers.js`, `src/task-manager.js`)**: Routed external `codex_ask` HTTP calls through `TaskScheduler` and tracked per-task `AbortController` instances so `codex_cancel` and shutdown abort in-flight HTTP requests cleanly (combined with `AbortSignal.timeout`).
+- **POSIX Process-Group Termination, Shutdown Quiescing & Env DI (`src/process-control.js`, `src/task-scheduler.js`, `src/task-manager.js`, `src/server.js`)**: Extracted `src/process-control.js` with `detached: true` POSIX process-group spawns (`SIGTERM` → `SIGKILL` against `-pid`), added `TaskScheduler.quiesceForShutdown()` guards across async launch points, escalated graceful shutdown to hard `SIGKILL` after 1.5 s, and wired injected `this.env` consistently into worker spawns.
+- **Shared Atomic Writes & Cross-Process Locks for Providers/Telemetry (`src/file-lock.js`, `src/store.js`, `src/shared-session.js`, `src/update-checker.js`, `src/external-providers.js`, `src/telemetry.js`)**: Extracted shared `atomicWriteFileSync` (with 3× `renameSync` retry before Windows `copyFileSync` fallback), added `providers.json.lock` + `configRevision` ping-merge protection (preventing concurrent `pingProvider` from overwriting fresh `upsert` edits), and added `telemetry.jsonl.lock` with thresholded atomic pruning.
+
+### Changed
+- **Reclaimed Non-UI `tools/list` Headroom (`src/tool-definitions.js`, `test/fixtures/tool-schema-snapshot.json`)**: Tightened verbose tool descriptions while preserving Glama TDQS 4-section format and all 33 tools / 190 documented parameters, shrinking non-UI `tools/list` from `51,839 B` to **`45,186 B`** (`−41.1%` vs `v0.8.0` baseline `76,774 B`, leaving `6,814 B` headroom under the `52,000 B` ceiling) and UI `tools/list` to **`70,089 B`**.
+- **Clearer `CODEX_CLI_PATH` Override Diagnostics (`src/snapshot-builder.js`)**: Added `overridePathKind` (`known-codex-install-dir` for `WindowsApps/OpenAI.Codex_` and `.codex/.sandbox-bin/`) and `protocolOnly=true` / `Binary override: ACTIVE` doctor explanations while keeping `officialCliOnly: false` and `provenanceVerified: false` truthful whenever a custom override path is active.
+
 ## [0.10.1] - 2026-12-14
 
 ### Fixed

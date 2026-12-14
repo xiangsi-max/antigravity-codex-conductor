@@ -1,6 +1,6 @@
-# Threat Model — Antigravity × Codex Conductor (`v0.10.0`)
+# Threat Model — Antigravity × Codex Conductor (`v0.10.2`)
 
-This document records the concrete security boundaries of `antigravity-codex-conductor` verified directly against the `v0.10.0` source tree.
+This document records the concrete security boundaries of `antigravity-codex-conductor` verified directly against the `v0.10.2` source tree.
 
 ---
 
@@ -21,13 +21,13 @@ This document records the concrete security boundaries of `antigravity-codex-con
    - Default root: `~/.gemini/codex-conductor-data` (overridable via `--data-dir=<path>`).
    - Files written by this Node process:
      - `state.json` (compact JSON via atomic temp file + `renameSync` with Windows `EPERM`/`EBUSY`/`EACCES` `copyFileSync` fallback, guaranteed temp-file cleanup on write/rename failures, cross-process `state.json.lock` re-read + field/task merge + deletion tombstones, and fast-path `state.rev` generation nonce).
-     - `state.json.lock`, `state.rev`, and `sessions.json.lock` (atomic `wx` lockfiles recording `lockId`, `pid`, `hostname`, timestamps; stale recovery only when same-host PID is confirmed dead; live holder locks are never stolen).
+     - `state.json.lock`, `state.rev`, `sessions.json.lock`, `providers.json.lock`, and `telemetry.jsonl.lock` (atomic `wx` lockfiles recording `lockId`, `pid`, `hostname`, timestamps; stale recovery only when same-host PID is confirmed dead; live holder locks are never stolen).
      - `tasks/<taskId>/events.jsonl`, `events.jsonl.1`, `stderr.log`, `stderr.log.1` (size-bounded rotating logs, default 2 MB via `_appendRotating`).
      - `tasks/<taskId>/last-message.txt`, `output-schema.json`, `review-schema.json` (per-task artifacts).
      - `tasks/<taskId>/diff-snapshot.json` (**opt-in only**, disabled by default; enabled via `saveDiffSnapshots: true` or `CODEX_CONDUCTOR_SAVE_DIFF_SNAPSHOTS=1`; capped at 32 KiB, stored outside `state.json` and never written to `telemetry.jsonl`, automatically deleted when finished tasks are cleared or pruned).
-     - `telemetry.jsonl` (local append-only usage stats; disable via `CODEX_TELEMETRY=0`, scrub titles via `CODEX_TELEMETRY_CONTENT=0`).
-     - `sessions.json` (shared workspace briefs, warm thread bindings, and deletion tombstones, protected by `sessions.json.lock`).
-     - `providers.json` (written with `0o600` on POSIX; inherits user-profile ACLs on Windows).
+     - `telemetry.jsonl` (local usage stats protected by `telemetry.jsonl.lock` with thresholded atomic pruning via `atomicWriteFileSync`; disable via `CODEX_TELEMETRY=0`, scrub titles via `CODEX_TELEMETRY_CONTENT=0`).
+     - `sessions.json` (shared workspace briefs, per-lane warm thread bindings, and deletion tombstones, protected by `sessions.json.lock`).
+     - `providers.json` (protected by `providers.json.lock` and atomic writes; written with `0o600` on POSIX; inherits user-profile ACLs on Windows).
      - `update-check.json` (6-hour cached GitHub Releases check metadata).
 2. **Cross-Instance Workspace Write Locks (`src/file-lock.js`, `src/task-manager.js`)**:
    - In-place writable tasks (`worktree: false`, non-`read-only`) acquire a per-worktree lockfile before spawning `codex exec`: `<git-dir>/codex-conductor.write.lock` for Git worktrees (so separate linked worktrees run in parallel while two Conductor instances targeting the same worktree serialize even with different `--data-dir` paths), or `<os.tmpdir()>/codex-conductor-locks/<sha256>.write.lock` outside Git repositories. Lockfiles carry `lockId` + PID heartbeat and are released only after confirmed child exit and finalization.
@@ -74,7 +74,7 @@ Every outbound network call in `src/` (cross-checked against `grep -n "fetch(\|h
 ## 5. Process Execution & Injection Controls
 
 - **Binary Resolution (`src/codex-resolver.js`)**: Resolves only the local Codex CLI executable (checking `CODEX_PATH` override, `config.toml` `CODEX_CLI_PATH`, `PATH`, npm shims, and WindowsApps). On Windows, `.cmd` shims are unwrapped to their underlying `codex.exe` whenever possible so `needsShellFallback` stays `false`.
-- **Direct Execution by Default (`src/task-manager.js:1554-1563`, `src/app-server-client.js:394-480`)**: Child processes are spawned directly without a shell (`shell: false`; when Windows `.cmd`/`.bat` shims use `cmd.exe /d /s /c`, `app-server-client` avoids double-wrapping `shell: true`). Prompts are streamed over `stdin` (`-`), never placed on `argv` (covered by >100 KB UTF-8 regression test).
+- **Direct Execution by Default (`src/process-control.js`, `src/task-manager.js`, `src/app-server-client.js`)**: Child processes are spawned directly without a shell (`shell: false`; on POSIX, workers spawn in their own detached process group so cancellation and shutdown terminate descendant subtrees via `-pid` `SIGTERM` → `SIGKILL`; when Windows `.cmd`/`.bat` shims use `cmd.exe /d /s /c`, `app-server-client` avoids double-wrapping `shell: true`). Prompts are streamed over `stdin` (`-`), never placed on `argv` (covered by >100 KB UTF-8 regression test).
 - **Shell Fallback Guards (`src/validate.js:14-52`, `src/app-server-client.js:394-425`, `src/task-manager.js:90-95, 1554-1563`, `src/store.js:803-813`)**: Provider names are validated against `/^[A-Za-z0-9_.-]+$/` (`assertProviderName`) before spawning or persisting. Whenever `binary.needsShellFallback` is true, `assertSafeShellFallbackArgs` strictly requires every `-c` flag to be followed by an allowlisted quoted assignment (`model_provider`, `service_tier`, or `model_reasoning_effort` with `[A-Za-z0-9_.-]+` values, rejecting unquoted or unknown keys and trailing `-c`) and rejects `cmd.exe` metacharacters (`&`, `|`, `<`, `>`, `^`, `%`, `!`, `;`, `` ` ``, `"`, `\r`, `\n`) across all other dynamic worker/app-server arguments (permitting ordinary paths with spaces). Doctor visibly reports `Shell fallback: ACTIVE (binary=..., reason=...)` and `safetyAudit.shellFallback: true`.
 - **Schema Validation & Argument Projection (`src/validate.js`, `src/tool-definitions.js`, `src/tool-handlers.js`, `src/server.js`)**: Tool arguments are validated against declared `inputSchema` types, required fields, enums, and numeric bounds, and projected onto `schema.properties` (`projectToolArguments`) so undeclared keys are ignored without reaching handlers.
 - **No Silent Stdio Failures (`src/server.js`)**: Unexpected `handleMessage` and stdio dispatch exceptions are logged to `stderr` and return JSON-RPC `-32603` errors for requests carrying an `id`; unknown pre-init methods (e.g. `server/discover`) return `-32601`. On `stdin` EOF, the server drains accepted in-flight handlers (bounded by each tool's own timeout), closes server state (`server.close()`), awaits queued `stdout` write callbacks (or broken-stream `error`/`close`), and then exits.
@@ -89,11 +89,11 @@ Every outbound network call in `src/` (cross-checked against `grep -n "fetch(\|h
 
 ---
 
-## 7. Known Unmitigated Risks (`v0.10.1`)
+## 7. Known Unmitigated Risks (`v0.10.2`)
 
-1. **Cross-host / network-filesystem lock limits**: Local multi-instance coordination (`src/file-lock.js`, `src/store.js`, `src/shared-session.js`, `src/task-manager.js`) uses atomic `wx` lockfiles, same-host PID liveness verification, and lock-protected re-read/merge with deletion tombstones. Stale lock recovery and mutual exclusion assume processes run on the same host against a local filesystem and are not guaranteed across remote NFS/SMB mounts shared by multiple hosts.
-2. **Unverified OS binary signature**: `binaryProvenance` distinguishes `discovered-unverified` vs `custom-override`, but OS code-signing / publisher signatures on the resolved `codex` binary are not cryptographically verified (`provenanceVerified: false`).
-3. **Unsigned commits / releases**: Git tags and npm tarballs are not yet signed with npm `--provenance` or Sigstore (planned for `v0.10`).
+1. **Cross-host / network-filesystem lock limits**: Local multi-instance coordination (`src/file-lock.js`, `src/store.js`, `src/shared-session.js`, `src/external-providers.js`, `src/telemetry.js`, `src/task-manager.js`) uses atomic `wx` lockfiles, same-host PID liveness verification, and lock-protected re-read/merge with deletion tombstones. Stale lock recovery and mutual exclusion assume processes run on the same host against a local filesystem and are not guaranteed across remote NFS/SMB mounts shared by multiple hosts.
+2. **Unverified OS binary signature**: `binaryProvenance` distinguishes `discovered-unverified` vs `custom-override` (with `overridePathKind` diagnostic classification), but OS code-signing / publisher signatures on the resolved `codex` binary are not cryptographically verified (`provenanceVerified: false`).
+3. **Unsigned commits / releases**: Git tags and npm tarballs are not yet signed with npm `--provenance` or Sigstore (planned for a future release).
 4. **Coalesced persistence window (≤400 ms)**: Non-terminal streaming updates within the active coalescing window could be lost on an uncatchable `SIGKILL` or sudden power loss. Terminal commits (`commitTask`), settings changes, and clean `stdin` close / `SIGINT` / `SIGTERM` / `exit` hooks flush synchronously. Users requiring strict per-event durability can set `CODEX_CONDUCTOR_SAVE_DELAY_MS=0`.
 5. **Windows file permissions**: On Windows, `<dataDir>/providers.json` relies on standard user-profile NTFS ACLs rather than POSIX `0o600` mode bits.
 6. **Standalone `--doctor` scope**: CLI `--doctor` inspects local files in a fresh process (`store.scope="standalone"`, `appServer.scope="standalone"`); live in-memory persistence errors and running `app-server` stderr tails are reported via the active MCP server's `codex_doctor` tool.
