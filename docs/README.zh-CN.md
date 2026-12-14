@@ -42,7 +42,15 @@
 
 ---
 
-## `v0.9.0` 核心升级亮点
+## `v0.9.0` 与最新工程加固（`Unreleased`）
+
+### 严格评审、并发调度安全、多实例锁、可选 Diff 快照与口径透明（`Unreleased`）
+- **严格结构化评审与覆盖率门禁（`src/review-engine.js`）**：`codex_review` 对非 Git 目录及无效 `baseBranch` / `commitSha` 直接返回结构化 `ReviewError`（不再静默回退为空 diff 或未提交变更）；Diff 截断严格按 UTF-8 码点对齐不产生 `\uFFFD`；输出 `reviewCoverage`（`full` | `truncated` | `empty` | `untracked_only`）与 `reviewAcceptance.canAutoApprove`；严格按 `STRUCTURED_REVIEW_SCHEMA` 校验评审输出，非法 JSON 直接标 `failed` 并禁止被 `codex_rework` 引用。
+- **统一并发池与防取消竞态调度（`src/task-scheduler.js`）**：`dispatch`/`ask`/`resume`/`fork`/`review`/`rework` 共享同一全局并发池（默认 `4`）；同仓写队列排队等待时不占全局槽位；取消排队或准备中的任务保证绝不延迟拉起 `codex exec`；资源与写锁仅在确认子进程退出并落盘终态后释放。
+- **多实例并发安全（`src/file-lock.js`、`src/store.js`、`src/shared-session.js`）**：基于原子 `wx` 锁文件 + 同主机死 PID 回收（绝不抢占活跃任务锁），在共享 `dataDir` 时支持设置按字段合并、任务终态单调不回退、删除墓碑防复活及 `ECONFLICT` 乐观冲突检测（`expectedSettingsVersion` / `expectedBriefRevision`）；对同一 Git worktree 跨进程、跨 `dataDir` 自动串行化写锁，同时独立 linked worktree 并行不阻塞。
+- **可选任务完成态 Diff 快照（`saveDiffSnapshots`、`diffSource: "live" | "snapshot"`）**：默认关闭（`saveDiffSnapshots: false`），可通过设置或 `CODEX_CONDUCTOR_SAVE_DIFF_SNAPSHOTS=1` 开启，在写锁释放前落盘 32 KiB 预算的 `tasks/<taskId>/diff-snapshot.json`（不写入 `state.json` 与 `telemetry.jsonl`，清理/裁剪任务时自动删除）。`codex_status` 与控制台明确区分 `live`（标注当前工作区与 `readAt`，worktree 已删时不回退主仓）与 `snapshot`（缺失时标明原因、不静默降级）。
+- **线程复用透明化与统计口径分离**：每个任务返回结构化 `threadDecision`（`mode`、`outcome`、`reasons[]`、`explanation`），严格区分 `briefShared`（仅注入共享简报）与 `reusedSession`（真正复用线程）。总览 KPI 卡片将服务端实测 Prompt Cache 命中率（未上报显式显示 `未知`，`inputTokens = 0` 显示 `—`）与本地 4 KB 交接裁剪估算（`已压缩字符 · 约估算 tok（本地）`）拆开展示，不再相加。
+- **零依赖模块化拆分**：拆出 `src/review-engine.js`、`src/task-scheduler.js`、`src/file-lock.js`、`src/tool-definitions.js`、`src/snapshot-builder.js` 与 `src/tool-handlers.js`，保持 0 运行时依赖，非 UI `tools/list` 为 **51,839 字节**（≤ 52,000 字节上限；19 非 UI / 33 全量工具 / 190 个文档化参数）。
 
 ### 稳定性加固、持久化写合并、`tools/list` 能力过滤与威胁模型（`v0.9.0`）
 - **`tools/list` 按能力过滤（非 UI 体积下降 33.1%）**：未声明 `io.modelcontextprotocol/ui` 扩展的客户端仅收到 19 个核心工具（**51,383 字节**，对比 `v0.8.0` 基线 **76,774 字节**）；UI 客户端保持全部 33 个工具（76,936 字节）。设置 `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` 可对 Glama 等检查器全量暴露。
@@ -69,9 +77,9 @@
 
 ### 为什么双引擎协作反而更省额度？（省额模式 Quota-Saver）
 默认开启 `quotaSaverMode: true`，需要明确的是：**Quota-Saver 节省的是重复发送的上下文 Token 并提高 Prompt Cache 命中率，而非改变模型 Token 单价**：
-1. **热线程 Prompt Cache 复用（`reusedSession`）**：复用工作区线程让相同前缀触发服务端缓存命中。总览页「省额与缓存效率」KPI 卡片口径如下：
-   - `cacheHitRate`（`round(totalCachedTokens / totalInputTokens * 100)`）：直接基于 **Codex CLI / 服务端返回的 usage 字段**（`usage.cachedInputTokens`、`usage.inputTokens`）计算。
-   - `estimatedTokensSaved`（`totalCachedTokens + round(totalSavedChars / 4)`）：由 **服务端实测 `cachedInputTokens`** 加上 **本地启发式估算**（`4 KB` 交接裁剪字符数 ÷ 4）组成。
+1. **热线程 Prompt Cache 复用（`reusedSession`）与透明统计口径**：复用工作区线程让相同前缀触发服务端缓存命中；每个任务均返回结构化 `threadDecision`（说明为何复用或强制隔离），并将 `briefShared`（仅注入共享简报）与 `reusedSession`（真正线程续跑）区分统计。总览页「省额与缓存效率」KPI 卡片口径如下：
+   - **服务端 Prompt Cache 命中率（`providerUsage.cacheHitRate`）**：严格基于 **Codex CLI / 服务端返回的 usage 字段**（`usage.cachedInputTokens`、`usage.inputTokens`）计算；未上报 usage 时显式展示 `未知`，`inputTokens === 0` 时展示 `—`。
+   - **本地交接裁剪估算（`handoffCompression`）**：单独展示 `4 KB` 交接裁剪字符数与本地启发式估算（`字符数 ÷ 4`），**界面不与服务端 `cachedInputTokens` 相加**；JSON 中的旧字段 `estimatedTokensSaved` 仅保留作向后兼容。
 2. **分层模型路由（`fastModel`）**：轻量只读检查（`codex_ask`）自动路由至更省的快问模型（如 DeepSeek 或 mini 系列），把高配模型额度留给重构与代码审查。
 3. **4 KB 精简交接摘要（`COMPACT_HANDOFF_CHARS = 4000`）**：自动压缩回传 Antigravity 对话上下文的交接长度，降低主控上下文膨胀。
 4. **0 Token 控制台刷新**：所有侧边栏与控制台轮询均走 `visibility: ["app"]` 专用通道（`codex_ui_*`），不消耗任何大模型 Token（且对非 UI 客户端的 `tools/list` 自动隐藏，响应体积由 76,936 字节降至 51,383 字节，对比 `v0.8.0` 基线 76,774 字节下降 33.1%）。
@@ -227,6 +235,7 @@ node src/server.js --doctor
 | `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS` | `0` | 设为 `1`（或 `true` / `yes`）时，对未声明 MCP Apps UI 扩展的客户端也列出全部 33 个工具（供 Glama 等目录/检查器使用）；默认非 UI 客户端只拿到 19 个核心工具 |
 | `CODEX_CONDUCTOR_SAVE_DELAY_MS` | `400` | 非终态 `state.json` 写合并定长窗口（毫秒）；终态立即落盘；设为 `0` 回滚为每次 `putTask` 同步写 |
 | `CODEX_CONDUCTOR_LOG_MAX_BYTES` | `2097152` (2 MB) | 单任务日志（`events.jsonl` / `stderr.log`）轮转至 `.1` 前的字节上限 |
+| `CODEX_CONDUCTOR_SAVE_DIFF_SNAPSHOTS` | `0` | 设为 `1`/`true`/`yes`/`on` 时，在任务完成释放写锁前落盘 32 KiB 上限的 Diff 快照（`tasks/<taskId>/diff-snapshot.json`）；优先级高于 `settings.saveDiffSnapshots` |
 
 ---
 

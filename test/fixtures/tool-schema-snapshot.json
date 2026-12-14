@@ -336,12 +336,28 @@
     }
   },
   "codex_open_console": {
+    "diffSource": {
+      "type": "string",
+      "enum": [
+        "live",
+        "snapshot"
+      ],
+      "required": false
+    },
     "taskId": {
       "type": "string",
       "required": false
     }
   },
   "codex_open_status": {
+    "diffSource": {
+      "type": "string",
+      "enum": [
+        "live",
+        "snapshot"
+      ],
+      "required": false
+    },
     "taskId": {
       "type": "string",
       "required": false
@@ -564,6 +580,10 @@
       "type": "boolean",
       "required": false
     },
+    "expectedSettingsVersion": {
+      "type": "integer",
+      "required": false
+    },
     "fastModel": {
       "type": "string",
       "required": false
@@ -599,6 +619,14 @@
     }
   },
   "codex_status": {
+    "diffSource": {
+      "type": "string",
+      "enum": [
+        "live",
+        "snapshot"
+      ],
+      "required": false
+    },
     "includeDiff": {
       "type": "boolean",
       "required": false
@@ -641,6 +669,10 @@
     },
     "decisions": {
       "type": "array",
+      "required": false
+    },
+    "expectedBriefRevision": {
+      "type": "integer",
       "required": false
     },
     "goal": {
@@ -773,6 +805,10 @@
       "type": "array",
       "required": false
     },
+    "expectedBriefRevision": {
+      "type": "integer",
+      "required": false
+    },
     "goal": {
       "type": "string",
       "required": false
@@ -821,6 +857,14 @@
     }
   },
   "codex_ui_snapshot": {
+    "diffSource": {
+      "type": "string",
+      "enum": [
+        "live",
+        "snapshot"
+      ],
+      "required": false
+    },
     "taskId": {
       "type": "string",
       "required": false
@@ -863,6 +907,10 @@
       "type": "boolean",
       "required": false
     },
+    "expectedSettingsVersion": {
+      "type": "integer",
+      "required": false
+    },
     "fastModel": {
       "type": "string",
       "required": false
@@ -892,6 +940,10 @@
       "required": false
     },
     "quotaSaverMode": {
+      "type": "boolean",
+      "required": false
+    },
+    "saveDiffSnapshots": {
       "type": "boolean",
       "required": false
     },

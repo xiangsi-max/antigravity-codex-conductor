@@ -4,6 +4,36 @@ All notable changes to **Antigravity × Codex Conductor** will be documented in 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Strict Structured Review Engine (`src/review-engine.js`, `src/task-manager.js`, `ui/console.js`)**:
+  - `codex_review` now fails immediately with structured `ReviewError` diagnostics (`not_git_repo`, `invalid_ref`, `git_timeout`, `git_max_buffer`, `git_error`) instead of silently treating non-Git directories or invalid `baseBranch` / `commitSha` refs as empty diffs or falling back to uncommitted changes.
+  - Diff collection uses UTF-8 code-point-safe byte budgeting (no `\uFFFD` corruption), tracks exact `reviewCoverage` (`full` | `truncated` | `empty` | `untracked_only`) including untracked/binary/truncated file summaries and unborn-HEAD staged+unstaged diffs, and blocks auto-approve presentation (`reviewAcceptance.canAutoApprove = false`) when coverage is incomplete.
+  - Structured review output is strictly validated against `STRUCTURED_REVIEW_SCHEMA` (verdict, riskLevel, summary, findings fields/line numbers/severity enums) before acceptance; invalid/malformed JSON marks the review task `failed` (`statusReason: "invalid_review_output"`) and is rejected as a `reviewTaskId` source in `codex_rework`.
+- **Unified Concurrency Pool & Per-Repo Write-Lock Scheduling (`src/task-scheduler.js`, `src/task-manager.js`)**:
+  - Merged `dispatch`, `ask`, `resume`, `fork`, `review`, and `rework` into a single `maxConcurrent` (default `4`) admission pool with atomic reservation before async prep/diff/Git snapshots.
+  - Same-repo writable tasks queue in FIFO order without consuming global execution slots while waiting, and release both concurrency slots and repo locks only after confirmed child process exit and finalization (ensuring `codex_wait` returns with slots already released).
+- **Cancellation & Lifecycle Race Safety (`src/task-scheduler.js`, `src/task-manager.js`)**:
+  - Added cancel/launch mutual exclusion so cancelling a queued or preparing task guarantees `codex exec` is never spawned afterward and aborts in-flight prep/lock waits cleanly.
+  - Enforced single `task_finished` emission, single resource release, and terminal-state stream guards so late stdout/stderr chunks cannot overwrite cancelled or failed tasks.
+
+### Added
+- **Multi-Instance Concurrency Safety (`src/file-lock.js`, `src/store.js`, `src/shared-session.js`, `src/task-manager.js`)**:
+  - Added atomic `wx` file locking with `lockId` ownership, PID heartbeat, and dead-PID-only stale recovery (live holder locks are never stolen).
+  - Protected `state.json` and `sessions.json` updates with lock-protected re-read + field-level settings merge, monotonic terminal task-state merging, deletion tombstones (preventing stale instances from resurrecting cleared tasks/sessions), and optimistic conflict detection (`ECONFLICT`, `expectedSettingsVersion`, `expectedBriefRevision`), while keeping single-instance coalesced burst performance within the pinned benchmark ceiling via a fast-path `state.rev` generation nonce.
+  - Added per-worktree cross-instance write locks (`<git-dir>/codex-conductor.write.lock` for Git worktrees; temp hash lock outside Git) so two MCP servers with separate `--data-dir` paths still serialize same-worktree edits while linked worktrees run in parallel.
+  - Added legacy `v0.9.0` `state.json` / `sessions.json` upgrade, restart, and rollback-schema compatibility tests (`test/multi-instance.test.js`).
+- **Opt-In Completion Diff Snapshots (`src/git-audit.js`, `src/store.js`, `src/task-manager.js`, `ui/console.js`, `ui/bridge.js`)**:
+  - Added opt-in `saveDiffSnapshots` setting (default `false`; env override `CODEX_CONDUCTOR_SAVE_DIFF_SNAPSHOTS=1`) capturing a 32 KiB-capped completion diff snapshot under `tasks/<taskId>/diff-snapshot.json` before releasing the task write lock (never storing patch bodies in `state.json` or `telemetry.jsonl`, and auto-deleting snapshots on clear/prune).
+  - Pre-existing dirty files are diffed against task-start baselines when captured (or explicitly marked `attributionUncertain`), and untracked/binary/oversized/truncated files are listed in `incompleteFiles`.
+  - Added `diffSource: "live" | "snapshot"` to `codex_status`, `codex_ui_snapshot`, `codex_open_status`, and `codex_open_console`: `live` labels current workspace diffs with `readAt` and refuses main-workspace fallback when an isolated worktree was removed; `snapshot` never auto-falls back to live and surfaces exact unavailability reasons (`disabled`, `not_captured`, `cleaned_up`, `write_failed`) without failing the task.
+- **Session Reuse Transparency & Separated Usage Metrics (`src/task-manager.js`, `src/telemetry.js`, `ui/console.js`)**:
+  - Separated `briefShared` (shared workspace brief injection) from `reusedSession` (warm Codex thread resume) and exposed structured `threadDecision` (`mode`, `outcome`, `attempted`, `reused`, `resumeSucceeded`, `sourceThreadId`, `reasons[]`, `explanation`) on every task and in the Console Workers inspector.
+  - Separated provider-reported prompt cache stats (`providerUsage`, showing `Unknown` when usage is omitted and `—` when `inputTokens === 0`) from local handoff compaction estimates (`handoffCompression`, never summed with cached tokens in the UI) and session continuity counts (`sessionContinuity`), while keeping legacy telemetry summary fields backward-compatible. Added `evaluateCostComparison()` requiring multi-stage total cost (including failed attempts) before claiming cost savings.
+- **Modular Core Architecture (`src/review-engine.js`, `src/task-scheduler.js`, `src/file-lock.js`, `src/tool-definitions.js`, `src/snapshot-builder.js`, `src/tool-handlers.js`, `src/server.js`)**:
+  - Extracted review scoping/validation, scheduling, cross-process file locking, tool schemas, UI snapshot building, and MCP tool dispatch into dedicated zero-dependency modules while preserving `src/server.js` public exports and non-UI `tools/list` payload budget (**51,839 bytes** ≤ 52,000 ceiling; 19 non-UI / 33 UI tools / 190 documented parameters).
+
 ## [0.9.0] - 2026-12-13
 
 ### Breaking

@@ -55,9 +55,14 @@ class TelemetryStore {
     const endMs = Date.parse(task.finishedAt || "") || this.now();
     const durationMs = Number.isFinite(startMs) ? Math.max(0, endMs - startMs) : 0;
 
-    const inputTokens = Number(task.usage?.inputTokens || 0);
-    const cachedInputTokens = Number(task.usage?.cachedInputTokens || 0);
-    const outputTokens = Number(task.usage?.outputTokens || 0);
+    const hasUsage = Boolean(
+      task.usage &&
+        typeof task.usage === "object" &&
+        (typeof task.usage.inputTokens === "number" || typeof task.usage.outputTokens === "number")
+    );
+    const inputTokens = hasUsage ? Number(task.usage.inputTokens || 0) : 0;
+    const cachedInputTokens = hasUsage ? Number(task.usage.cachedInputTokens || 0) : 0;
+    const outputTokens = hasUsage ? Number(task.usage.outputTokens || 0) : 0;
     const totalTokens = inputTokens + outputTokens;
 
     const entry = {
@@ -69,6 +74,7 @@ class TelemetryStore {
       model: task.model || null,
       status: task.status || "completed",
       durationMs,
+      usageReported: hasUsage,
       inputTokens,
       cachedInputTokens,
       outputTokens,
@@ -81,6 +87,7 @@ class TelemetryStore {
           : 0,
       projectName: task.cwd ? path.basename(String(task.cwd)) : "workspace",
       codexThreadId: task.codexThreadId || null,
+      briefShared: Boolean(task.briefShared),
       reusedThread: Boolean(task.reusedSession),
       compactMode: Boolean(task.compactMode),
       savedChars: Number(task.savedHandoffChars || 0),
@@ -149,6 +156,8 @@ class TelemetryStore {
     let totalOutputTokens = 0;
     let totalDurationMs = 0;
     let reusedSessionRuns = 0;
+    let briefSharedRuns = 0;
+    let usageReportedRuns = 0;
     let totalSavedChars = 0;
 
     /** @type {Record<string, { runs: number, tokens: number }>} */
@@ -181,12 +190,18 @@ class TelemetryStore {
       const cachedTok = Number(r.cachedInputTokens || 0);
       const outTok = Number(r.outputTokens || 0);
       const totTok = Number(r.totalTokens || inTok + outTok);
+      const reported =
+        typeof r.usageReported === "boolean"
+          ? r.usageReported
+          : (inTok > 0 || outTok > 0 || cachedTok > 0);
+      if (reported) usageReportedRuns += 1;
 
       totalInputTokens += inTok;
       totalCachedTokens += cachedTok;
       totalOutputTokens += outTok;
       totalDurationMs += Number(r.durationMs || 0);
       if (r.reusedThread) reusedSessionRuns += 1;
+      if (r.briefShared) briefSharedRuns += 1;
       totalSavedChars += Number(r.savedChars || 0);
 
       const role = String(r.role || "custom");
@@ -223,8 +238,14 @@ class TelemetryStore {
     const avgDurationSec = totalRuns > 0 ? Math.round((totalDurationMs / totalRuns / 1000) * 10) / 10 : 0;
     const cacheHitRate =
       totalInputTokens > 0 ? Math.round((totalCachedTokens / totalInputTokens) * 100) : 0;
+    const providerCacheHitRate =
+      usageReportedRuns > 0 && totalInputTokens > 0
+        ? Math.round((totalCachedTokens / totalInputTokens) * 100)
+        : null;
+    const estimatedCompactionTokensAvoided = Math.round(totalSavedChars / 4);
+    // Legacy compatibility field (kept for older clients; UI & new callers must use separated metrics below)
     const estimatedTokensSaved =
-      totalCachedTokens + Math.round(totalSavedChars / 4);
+      totalCachedTokens + estimatedCompactionTokensAvoided;
 
     const byProject = Array.from(projectMap.values())
       .sort((a, b) => b.runs - a.runs || b.lastAt.localeCompare(a.lastAt))
@@ -241,9 +262,31 @@ class TelemetryStore {
       totalCachedTokens,
       totalOutputTokens,
       avgDurationSec,
+      // Legacy top-level fields preserved for backward compatibility
       cacheHitRate,
       reusedSessionRuns,
       estimatedTokensSaved,
+      // Separated provider-reported vs local-estimate vs session-continuity metrics (R06-D)
+      providerUsage: {
+        available: usageReportedRuns > 0,
+        reportedRuns: usageReportedRuns,
+        missingRuns: Math.max(0, totalRuns - usageReportedRuns),
+        inputTokens: totalInputTokens,
+        cachedInputTokens: totalCachedTokens,
+        outputTokens: totalOutputTokens,
+        totalTokens,
+        cacheHitRate: providerCacheHitRate,
+      },
+      handoffCompression: {
+        savedChars: totalSavedChars,
+        estimatedTokensAvoided: estimatedCompactionTokensAvoided,
+        isEstimate: true,
+        method: "local_chars_div_4",
+      },
+      sessionContinuity: {
+        briefSharedRuns,
+        reusedThreadRuns: reusedSessionRuns,
+      },
       dailyTrend: Array.from(dayMap.values()),
       byRole,
       byProject,
@@ -258,7 +301,128 @@ class TelemetryStore {
   }
 }
 
+/**
+ * Evaluate a controlled A/B workflow cost comparison (direct CLI vs Conductor plugin) per R06-E.
+ * Enforces full-lifecycle cost accounting (conductor, worker, review, rework, retry),
+ * includes failed-sample costs in total cost, computes cost per passed task, and refuses to
+ * report savings percentages when passedCount === 0 or billing/baseline metadata is incomplete.
+ *
+ * @param {{
+ *   baseline?: { repoStartRef?: string, taskSpec?: string, model?: string, reasoningEffort?: string, acceptanceCriteria?: string, pricingBasis?: string },
+ *   direct?: Array<{ passed: boolean, billingComplete?: boolean, durationMs?: number, costs?: Record<string, number> }>,
+ *   conductor?: Array<{ passed: boolean, billingComplete?: boolean, durationMs?: number, costs?: Record<string, number> }>,
+ * }} input
+ */
+function evaluateCostComparison(input = {}) {
+  const baseline = input.baseline && typeof input.baseline === "object" ? input.baseline : {};
+  const requiredBaselineFields = ["repoStartRef", "taskSpec", "model", "reasoningEffort", "acceptanceCriteria", "pricingBasis"];
+  const missingBaseline = requiredBaselineFields.filter(
+    (k) => !baseline[k] || !String(baseline[k]).trim()
+  );
+
+  const summarizeGroup = (samples) => {
+    const list = Array.isArray(samples) ? samples : [];
+    let passedCount = 0;
+    let failedCount = 0;
+    let totalCost = 0;
+    let totalDurationMs = 0;
+    let billingComplete = list.length > 0;
+    const stageCosts = { conductor: 0, worker: 0, review: 0, rework: 0, retry: 0 };
+
+    for (const s of list) {
+      if (!s || typeof s !== "object") {
+        billingComplete = false;
+        continue;
+      }
+      if (s.passed) passedCount += 1;
+      else failedCount += 1;
+      if (s.billingComplete === false) billingComplete = false;
+
+      const dur = Number(s.durationMs || 0);
+      if (Number.isFinite(dur) && dur >= 0) totalDurationMs += dur;
+
+      const c = s.costs && typeof s.costs === "object" ? s.costs : null;
+      if (!c) {
+        billingComplete = false;
+        continue;
+      }
+      let sampleCost = 0;
+      for (const stage of ["conductor", "worker", "review", "rework", "retry"]) {
+        const val = c[stage];
+        if (val !== undefined) {
+          if (typeof val !== "number" || !Number.isFinite(val) || val < 0) {
+            billingComplete = false;
+          } else {
+            stageCosts[stage] += val;
+            sampleCost += val;
+          }
+        }
+      }
+      // Failed sample costs are explicitly included in totalCost
+      totalCost += sampleCost;
+    }
+
+    const sampleCount = list.length;
+    const passRate = sampleCount > 0 ? Math.round((passedCount / sampleCount) * 1000) / 10 : 0;
+    const costPerPassedTask =
+      billingComplete && passedCount > 0 ? Math.round((totalCost / passedCount) * 1e6) / 1e6 : null;
+
+    return {
+      sampleCount,
+      passedCount,
+      failedCount,
+      passRate,
+      billingComplete,
+      totalCost: Math.round(totalCost * 1e6) / 1e6,
+      totalDurationMs,
+      stageCosts,
+      costPerPassedTask,
+    };
+  };
+
+  const direct = summarizeGroup(input.direct);
+  const conductor = summarizeGroup(input.conductor);
+
+  /** @type {string[]} */
+  const blockedReasons = [];
+  if (missingBaseline.length > 0) {
+    blockedReasons.push(`Missing controlled baseline metadata: ${missingBaseline.join(", ")}.`);
+  }
+  if (!direct.billingComplete) blockedReasons.push("Direct workflow billing is incomplete or empty.");
+  if (!conductor.billingComplete) blockedReasons.push("Conductor workflow billing is incomplete or empty.");
+  if (direct.passedCount === 0) blockedReasons.push("Direct workflow has 0 passed tasks.");
+  if (conductor.passedCount === 0) blockedReasons.push("Conductor workflow has 0 passed tasks.");
+
+  let savingsPercent = null;
+  const reportable =
+    blockedReasons.length === 0 &&
+    typeof direct.costPerPassedTask === "number" &&
+    direct.costPerPassedTask > 0 &&
+    typeof conductor.costPerPassedTask === "number";
+
+  if (reportable) {
+    savingsPercent =
+      Math.round(
+        ((/** @type {number} */ (direct.costPerPassedTask) - /** @type {number} */ (conductor.costPerPassedTask)) /
+          /** @type {number} */ (direct.costPerPassedTask)) *
+          1000
+      ) / 10;
+  } else if (blockedReasons.length === 0 && direct.costPerPassedTask === 0) {
+    blockedReasons.push("Direct baseline costPerPassedTask is 0; savings ratio undefined.");
+  }
+
+  return {
+    reportable,
+    savingsPercent,
+    blockedReasons,
+    baseline,
+    direct,
+    conductor,
+  };
+}
+
 module.exports = {
   TelemetryStore,
   MAX_TELEMETRY_RECORDS,
+  evaluateCostComparison,
 };

@@ -16,6 +16,7 @@
   let inFlight = 0;
   let hostCapabilities = {};
   let selectedTaskId = "";
+  let diffSource = "live";
   let selectionGeneration = 0;
   let hasLocalTaskSelection = false;
   let pollTimer = 0;
@@ -110,11 +111,13 @@
     }
     snapshotRequestPending = true;
     const requestedTaskId = selectedTaskId;
+    const requestedDiffSource = diffSource;
     try {
-      const sc = await callServerTool("codex_ui_snapshot", {
-        taskId: requestedTaskId || undefined,
-      });
-      if (sc && requestedTaskId === selectedTaskId) {
+      /** @type {Record<string, any>} */
+      const snapArgs = { taskId: requestedTaskId || undefined };
+      if (requestedDiffSource === "snapshot") snapArgs.diffSource = "snapshot";
+      const sc = await callServerTool("codex_ui_snapshot", snapArgs);
+      if (sc && requestedTaskId === selectedTaskId && requestedDiffSource === diffSource) {
         const hasRunning = Boolean(sc.stats && sc.stats.running > 0);
         schedulePolling(hasRunning);
         emit({ type: "snapshot", data: sc });
@@ -225,6 +228,12 @@
         selectionGeneration += 1;
       }
       updateSelectedTaskId(String(id || ""));
+    },
+    setDiffSource(nextSource) {
+      const normalized = nextSource === "snapshot" ? "snapshot" : "live";
+      if (normalized === diffSource) return;
+      diffSource = normalized;
+      if (snapshotRequestPending) snapshotRefreshQueued = true;
     },
     getCapabilities() {
       return hostCapabilities;

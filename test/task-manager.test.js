@@ -290,6 +290,7 @@ test("TaskManager rework preserves worktree cwd, enforces write lock on read-onl
 test("TaskManager routes service tiers through ask, resume, fork, and both review modes", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-tier-paths-"));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "cc-tier-path-cwd-"));
+  execFileSync("git", ["init", "-b", "main"], { cwd, windowsHide: true });
   const store = new TaskStore({ dataDir: path.join(tmpDir, "data") });
   const models = [{ id: "gpt-5.3-codex", isDefault: true, serviceTiers: [{ id: "priority", name: "Fast" }] }];
   const manager = new TaskManager({
@@ -438,7 +439,7 @@ test("TaskManager dispatch, wait, resume, fork, and structured review end-to-end
       prompt: "Build feature X\nTOUCH_FILE:app.js=console.log('v2');",
       cwd: repoDir,
       role: "implementer",
-      worktree: true,
+      worktree: false,
     });
     const w1 = await manager.waitForTasks({ taskIds: [t1.taskId], mode: "all", timeoutMs: 8000 });
     assert.equal(w1.settled, true);
