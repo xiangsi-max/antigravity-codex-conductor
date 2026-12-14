@@ -42,10 +42,6 @@ function buildSafetyAudit(health) {
       : (binaryOk && versionVerified ? "discovered-unverified" : "missing"),
     provenanceVerified: false,
     shellFallback,
-    // Deprecated compatibility aliases (canonical values live under `safetyPolicy`)
-    zeroCookieOrSessionAccess: true,
-    zeroCredentialExfiltration: true,
-    localOnlyStorage: true,
     note: isCustomOverride
       ? `Custom binary override (${binarySource}) is active; official CLI flags are used without scraping cookies or browser sessions, though binary provenance is user-supplied.`
       : (officialCliOnly

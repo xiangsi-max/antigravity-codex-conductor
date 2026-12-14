@@ -696,9 +696,12 @@ class TaskStore {
     for (const task of Object.values(this.tasks)) {
       if (!task) continue;
       if (task.status === "running" || task.status === "queued") {
-        const staleOwner = task.serverPid && task.serverPid !== currentServerPid;
-        const deadChild = !task.pid || !isPidAlive(task.pid);
-        if (staleOwner || deadChild) {
+        // Live peers may own queued tasks or still be preparing a child process.
+        const peerOwnerAlive =
+          task.serverPid && task.serverPid !== currentServerPid && isPidAlive(task.serverPid);
+        if (peerOwnerAlive) continue;
+        const childAlive = task.pid && isPidAlive(task.pid);
+        if (!childAlive) {
           task.status = "interrupted";
           task.finishedAt = task.finishedAt || nowIso;
           task.updatedAt = nowIso;

@@ -1169,7 +1169,14 @@ test("CLI --doctor --json exits cleanly and reports package version diagnostics 
     assert.equal(parsed.safetyAudit.officialCliProtocolOnly, true);
     assert.equal(parsed.safetyAudit.binaryProvenance, "custom-override");
     assert.equal(parsed.safetyAudit.provenanceVerified, false);
-    assert.equal(parsed.safetyAudit.zeroCookieOrSessionAccess, true);
+    assert.deepEqual(parsed.safetyPolicy, {
+      noCookieOrSessionAccess: true,
+      noCredentialExfiltration: true,
+      localOnlyStorage: true,
+    });
+    assert.equal("zeroCookieOrSessionAccess" in parsed.safetyAudit, false);
+    assert.equal("zeroCredentialExfiltration" in parsed.safetyAudit, false);
+    assert.equal("localOnlyStorage" in parsed.safetyAudit, false);
     assert.equal(parsed.pluginChecks.uiBuildOk, true);
     assert.equal(parsed.pluginChecks.dualEngineReady, true);
   } finally {
@@ -1201,7 +1208,9 @@ test("Doctor safety lines stay consistent between codex_doctor, CLI --doctor, cu
     const doc = await call("codex_doctor", { refresh: true });
     assert.equal(doc.structuredContent.safetyAudit.officialCliOnly, false);
     assert.equal(doc.structuredContent.safetyAudit.shellFallback, true);
-    assert.equal(doc.structuredContent.safetyAudit.zeroCookieOrSessionAccess, true);
+    assert.equal("zeroCookieOrSessionAccess" in doc.structuredContent.safetyAudit, false);
+    assert.equal("zeroCredentialExfiltration" in doc.structuredContent.safetyAudit, false);
+    assert.equal("localOnlyStorage" in doc.structuredContent.safetyAudit, false);
     assert.deepEqual(doc.structuredContent.safetyPolicy, {
       noCookieOrSessionAccess: true,
       noCredentialExfiltration: true,

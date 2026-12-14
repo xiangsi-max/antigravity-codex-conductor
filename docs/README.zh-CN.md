@@ -42,7 +42,12 @@
 
 ---
 
-## `v0.10.0` 核心升级亮点
+## `v0.10.1` 稳定修复亮点
+
+### 多实例活跃任务保护、`safetyAudit` 清理与 Windows 基准门禁（`v0.10.1`）
+- **多实例启动不误杀活跃任务（`src/store.js`、`test/multi-instance.test.js`）**：`reconcileStaleTasks()` 改为跳过仍存活的对端 Conductor 进程所持有的 `running` / 准备期 / `queued` 任务及存活子进程任务，防止共享 `dataDir` 启动新实例时将活跃任务永久标成 `interrupted`。
+- **正式移除 `safetyAudit` 废弃旧键（`src/snapshot-builder.js`、`ui/console.js`）**：按计划删除 `zeroCookieOrSessionAccess`、`zeroCredentialExfiltration`、`localOnlyStorage` 旧别名，规范策略字段统一位于 `safetyPolicy`。
+- **Windows CI 基准门禁与实测体积对齐（`scripts/measure-store.mjs`、`.github/workflows/ci.yml`）**：CI 基准门禁扩展至 `ubuntu-latest` + `windows-latest`（Windows 延迟落盘上限 `120 µs/evt`，全平台统一严格限制调用方 CPU 合并开销 ≤ `56.772 µs/evt`）。
 
 ### 严格评审、并发调度安全、多实例锁、可选 Diff 快照与口径透明（`v0.10.0`）
 - **严格结构化评审与覆盖率门禁（`src/review-engine.js`）**：`codex_review` 对非 Git 目录及无效 `baseBranch` / `commitSha` 直接返回结构化 `ReviewError`（不再静默回退为空 diff 或未提交变更）；按提交审查改用 `git show --format= --patch`（空提交与无补丁合并提交不再误计为补丁）；Diff 截断严格按 UTF-8 码点对齐不产生 `\uFFFD`；输出 `reviewCoverage.status`（`full` | `truncated` | `binary_only` | `partial_binary` | `partial_untracked` | `empty` | `untracked_only`）与 `reviewAcceptance`（`eligible` 表示结果有效且覆盖完整，`approved` 还要求结论为 `approve`）；严格按 `STRUCTURED_REVIEW_SCHEMA` 校验评审输出，非法 JSON 直接标 `failed` 并禁止被 `codex_rework` 引用。
@@ -50,12 +55,12 @@
 - **多实例并发安全（`src/file-lock.js`、`src/store.js`、`src/shared-session.js`）**：基于原子 `wx` 锁文件 + 同主机死 PID 回收（绝不抢占活跃任务锁），在共享 `dataDir` 时支持设置按字段合并、任务终态单调不回退、删除墓碑防复活及 `ECONFLICT` 乐观冲突检测（`expectedSettingsVersion` / `expectedBriefRevision`）；对同一 Git worktree 跨进程、跨 `dataDir` 自动串行化写锁，同时独立 linked worktree 并行不阻塞。
 - **可选任务完成态 Diff 快照（`saveDiffSnapshots`、`diffSource: "live" | "snapshot"`）**：默认关闭（`saveDiffSnapshots: false`），可通过设置或 `CODEX_CONDUCTOR_SAVE_DIFF_SNAPSHOTS=1` 开启，在写锁释放前落盘 32 KiB 预算的 `tasks/<taskId>/diff-snapshot.json`（不写入 `state.json` 与 `telemetry.jsonl`，清理/裁剪任务时自动删除）。`codex_status` 与控制台明确区分 `live`（标注当前工作区与 `readAt`，worktree 已删时不回退主仓）与 `snapshot`（缺失时标明原因、不静默降级）。
 - **线程复用透明化与统计口径分离**：每个任务返回结构化 `threadDecision`（`mode`、`outcome`、`reasons[]`、`explanation`），严格区分 `briefShared`（仅注入共享简报）与 `reusedSession`（真正复用线程）。总览 KPI 卡片将服务端实测 Prompt Cache 命中率（未上报显式显示 `未知`，`inputTokens = 0` 显示 `—`）与本地 4 KB 交接裁剪估算（`已压缩字符 · 约估算 tok（本地）`）拆开展示，不再相加。
-- **零依赖模块化拆分**：拆出 `src/review-engine.js`、`src/task-scheduler.js`、`src/file-lock.js`、`src/tool-definitions.js`、`src/snapshot-builder.js` 与 `src/tool-handlers.js`，保持 0 运行时依赖，非 UI `tools/list` 为 **51,839 字节**（≤ 52,000 字节上限；19 非 UI / 33 全量工具 / 190 个文档化参数）。
+- **零依赖模块化拆分**：拆出 `src/review-engine.js`、`src/task-scheduler.js`、`src/file-lock.js`、`src/tool-definitions.js`、`src/snapshot-builder.js` 与 `src/tool-handlers.js`，保持 0 运行时依赖，非 UI `tools/list` 为 **51,839 字节 / 19 工具**（≤ 52,000 字节上限；对比 `v0.8.0` 基线 **76,774 字节**减少 32.5%），UI 为 **77,940 字节 / 33 工具**，共 190 个文档化参数。
 
 ## `v0.9.0` 重点更新回顾
 
 ### 稳定性加固、持久化写合并、`tools/list` 能力过滤与威胁模型（`v0.9.0`）
-- **`tools/list` 按能力过滤（非 UI 体积下降 33.1%）**：未声明 `io.modelcontextprotocol/ui` 扩展的客户端仅收到 19 个核心工具（**51,383 字节**，对比 `v0.8.0` 基线 **76,774 字节**）；UI 客户端保持全部 33 个工具（76,936 字节）。设置 `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` 可对 Glama 等检查器全量暴露。
+- **`tools/list` 按能力过滤（`v0.9.0` 历史测量值）**：`v0.9.0` 中，未声明 `io.modelcontextprotocol/ui` 扩展的客户端仅收到 19 个核心工具（**51,383 字节**，对比 `v0.8.0` 基线 **76,774 字节**减少 33.1%）；UI 客户端收到全部 33 个工具（76,936 字节）。当前 `v0.10.x` 测量值为 **51,839 字节 / 19 个非 UI 工具**（对比该基线减少 32.5%）与 **77,940 字节 / 33 个 UI 工具**。设置 `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` 可对 Glama 等检查器全量暴露。
 - **定长窗口持久化写合并与紧凑 `state.json`**：非终态任务更新按 400 ms 定长窗口合并落盘（设 `CODEX_CONDUCTOR_SAVE_DELAY_MS=0` 可回滚为每次同步写）；进入终态（`completed`/`failed`/`cancelled`/`interrupted`）、终态完整记录提交及 EOF/退出钩子立即同步 flush，磁盘写失败时按指数退避（400 ms → 30 s）重试并在 `codex_doctor` 告警。200 任务 × 60 事件实测（`docs/bench/`）：`state.json` 体积 **4.34 MB → 3.10 MB**（−28.6%）；单窗口内 1,000 事件落盘 **1,000 次 → 1 次**（含延迟落盘在内的总同步阻塞 **18.92 µs/事件**，调用循环 **5.35 µs/事件**，对比 `v0.8.0` **30,875 µs/事件**）；稳态持续流式输出 **2.24 次/秒**（≤2.5 次/秒定长上限）；终态单次立即同步 flush **14.15 ms**。
 - **2 MB 日志轮转与有界尾部读**：`events.jsonl` 与 `stderr.log` 超 2 MB 自动轮转至 `.1`（可由 `CODEX_CONDUCTOR_LOG_MAX_BYTES` 覆写，Windows 连续轮转不报错）；`readStderr` 与 `readEvents`（默认返回最新 500 条）均走有界尾部读，避免整文件 OOM。
 - **实测/声明分离体检、参数校验与安全文档**：`codex_doctor` 与 CLI `--doctor` 共用 `formatSafetyLines`，将实测字段（`safetyAudit`：`officialCliOnly`、`binaryProvenance`、`provenanceVerified`、`shellFallback`）与声明策略（`safetyPolicy`）解耦。新增 `src/validate.js`（shell fallback provider 注入防护 + 基于 `inputSchema` 的参数类型/约束校验）、`app-server` 8 KB 脱敏 stderr 环形缓冲、`--uninstall` 目标目录防误删保护、stdio 异常 `-32603` 错误响应，以及 [SECURITY.md](../SECURITY.md) 与 [威胁模型](./threat-model.md)。
@@ -84,7 +89,7 @@
    - **本地交接裁剪估算（`handoffCompression`）**：单独展示 `4 KB` 交接裁剪字符数与本地启发式估算（`字符数 ÷ 4`），**界面不与服务端 `cachedInputTokens` 相加**；JSON 中的旧字段 `estimatedTokensSaved` 仅保留作向后兼容。
 2. **分层模型路由（`fastModel`）**：轻量只读检查（`codex_ask`）自动路由至更省的快问模型（如 DeepSeek 或 mini 系列），把高配模型额度留给重构与代码审查。
 3. **4 KB 精简交接摘要（`COMPACT_HANDOFF_CHARS = 4000`）**：自动压缩回传 Antigravity 对话上下文的交接长度，降低主控上下文膨胀。
-4. **0 Token 控制台刷新**：所有侧边栏与控制台轮询均走 `visibility: ["app"]` 专用通道（`codex_ui_*`），不消耗任何大模型 Token（且对非 UI 客户端的 `tools/list` 自动隐藏，响应体积由 76,936 字节降至 51,383 字节，对比 `v0.8.0` 基线 76,774 字节下降 33.1%）。
+4. **0 Token 控制台刷新**：所有侧边栏与控制台轮询均走 `visibility: ["app"]` 专用通道（`codex_ui_*`），不消耗任何大模型 Token（且对非 UI 客户端的 `tools/list` 自动隐藏，响应体积由 77,940 字节降至 51,839 字节，对比 `v0.8.0` 基线 76,774 字节下降 32.5%）。
 
 ### 官方协议支持与合规边界
 - **100% 官方协议**：仅调用官方 Codex CLI 子命令（`codex exec`、`codex app-server --stdio`）及用户显式配置的 API 地址。
@@ -105,12 +110,12 @@
 | **4 KB 交接压缩** | 冗长终端日志与完整 diff 直接灌入上层模型上下文窗口 | `quotaSaverMode: true` 将交接文本字段（`lastMessage` 与压缩后的 `reviewResult`）限制在 `4,000` 字符以内（`COMPACT_HANDOFF_CHARS`），任务日志与 `gitDelta` 元数据持久化落盘，并可按需通过 `codex_status({ taskId, includeDiff: true })` 生成 32 KiB 预算的当前工作区 Diff |
 | **MCP App 控制台与侧栏** | 纯终端输出，切换模型/通道需手改 `config.toml` | `codex_open_console` 与 `codex_open_status` 提供实时进度、Diff 查看、一键切换模型/通道/速度档位，并通过 14 个 `visibility: ["app"]` 工具实现零 Token 轮询 |
 
-## 能力对比：为什么选择 Codex Conductor `v0.10.0`？
+## 能力对比：为什么选择 Codex Conductor `v0.10.1`？
 
-| 维度 | **Codex Conductor `v0.10.0`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | 直接使用 Codex CLI | 普通单 Worker MCP 包装器 |
+| 维度 | **Codex Conductor `v0.10.1`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | 直接使用 Codex CLI | 普通单 Worker MCP 包装器 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Antigravity 原生插件** | 内置 `plugin.json`、`hooks.json` 与 Skills，零配置自动发现 | Antigravity 原生监工插件，支持零打扰隐身模式 | 无 | 需手动改 `mcp_config.json` 并复制规则 |
-| **Quota-Saver 省额架构** | 热线程缓存复用 + `fastModel` 分层路由 + `4 KB` 交接压缩 + 按能力过滤 `tools/list`（非 UI `51,383 B`）+ 实时省额 KPI | 侧重任务书派发与监工验收流程 | 需手工控制 | 每次全量重复发上下文 |
+| **Quota-Saver 省额架构** | 热线程缓存复用 + `fastModel` 分层路由 + `4 KB` 交接压缩 + 按能力过滤 `tools/list`（非 UI `51,839 B`）+ 实时省额 KPI | 侧重任务书派发与监工验收流程 | 需手工控制 | 每次全量重复发上下文 |
 | **共享上下文与协作** | 按工作区持久化目标/决策/约束简报 + 自动热线程接力 | 协作黑板（置顶契约 + 异步留言） | 各自隔离上下文 | 单次提示词无状态 |
 | **验收打回返工闭环** | `codex_rework` + `codex_ui_rework` + 评审结果可编辑返工抽屉 + 轮次历史落盘 | 一键「抽鞭子」打回返工闭环 | 人工 `codex exec resume` | 需人工重新拼 Prompt |
 | **`service_tier` 速度档位** | 模型感知本地校验（`fast` 映射 `priority`、`ultrafast`、`flex`）+ 不兼容全局默认降级提示 + UI 切换 | 原生 `service_tier` 速度档位选择 | `-c service_tier=...` 参数 | 较少暴露 |
@@ -217,7 +222,7 @@ node src/server.js --doctor
 | `codex_open_console` | 打开 5 标签页 **Codex Conductor 全局控制台**（`ui://codex-conductor/console.html`） |
 
 ### 控制台专用工具（14 个，`visibility: ["app"]`，零 Token 消耗）
-> 从 `v0.9.0` 起，这 14 个工具只对声明了 `io.modelcontextprotocol/ui` 扩展的客户端列出。不支持 UI 的客户端只拿到 19 个核心工具（`tools/list` 为 51,383 字节，对比 `v0.8.0` 基线 76,774 字节减少 33.1%；UI 客户端为 76,936 字节 / 33 工具）。设置 `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` 可对所有客户端列出全部 33 个。
+> 从 `v0.9.0` 起，这 14 个工具只对声明了 `io.modelcontextprotocol/ui` 扩展的客户端列出。不支持 UI 的客户端只拿到 19 个核心工具（`tools/list` 为 51,839 字节，对比 `v0.8.0` 基线 76,774 字节减少 32.5%；UI 客户端为 77,940 字节 / 33 工具）。设置 `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` 可对所有客户端列出全部 33 个。
 
 - `codex_ui_snapshot`、`codex_ui_cancel_task`、`codex_ui_clear_finished`、`codex_ui_set_provider`、`codex_ui_set_collab_mode`、`codex_ui_set_model`、`codex_ui_rework`、`codex_ui_session`、`codex_ui_update_settings`、`codex_ui_clear_telemetry`、`codex_ui_quota`、`codex_ui_models`、`codex_ui_providers`、`codex_ui_threads`
 

@@ -4,6 +4,17 @@ All notable changes to **Antigravity × Codex Conductor** will be documented in 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.1] - 2026-12-14
+
+### Fixed
+- **Multi-Instance Live-Task Reconciliation (`src/store.js`, `test/multi-instance.test.js`)**: Fixed `TaskStore.reconcileStaleTasks()` so starting a second Conductor instance on a shared `dataDir` no longer marks a live peer instance's `running`, preparing (`pid: null`), or `queued` tasks as `interrupted` (which `mergeTaskRecord()` previously locked permanently on disk). Tasks owned by a live peer (`serverPid !== currentServerPid && isPidAlive(serverPid)`) or backed by a live child process (`task.pid && isPidAlive(task.pid)`) are now skipped; only tasks with dead/absent owners and dead/absent children are marked `interrupted`. Added 5 multi-instance reconciliation regression tests including separate OS process liveness checks.
+
+### Removed
+- **Deprecated `safetyAudit` Policy Aliases (`src/snapshot-builder.js`, `ui/console.js`, `test/mcp-server.test.js`, `docs/threat-model.md`)**: Removed the deprecated compatibility aliases `zeroCookieOrSessionAccess`, `zeroCredentialExfiltration`, and `localOnlyStorage` from `safetyAudit` as scheduled in `v0.9.0`. Canonical policy flags live exclusively under `safetyPolicy` (`noCookieOrSessionAccess`, `noCredentialExfiltration`, `localOnlyStorage`).
+
+### Changed
+- **Windows CI Bench Gate & Synced Payload Docs (`scripts/measure-store.mjs`, `.github/workflows/ci.yml`, `README.md`, `docs/README.zh-CN.md`)**: Extended the CI `Bench` gate from `ubuntu-latest` only to both `ubuntu-latest` and `windows-latest` using a platform-tiered deferred I/O ceiling on `win32` (`120 µs/evt`) while enforcing the strict `56.772 µs/evt` caller CPU/coalescing ceiling across all platforms. Synchronized current-state `tools/list` byte figures across English and Chinese READMEs (`51,839 B` / 19 non-UI tools, `−32.5%` vs `v0.8.0` `76,774 B`; `77,940 B` / 33 UI tools).
+
 ## [0.10.0] - 2026-12-14
 
 ### Fixed
