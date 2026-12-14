@@ -42,7 +42,12 @@
 
 ---
 
-## What's New in `v0.10.0`
+## What's New in `v0.10.1`
+
+### Stabilization: Multi-Instance Live-Task Protection, Clean `safetyAudit` & Windows Bench Gate (`v0.10.1`)
+- **Live-Peer-Safe Startup Reconciliation (`src/store.js`, `test/multi-instance.test.js`)**: `reconcileStaleTasks()` now skips `running`, preparing (`pid: null`), and `queued` tasks owned by another live Conductor process or backed by a live child process, preventing a newly launched instance on a shared `dataDir` from marking active peer tasks `interrupted`.
+- **Clean `safetyAudit` Contract (`src/snapshot-builder.js`, `ui/console.js`)**: Removed the deprecated legacy aliases (`zeroCookieOrSessionAccess`, `zeroCredentialExfiltration`, `localOnlyStorage`) from `safetyAudit`; canonical policy flags live exclusively under `safetyPolicy`.
+- **Windows CI Bench Gate & Synced Payload Figures (`scripts/measure-store.mjs`, `.github/workflows/ci.yml`)**: CI now runs `npm run bench` on both `ubuntu-latest` and `windows-latest` with a platform-tiered deferred I/O ceiling on Windows (`120 µs/evt`) and a strict `56.772 µs/evt` caller coalescing ceiling across all platforms.
 
 ### Engineering Hardening: Strict Reviews, Scheduler Safety, Multi-Instance Locks, Opt-In Diff Snapshots & Metric Transparency (`v0.10.0`)
 - **Strict Structured Review & Coverage Gate (`src/review-engine.js`)**: `codex_review` rejects non-Git paths and invalid `baseBranch` / `commitSha` refs instead of silently falling back to empty/uncommitted diffs, collects commit diffs via `git show --format= --patch` (so empty or patchless merge commits never count as patches), truncates diffs on UTF-8 code-point boundaries, reports `reviewCoverage.status` (`full` | `truncated` | `binary_only` | `partial_binary` | `partial_untracked` | `empty` | `untracked_only`) + `reviewAcceptance` (`eligible` for valid result + complete coverage, `approved` for `eligible && verdict === "approve"`), strictly validates JSON output against `STRUCTURED_REVIEW_SCHEMA`, and blocks `codex_rework` from consuming failed/invalid reviews.
@@ -105,9 +110,9 @@ If you already run `codex exec --worktree` in a terminal and paste review prompt
 | **4 KB Compact Handoffs** | Raw multi-thousand-line stdout/diff floods the parent model's context window | `quotaSaverMode: true` caps handoff message fields (`lastMessage`, compacted `reviewResult`) to `4,000` chars (`COMPACT_HANDOFF_CHARS`), while task logs and `gitDelta` metadata persist on disk and `codex_status({ taskId, includeDiff: true })` computes an on-demand 32 KiB workspace diff |
 | **Live MCP App Console & Sidebar** | Terminal-only text output; manual `config.toml` edits to switch provider/model | `codex_open_console` + `codex_open_status` provide live worker progress, diff viewer, 1-click model/provider/speed-tier switching, and 0-token polling across 14 `visibility: ["app"]` tools |
 
-## Comparison: Why Codex Conductor `v0.10.0`?
+## Comparison: Why Codex Conductor `v0.10.1`?
 
-| Capability | **Codex Conductor `v0.10.0`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | Direct Codex CLI | Single-Worker MCP Wrappers |
+| Capability | **Codex Conductor `v0.10.1`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | Direct Codex CLI | Single-Worker MCP Wrappers |
 | :--- | :--- | :--- | :--- | :--- |
 | **Native Antigravity Plugin** | Built-in `plugin.json`, `hooks.json` & skills — auto-discovered, zero manual config | Antigravity plugin with supervisor workflow & stealth option | N/A | Manual `mcp_config.json` & rule copy |
 | **Quota-Saver Architecture** | Warm-thread cache reuse + tiered `fastModel` + `4 KB` compact handoffs + capability-filtered `tools/list` (`51,839 B` non-UI) + live `Quota Efficiency` KPI | Focuses on task brief & review oversight | Manual flags | Full context re-sent every turn |

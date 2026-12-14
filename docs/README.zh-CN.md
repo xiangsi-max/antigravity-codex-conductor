@@ -42,7 +42,12 @@
 
 ---
 
-## `v0.10.0` 核心升级亮点
+## `v0.10.1` 稳定修复亮点
+
+### 多实例活跃任务保护、`safetyAudit` 清理与 Windows 基准门禁（`v0.10.1`）
+- **多实例启动不误杀活跃任务（`src/store.js`、`test/multi-instance.test.js`）**：`reconcileStaleTasks()` 改为跳过仍存活的对端 Conductor 进程所持有的 `running` / 准备期 / `queued` 任务及存活子进程任务，防止共享 `dataDir` 启动新实例时将活跃任务永久标成 `interrupted`。
+- **正式移除 `safetyAudit` 废弃旧键（`src/snapshot-builder.js`、`ui/console.js`）**：按计划删除 `zeroCookieOrSessionAccess`、`zeroCredentialExfiltration`、`localOnlyStorage` 旧别名，规范策略字段统一位于 `safetyPolicy`。
+- **Windows CI 基准门禁与实测体积对齐（`scripts/measure-store.mjs`、`.github/workflows/ci.yml`）**：CI 基准门禁扩展至 `ubuntu-latest` + `windows-latest`（Windows 延迟落盘上限 `120 µs/evt`，全平台统一严格限制调用方 CPU 合并开销 ≤ `56.772 µs/evt`）。
 
 ### 严格评审、并发调度安全、多实例锁、可选 Diff 快照与口径透明（`v0.10.0`）
 - **严格结构化评审与覆盖率门禁（`src/review-engine.js`）**：`codex_review` 对非 Git 目录及无效 `baseBranch` / `commitSha` 直接返回结构化 `ReviewError`（不再静默回退为空 diff 或未提交变更）；按提交审查改用 `git show --format= --patch`（空提交与无补丁合并提交不再误计为补丁）；Diff 截断严格按 UTF-8 码点对齐不产生 `\uFFFD`；输出 `reviewCoverage.status`（`full` | `truncated` | `binary_only` | `partial_binary` | `partial_untracked` | `empty` | `untracked_only`）与 `reviewAcceptance`（`eligible` 表示结果有效且覆盖完整，`approved` 还要求结论为 `approve`）；严格按 `STRUCTURED_REVIEW_SCHEMA` 校验评审输出，非法 JSON 直接标 `failed` 并禁止被 `codex_rework` 引用。
@@ -105,9 +110,9 @@
 | **4 KB 交接压缩** | 冗长终端日志与完整 diff 直接灌入上层模型上下文窗口 | `quotaSaverMode: true` 将交接文本字段（`lastMessage` 与压缩后的 `reviewResult`）限制在 `4,000` 字符以内（`COMPACT_HANDOFF_CHARS`），任务日志与 `gitDelta` 元数据持久化落盘，并可按需通过 `codex_status({ taskId, includeDiff: true })` 生成 32 KiB 预算的当前工作区 Diff |
 | **MCP App 控制台与侧栏** | 纯终端输出，切换模型/通道需手改 `config.toml` | `codex_open_console` 与 `codex_open_status` 提供实时进度、Diff 查看、一键切换模型/通道/速度档位，并通过 14 个 `visibility: ["app"]` 工具实现零 Token 轮询 |
 
-## 能力对比：为什么选择 Codex Conductor `v0.10.0`？
+## 能力对比：为什么选择 Codex Conductor `v0.10.1`？
 
-| 维度 | **Codex Conductor `v0.10.0`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | 直接使用 Codex CLI | 普通单 Worker MCP 包装器 |
+| 维度 | **Codex Conductor `v0.10.1`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | 直接使用 Codex CLI | 普通单 Worker MCP 包装器 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Antigravity 原生插件** | 内置 `plugin.json`、`hooks.json` 与 Skills，零配置自动发现 | Antigravity 原生监工插件，支持零打扰隐身模式 | 无 | 需手动改 `mcp_config.json` 并复制规则 |
 | **Quota-Saver 省额架构** | 热线程缓存复用 + `fastModel` 分层路由 + `4 KB` 交接压缩 + 按能力过滤 `tools/list`（非 UI `51,839 B`）+ 实时省额 KPI | 侧重任务书派发与监工验收流程 | 需手工控制 | 每次全量重复发上下文 |
