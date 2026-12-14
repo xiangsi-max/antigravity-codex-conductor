@@ -369,4 +369,44 @@ test("R06-E: evaluateCostComparison includes failed-sample costs across all stag
   assert.equal(incomplete.reportable, false);
   assert.equal(incomplete.savingsPercent, null);
   assert.ok(incomplete.blockedReasons.some((r) => /billing/i.test(r)));
+
+  // 4. E6: Empty costs {} or unknown-only keys or invalid values MUST block savings claims
+  const emptyCosts = evaluateCostComparison({
+    baseline,
+    direct: [{ passed: true, durationMs: 1000, costs: { worker: 1.0 } }],
+    conductor: [{ passed: true, durationMs: 1000, costs: {} }],
+  });
+  assert.equal(emptyCosts.reportable, false);
+  assert.equal(emptyCosts.savingsPercent, null);
+  assert.equal(emptyCosts.conductor.billingComplete, false);
+
+  const unknownOnly = evaluateCostComparison({
+    baseline,
+    direct: [{ passed: true, durationMs: 1000, costs: { worker: 1.0 } }],
+    conductor: [{ passed: true, durationMs: 1000, costs: { unknownStage: 0.5 } }],
+  });
+  assert.equal(unknownOnly.reportable, false);
+  assert.equal(unknownOnly.savingsPercent, null);
+  assert.equal(unknownOnly.conductor.billingComplete, false);
+
+  const failedMissingCost = evaluateCostComparison({
+    baseline,
+    direct: [{ passed: true, durationMs: 1000, costs: { worker: 1.0 } }],
+    conductor: [
+      { passed: true, durationMs: 1000, costs: { worker: 0.2 } },
+      { passed: false, durationMs: 1000, costs: {} },
+    ],
+  });
+  assert.equal(failedMissingCost.reportable, false);
+  assert.equal(failedMissingCost.savingsPercent, null);
+  assert.equal(failedMissingCost.conductor.billingComplete, false);
+
+  // Explicit documented zero cost remains valid
+  const explicitZero = evaluateCostComparison({
+    baseline,
+    direct: [{ passed: true, billingComplete: true, durationMs: 1000, costs: { worker: 1.0 } }],
+    conductor: [{ passed: true, billingComplete: true, durationMs: 1000, costs: { worker: 0 } }],
+  });
+  assert.equal(explicitZero.reportable, true);
+  assert.equal(explicitZero.savingsPercent, 100);
 });

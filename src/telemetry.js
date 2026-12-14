@@ -341,22 +341,28 @@ function evaluateCostComparison(input = {}) {
       const dur = Number(s.durationMs || 0);
       if (Number.isFinite(dur) && dur >= 0) totalDurationMs += dur;
 
-      const c = s.costs && typeof s.costs === "object" ? s.costs : null;
+      const c = s.costs && typeof s.costs === "object" && !Array.isArray(s.costs) ? s.costs : null;
       if (!c) {
         billingComplete = false;
         continue;
       }
       let sampleCost = 0;
+      let recognizedValidStages = 0;
       for (const stage of ["conductor", "worker", "review", "rework", "retry"]) {
+        if (!Object.prototype.hasOwnProperty.call(c, stage)) continue;
         const val = c[stage];
-        if (val !== undefined) {
-          if (typeof val !== "number" || !Number.isFinite(val) || val < 0) {
-            billingComplete = false;
-          } else {
-            stageCosts[stage] += val;
-            sampleCost += val;
-          }
+        if (val === undefined) continue;
+        if (typeof val !== "number" || !Number.isFinite(val) || val < 0) {
+          billingComplete = false;
+        } else {
+          stageCosts[stage] += val;
+          sampleCost += val;
+          recognizedValidStages += 1;
         }
+      }
+      // Every sample must provide at least one valid recognized stage amount (empty {} or unknown-only keys block savings claims).
+      if (recognizedValidStages === 0) {
+        billingComplete = false;
       }
       // Failed sample costs are explicitly included in totalCost
       totalCost += sampleCost;

@@ -641,14 +641,47 @@ class AppServerClient {
 
     if (!child || child.exitCode !== null) return;
     if (process.platform === "win32" && child.pid) {
-      await new Promise((resolve) => {
+      /** @type {{ ok: boolean, code: any, detail: string }} */
+      const tk = await new Promise((resolve) => {
         this.execFileFn(
           "taskkill",
           ["/PID", String(child.pid), "/T", "/F"],
           { windowsHide: true, timeout: 4000 },
-          () => resolve()
+          (err, stdout, stderr) => {
+            if (!err) {
+              resolve({ ok: true, code: 0, detail: "" });
+              return;
+            }
+            resolve({
+              ok: false,
+              code: /** @type {any} */ (err).code ?? null,
+              detail: String(stderr || stdout || err.message || "").trim(),
+            });
+          }
         );
       });
+      if (!tk.ok && child.exitCode === null && child.signalCode == null) {
+        let fallbackErr = null;
+        try {
+          child.kill("SIGKILL");
+        } catch (killErr) {
+          if (!(killErr && /** @type {any} */ (killErr).code === "ESRCH")) {
+            fallbackErr =
+              killErr && /** @type {any} */ (killErr).message
+                ? /** @type {any} */ (killErr).message
+                : String(killErr);
+          }
+        }
+        if (tk.code !== 128 || fallbackErr) {
+          const msg = `[codex-conductor] app-server Windows taskkill failed for pid ${child.pid} (code=${tk.code ?? "err"}): ${tk.detail || "unknown error"}${fallbackErr ? `; fallback kill failed: ${fallbackErr}` : "; attempted direct child.kill fallback"}\n`;
+          this._appendStderr(msg);
+          try {
+            process.stderr.write(msg);
+          } catch {
+            // Ignore stderr write failure
+          }
+        }
+      }
       return;
     }
     try {

@@ -2374,11 +2374,54 @@ class TaskManager extends EventEmitter {
 
   async _killProcessTree(pid, child) {
     if (process.platform === "win32") {
-      await new Promise((resolve) => {
-        execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 4000 }, () => {
-          resolve();
-        });
+      /** @type {{ ok: boolean, code: any, detail: string }} */
+      const tk = await new Promise((resolve) => {
+        execFile(
+          "taskkill",
+          ["/PID", String(pid), "/T", "/F"],
+          { windowsHide: true, timeout: 4000 },
+          (err, stdout, stderr) => {
+            if (!err) {
+              resolve({ ok: true, code: 0, detail: "" });
+              return;
+            }
+            resolve({
+              ok: false,
+              code: /** @type {any} */ (err).code ?? null,
+              detail: String(stderr || stdout || err.message || "").trim(),
+            });
+          }
+        );
       });
+      if (!tk.ok) {
+        const stillRunning = !child || (child.exitCode === null && child.signalCode == null);
+        if (stillRunning) {
+          let fallbackErr = null;
+          try {
+            if (child && typeof child.kill === "function") {
+              child.kill("SIGKILL");
+            } else {
+              process.kill(pid, "SIGKILL");
+            }
+          } catch (killErr) {
+            if (!(killErr && /** @type {any} */ (killErr).code === "ESRCH")) {
+              fallbackErr =
+                killErr && /** @type {any} */ (killErr).message
+                  ? /** @type {any} */ (killErr).message
+                  : String(killErr);
+            }
+          }
+          if (tk.code !== 128 || fallbackErr) {
+            try {
+              process.stderr.write(
+                `[codex-conductor] Windows taskkill failed for pid ${pid} (code=${tk.code ?? "err"}): ${tk.detail || "unknown error"}${fallbackErr ? `; fallback kill failed: ${fallbackErr}` : "; attempted direct child.kill fallback"}\n`
+              );
+            } catch {
+              // Ignore stderr write failure
+            }
+          }
+        }
+      }
       return;
     }
     try {
