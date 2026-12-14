@@ -1668,6 +1668,13 @@ class TaskManager extends EventEmitter {
       taskId: cfg.taskId,
       lockKey,
       onCreate: buildInitialTask,
+      onCapacityRejected: () => {
+        if (this.store.tasks && Object.prototype.hasOwnProperty.call(this.store.tasks, cfg.taskId)) {
+          delete this.store.tasks[cfg.taskId];
+          this.store._dirtyTaskIds?.delete?.(cfg.taskId);
+          this.store._persistedStatus?.delete?.(cfg.taskId);
+        }
+      },
       getTask: () => this.store.getTask(cfg.taskId),
       acquireExternalLock:
         needsWriteLock && this.enableCrossProcessWorkspaceLock

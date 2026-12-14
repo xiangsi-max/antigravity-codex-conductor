@@ -78,6 +78,7 @@ class TaskScheduler {
    *   taskId: string,
    *   lockKey?: string,
    *   onCreate: (info: { queued: boolean }) => any,
+   *   onCapacityRejected?: () => void,
    *   getTask: () => any,
    *   acquireExternalLock?: (ctx: { isCancelled: () => boolean, onCancel: (fn: (reason: string) => void) => void, onWaitingExternalLock: () => void, taskId: string }) => Promise<any>,
    *   releaseExternalLock?: (extLock: any) => Promise<void> | void,
@@ -101,6 +102,7 @@ class TaskScheduler {
 
     const lockKey = opts.lockKey ? String(opts.lockKey) : "";
     const repoBusy = Boolean(lockKey && this._repoLocks.has(lockKey));
+    const hasExternalLock = typeof opts.acquireExternalLock === "function";
 
     // Immediate admission path: reject atomically if global slot pool is full.
     if (!repoBusy && this._activeSlots.size >= this.maxConcurrent) {
@@ -137,7 +139,8 @@ class TaskScheduler {
       taskId,
       lockKey,
       queuedInitially: repoBusy,
-      state: repoBusy ? "queued" : "preparing",
+      waitedExternalLock: false,
+      state: repoBusy ? "queued" : hasExternalLock ? "waiting_external_lock" : "preparing",
       cancelled: false,
       cancelReason: "",
       holdsSlot: false,
@@ -175,9 +178,14 @@ class TaskScheduler {
       return initialTask;
     }
 
-    // Immediate path: atomically reserve global slot (and repo lock if needed) BEFORE any await.
-    this._activeSlots.add(taskId);
-    entry.holdsSlot = true;
+    // Immediate path:
+    // - Tasks without an external cross-process lock reserve a global slot atomically BEFORE any await.
+    // - Tasks with `acquireExternalLock` hold ONLY the local repo lock while resolving/waiting on the
+    //   external lock, deferring global execution slot reservation until the external lock is acquired (E3).
+    if (!hasExternalLock) {
+      this._activeSlots.add(taskId);
+      entry.holdsSlot = true;
+    }
     if (lockKey) {
       this._repoLocks.set(lockKey, { holderTaskId: taskId, queue: [] });
       entry.holdsRepoLock = true;
@@ -315,18 +323,14 @@ class TaskScheduler {
         return;
       }
 
-      // Cross-process external workspace lock acquisition runs BEFORE committing a global slot.
-      // If another OS process holds the lock, yield any temporary global slot immediately so
-      // unrelated tasks can run while this task waits in `waiting_external_lock` (E3).
+      // Cross-process external workspace lock acquisition runs strictly BEFORE reserving any global
+      // execution slot so slow lock-path resolution or external lock contention never blocks unrelated tasks (E3).
       if (typeof entry.opts.acquireExternalLock === "function") {
-        const yieldSlotForExternalWait = () => {
+        entry.state = "waiting_external_lock";
+        const notifyExternalWait = () => {
           if (entry.cancelled || entry.state === "settled") return;
+          entry.waitedExternalLock = true;
           entry.state = "waiting_external_lock";
-          if (entry.holdsSlot) {
-            entry.holdsSlot = false;
-            this._activeSlots.delete(entry.taskId);
-            this._pumpSlotWaiters();
-          }
           if (typeof entry.opts.onExternalLockWait === "function") {
             try {
               entry.opts.onExternalLockWait();
@@ -338,14 +342,10 @@ class TaskScheduler {
           entry.resolveLaunch(entry.opts.getTask());
         };
 
-        if (!entry.holdsSlot) {
-          entry.state = "waiting_external_lock";
-        }
-
         try {
           entry.externalLock = await entry.opts.acquireExternalLock({
             ...ctx,
-            onWaitingExternalLock: yieldSlotForExternalWait,
+            onWaitingExternalLock: notifyExternalWait,
           });
         } catch (extErr) {
           if (!entry.cancelled) {
@@ -371,15 +371,40 @@ class TaskScheduler {
         }
       }
 
-      // Queued tasks (or tasks that yielded their slot while waiting on an external lock)
-      // atomically acquire a global execution slot before preparing/launching.
+      // Reserve global execution slot atomically after external lock acquisition:
+      // - Queued tasks (local repo queue OR contended external lock waiters) wait in `_slotWaiters` until free.
+      // - Immediate unqueued tasks reject cleanly with capacity error if all slots were filled concurrently (R02-B).
       if (!entry.holdsSlot) {
-        entry.state = "waiting_slot";
-        const acquired = await this._acquireSlotForQueued(entry);
-        if (!acquired || entry.cancelled) {
-          await this._cleanupExternalLockOnce(entry);
-          entry.resolveLaunch(entry.opts.getTask());
-          return;
+        if (!entry.queuedInitially && !entry.waitedExternalLock) {
+          if (this._activeSlots.size >= this.maxConcurrent) {
+            const capErr = new Error(
+              `Max concurrent Codex workers (${this.maxConcurrent}) reached. Wait for or cancel an active task first.`
+            );
+            entry.state = "settled";
+            entry.finishedEmitted = true;
+            await this._cleanupExternalLockOnce(entry);
+            if (typeof entry.opts.onCapacityRejected === "function") {
+              try {
+                entry.opts.onCapacityRejected();
+              } catch {
+                // Ignore cleanup error
+              }
+            }
+            this._releaseResourcesOnce(entry);
+            this._entries.delete(entry.taskId);
+            entry.rejectLaunch(capErr);
+            return;
+          }
+          this._activeSlots.add(entry.taskId);
+          entry.holdsSlot = true;
+        } else {
+          entry.state = "waiting_slot";
+          const acquired = await this._acquireSlotForQueued(entry);
+          if (!acquired || entry.cancelled) {
+            await this._cleanupExternalLockOnce(entry);
+            entry.resolveLaunch(entry.opts.getTask());
+            return;
+          }
         }
       }
 

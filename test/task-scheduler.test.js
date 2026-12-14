@@ -379,4 +379,52 @@ test("TaskScheduler E3: external lock wait yields global slot, preserves local F
   assert.match(taskTimeout.error, /ELOCKTIMEOUT/);
   assert.equal(scheduler.activeSlotCount(), 0);
   assert.equal(scheduler.isRepoLocked("repo-d"), false);
+
+  // 9. Delayed external-lock path resolution (BEFORE onWaitingExternalLock even fires!) holds 0 global slots
+  const resolveGate = deferred();
+  const taskSlowResolve = { taskId: "ext-slow-resolve", status: "running" };
+  const slowResolveLaunch = scheduler.schedule({
+    taskId: "ext-slow-resolve",
+    lockKey: "repo-slow",
+    onCreate: () => taskSlowResolve,
+    getTask: () => taskSlowResolve,
+    acquireExternalLock: async () => {
+      await resolveGate.promise;
+      return { release: () => {} };
+    },
+    launch: () => ({
+      child: null,
+      run: async () => {
+        taskSlowResolve.status = "completed";
+      },
+    }),
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(scheduler.getEntryState("ext-slow-resolve"), "waiting_external_lock");
+  assert.equal(scheduler.activeSlotCount(), 0, "delayed lock resolution before onContended must still consume 0 global slots");
+
+  const unrelated = { taskId: "read-during-resolve", status: "running" };
+  let unrelDone;
+  const unrelPromise = new Promise((r) => { unrelDone = r; });
+  await scheduler.schedule({
+    taskId: "read-during-resolve",
+    onCreate: () => unrelated,
+    getTask: () => unrelated,
+    launch: () => ({
+      child: null,
+      run: async () => {
+        unrelated.status = "completed";
+      },
+    }),
+    onEmitFinished: () => unrelDone(),
+  });
+  await unrelPromise;
+  assert.equal(unrelated.status, "completed");
+
+  resolveGate.resolve();
+  await slowResolveLaunch;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(taskSlowResolve.status, "completed");
+  assert.equal(scheduler.activeSlotCount(), 0);
+  assert.equal(scheduler.isRepoLocked("repo-slow"), false);
 });
