@@ -24,19 +24,21 @@
 
 ![Antigravity × Codex Conductor 实时演示](./demo.gif)
 
+> `v0.10.1` 九幕实机界面演示：暗/亮双色总览（服务端缓存与本地压缩拆分 KPI）→ 结构化交叉评审与 `threadDecision` → 一键返工抽屉 → 任务完成态 Diff 快照（`Live` / `Snapshot`）→ 模型切换矩阵与 `service_tier` 速度档位 → 共享简报与线程管控 → 官方协议安全与快照设置。
+
 ---
 
 ## 界面预览
 
-| 极简右侧实时状态栏（`codex_open_status` · 模型快切 & 共享目标） | 全局控制台（`总览分析` · 省额效率与共享会话简报） |
+| 极简右侧实时状态栏（`codex_open_status` · 速度档位、模型快切与共享目标） | 全局控制台（`总览分析` · 缓存/压缩分离 KPI 与共享会话简报） |
 | :---: | :---: |
 | ![Codex 实时状态侧边栏](./images/sidebar-dark.png) | ![全局分析控制台暗色主题](./images/dashboard-dark.png) |
 
-| 清爽亮色主题（`总览分析` · 本地通道、当前模型与共享上下文） | 任务历史、热线程复用与交叉评审（`任务与历史`） |
+| 清爽亮色主题（`总览分析` · 本地通道测速、速度档位与 Token 趋势） | 任务历史、线程决策、严格评审与一键返工（`任务与历史`） |
 | :---: | :---: |
 | ![全局分析控制台亮色主题](./images/dashboard-light.png) | ![任务队列与结构化评审结果](./images/dashboard-review.png) |
 
-| 一键模型切换矩阵与通道测速（`模型与通道`） | 共享工作区上下文与持久化线程管控（`线程与会话`） |
+| 一键模型切换矩阵、速度档位与通道测速（`模型与通道`） | 共享工作区上下文与持久化线程管控（`线程与会话`） |
 | :---: | :---: |
 | ![模型源与通道页面](./images/dashboard-providers.png) | ![线程管控页面](./images/dashboard-threads.png) |
 
@@ -133,12 +135,12 @@
 flowchart LR
   U[用户] --> AGY[Antigravity 总控]
   AGY -->|MCP stdio · 33 个工具| MCP[Codex Conductor MCP Server]
-  MCP <-->|共享需求简报 + 热线程| SESS[SharedSessionStore]
+  MCP <-->|共享简报 + 多实例文件锁| SESS[TaskStore + SharedSessionStore]
   MCP <-->|常驻 JSON-RPC| APP[codex app-server --stdio]
-  APP -->|5h/周额度 · 模型矩阵 · 线程管控| UI[状态侧边栏 + 5 标签控制台]
-  MCP -->|同仓写锁 或 --worktree 并行| EXEC[codex exec --json Worker]
+  APP -->|5h/周额度 · 模型矩阵 · 速度档位| UI[状态侧边栏 + 5 标签控制台]
+  MCP -->|同仓写锁 或 --worktree + 返工| EXEC[codex exec --json Worker]
   MCP -->|快问分层路由 / provider/model| EXT[DeepSeek / OpenRouter / Ollama]
-  EXEC -->|Git Delta + 结构化评审| AUD[作用域 Diff + 省额效率统计]
+  EXEC -->|严格结构化评审 + Diff 快照| AUD[覆盖率门禁 + 分离口径统计]
 ```
 
 ---

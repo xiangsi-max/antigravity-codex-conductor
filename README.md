@@ -24,19 +24,21 @@
 
 ![Antigravity × Codex Conductor Live Walkthrough](./docs/demo.gif)
 
+> 9-scene `v0.10.1` walkthrough: Overview (Dark & Light, separated Provider Cache vs. Local Compaction KPI) → Structured Cross-Model Review & `threadDecision` → 1-Click Rework Drawer → Completion Diff Snapshot (`Live` / `Snapshot`) → Model Switcher & `service_tier` Speed Tiers → Shared Briefs & Threads → Official Protocol & Diff Snapshot Settings.
+
 ---
 
 ## Interface Preview
 
-| Codex Status Sidebar (`codex_open_status` · 7-State Orb & Model Quick-Bar) | Global Console (`Overview` · Quota Efficiency & Shared Session Brief) |
+| Codex Status Sidebar (`codex_open_status` · 7-State Orb, Speed Tier & Shared Goal) | Global Console (`Overview` · Separated Cache/Compaction KPI & Shared Brief) |
 | :---: | :---: |
 | ![Codex Status Sidebar](./docs/images/sidebar-dark.png) | ![Dashboard Overview Dark](./docs/images/dashboard-dark.png) |
 
-| Crisp Light Theme (`Overview` · Relay Latency, Model & Shared Context) | Workers, Reused Sessions & Review (`Workers & History`) |
+| Crisp Light Theme (`Overview` · Relay Latency, Speed Tier & Token Trend) | Workers, Thread Decisions, Review & 1-Click Rework (`Workers & History`) |
 | :---: | :---: |
 | ![Dashboard Overview Light](./docs/images/dashboard-light.png) | ![Workers and Review Findings](./docs/images/dashboard-review.png) |
 
-| Interactive Model Switcher & Channel Ping (`Providers & Models`) | Shared Workspace Briefs & Persistent Threads (`Threads`) |
+| Interactive Model Switcher, Speed Tiers & Channel Ping (`Providers & Models`) | Shared Workspace Briefs & Persistent Threads (`Threads`) |
 | :---: | :---: |
 | ![Providers and Models Tab](./docs/images/dashboard-providers.png) | ![Threads Manager Tab](./docs/images/dashboard-threads.png) |
 
@@ -133,12 +135,12 @@ If you already run `codex exec --worktree` in a terminal and paste review prompt
 flowchart LR
   U[User] --> AGY[Antigravity Conductor]
   AGY -->|MCP stdio · 33 Tools| MCP[Codex Conductor MCP Server]
-  MCP <-->|Shared Goal + Warm Threads| SESS[SharedSessionStore]
+  MCP <-->|Shared Brief + Multi-Instance Locks| SESS[TaskStore + SharedSessionStore]
   MCP <-->|Persistent JSON-RPC| APP[codex app-server --stdio]
-  APP -->|5h/7d Quota · Models · Threads| UI[Sidebar + 5-Tab Console]
-  MCP -->|Write Lock or --worktree| EXEC[codex exec --json Workers]
+  APP -->|5h/7d Quota · Models · Speed Tiers| UI[Sidebar + 5-Tab Console]
+  MCP -->|Repo Lock or --worktree + Rework| EXEC[codex exec --json Workers]
   MCP -->|Fast Ask / provider/model| EXT[DeepSeek / OpenRouter / Ollama]
-  EXEC -->|Git Delta + Schema Review| AUD[Scoped Diff + Quota Efficiency]
+  EXEC -->|Schema Review + Diff Snapshots| AUD[Coverage Gate + Separated KPIs]
 ```
 
 ---
