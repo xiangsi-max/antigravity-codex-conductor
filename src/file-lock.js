@@ -361,7 +361,7 @@ async function resolveWorkspaceLockPath(cwd, execFileFn = execFile) {
         ? path.resolve(rawGitDir)
         : path.resolve(resolvedCwd, rawGitDir);
       return {
-        lockPath: path.join(absGitDir, "codex-conductor.write.lock"),
+        lockPath: path.join(canonicalPath(absGitDir), "codex-conductor.write.lock"),
         canonicalRoot: canonicalPath(absTop),
         isGit: true,
       };

@@ -1565,7 +1565,7 @@ class TaskManager extends EventEmitter {
 
     const needsWriteLock = cfg.sandbox !== "read-only" && !cfg.worktree;
     const gitRoot = await getGitRoot(cfg.cwd, this.execFileFn);
-    const rawLockRoot = gitRoot || path.resolve(cfg.cwd);
+    const rawLockRoot = canonicalPath(gitRoot || path.resolve(cfg.cwd));
     const lockKey = needsWriteLock
       ? process.platform === "win32"
         ? rawLockRoot.toLowerCase()
