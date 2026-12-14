@@ -85,7 +85,7 @@ Every outbound network call in `src/` (cross-checked against `grep -n "fetch(\|h
 
 - Conductor executes exclusively documented `codex exec` and `codex app-server --stdio` subcommands and flags.
 - It never reads browser cookies, scrapes web UIs, hijacks OAuth sessions, or performs UI automation.
-- Since `v0.9.0`, `codex_doctor` and `--doctor` strictly separate **measured diagnostics** (`safetyAudit`: `officialCliOnly`, `binaryProvenance`, `provenanceVerified`, `shellFallback`) from **declared policy commitments** (`safetyPolicy`: `noCookieOrSessionAccess`, `noCredentialExfiltration`, `localOnlyStorage`). Legacy policy aliases in `safetyAudit` remain dual-written for backward compatibility.
+- Since `v0.9.0`, `codex_doctor` and `--doctor` strictly separate **measured diagnostics** (`safetyAudit`: `officialCliOnly`, `binaryProvenance`, `provenanceVerified`, `shellFallback`) from **declared policy commitments** (`safetyPolicy`: `noCookieOrSessionAccess`, `noCredentialExfiltration`, `localOnlyStorage`). The deprecated legacy policy aliases in `safetyAudit` have been removed; canonical policy flags live exclusively under `safetyPolicy`.
 
 ---
 

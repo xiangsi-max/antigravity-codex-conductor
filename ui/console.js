@@ -1621,6 +1621,7 @@
     const warnings = (health && Array.isArray(health.warnings) ? health.warnings : []);
     const capEntries = Object.entries(caps);
     const safety = snapshot && snapshot.safetyAudit ? snapshot.safetyAudit : null;
+    const safetyPolicy = snapshot && snapshot.safetyPolicy;
     const badgeLabel = !safety
       ? "UNVERIFIED"
       : (safety.officialCliOnly && safety.officialCliProtocolOnly
@@ -1653,8 +1654,8 @@
           <div class="cc-cap-grid">
             <div class="cc-cap-item"><span>Binary Discovery</span><span style="color:${boolColor(safety && safety.officialCliOnly)}">${esc((safety && safety.binaryProvenance) || "unverified")}</span></div>
             <div class="cc-cap-item"><span>Official CLI Only</span><span style="color:${boolColor(safety && safety.officialCliOnly)}">${esc(boolStr(safety && safety.officialCliOnly))}</span></div>
-            <div class="cc-cap-item"><span>Zero Cookie / Hijack</span><span style="color:${boolColor(snapshot && snapshot.safetyPolicy ? snapshot.safetyPolicy.noCookieOrSessionAccess : safety && safety.zeroCookieOrSessionAccess)}">${esc(boolStr(snapshot && snapshot.safetyPolicy ? snapshot.safetyPolicy.noCookieOrSessionAccess : safety && safety.zeroCookieOrSessionAccess))}</span></div>
-            <div class="cc-cap-item"><span>Zero Key Exfiltration</span><span style="color:${boolColor(snapshot && snapshot.safetyPolicy ? snapshot.safetyPolicy.noCredentialExfiltration : safety && safety.zeroCredentialExfiltration)}">${esc(boolStr(snapshot && snapshot.safetyPolicy ? snapshot.safetyPolicy.noCredentialExfiltration : safety && safety.zeroCredentialExfiltration))}</span></div>
+            <div class="cc-cap-item"><span>Zero Cookie / Hijack</span><span style="color:${boolColor(safetyPolicy && safetyPolicy.noCookieOrSessionAccess)}">${esc(boolStr(safetyPolicy && safetyPolicy.noCookieOrSessionAccess))}</span></div>
+            <div class="cc-cap-item"><span>Zero Key Exfiltration</span><span style="color:${boolColor(safetyPolicy && safetyPolicy.noCredentialExfiltration)}">${esc(boolStr(safetyPolicy && safetyPolicy.noCredentialExfiltration))}</span></div>
           </div>
           <div style="font-size:11.5px;color:var(--cc-text-muted)">${esc((safety && safety.note) || "Safety audit telemetry unavailable on this snapshot.")}</div>
         </div>
