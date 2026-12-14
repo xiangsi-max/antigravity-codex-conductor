@@ -321,7 +321,7 @@ async function collectStructuredReviewDiff(cwd, opts = {}, execFileFn = execFile
         { hint, scope: scope.label }
       );
     }
-    const showRes = await runGitStrict(cwd, ["show", "--no-color", ref], execFileFn, gitOpts);
+    const showRes = await runGitStrict(cwd, ["show", "--format=", "--patch", "--no-color", ref], execFileFn, gitOpts);
     if (!showRes.ok) {
       throwClassifiedGitFailure(showRes, { scopeLabel: scope.label, action: `reading commit '${ref}'` });
     }
@@ -408,8 +408,10 @@ async function collectStructuredReviewDiff(cwd, opts = {}, execFileFn = execFile
   const capped = capUtf8Bytes(diffRaw, maxBytes);
   const hasTrackedDiff = diffRaw.trim().length > 0;
   const { binaryFiles, hasTextDiff } = inspectDiffBinaryCoverage(diffRaw);
+  const hasUnscopedUntracked = scope.kind === "uncommitted" && untrackedFiles.length > 0;
+  const untrackedPreview = untrackedFiles.slice(0, 5).join(", ");
 
-  /** @type {"full" | "truncated" | "binary_only" | "partial_binary" | "empty" | "untracked_only"} */
+  /** @type {"full" | "truncated" | "binary_only" | "partial_binary" | "partial_untracked" | "empty" | "untracked_only"} */
   let coverageStatus = "full";
   /** @type {string | null} */
   let warning = null;
@@ -420,21 +422,33 @@ async function collectStructuredReviewDiff(cwd, opts = {}, execFileFn = execFile
       binaryFiles.length > 0
         ? ` Also includes ${binaryFiles.length} binary file(s) without text diff (${binaryFiles.slice(0, 5).join(", ")}).`
         : "";
-    warning = `Review diff was truncated (${capped.includedBytes} of ${capped.totalBytes} bytes sent for ${scope.label}).${binNote} Coverage is incomplete; automatic approval is blocked.`;
+    const untrackedNote = hasUnscopedUntracked
+      ? ` Also omits contents of ${untrackedFiles.length} untracked file(s) (${untrackedPreview}); stage them with \`git add\` to include them.`
+      : "";
+    warning = `Review diff was truncated (${capped.includedBytes} of ${capped.totalBytes} bytes sent for ${scope.label}).${binNote}${untrackedNote} Coverage is incomplete; automatic approval is blocked.`;
   } else if (binaryFiles.length > 0 && !hasTextDiff) {
     coverageStatus = "binary_only";
-    warning = `Scope "${scope.label}" contains only binary file change(s) (${binaryFiles.slice(0, 5).join(", ")}) whose contents are not included in text diffs. Coverage is incomplete; automatic approval is blocked.`;
+    const untrackedNote = hasUnscopedUntracked
+      ? ` Also omits contents of ${untrackedFiles.length} untracked file(s) (${untrackedPreview}); stage them with \`git add\` to include them.`
+      : "";
+    warning = `Scope "${scope.label}" contains only binary file change(s) (${binaryFiles.slice(0, 5).join(", ")}) whose contents are not included in text diffs.${untrackedNote} Coverage is incomplete; automatic approval is blocked.`;
   } else if (binaryFiles.length > 0) {
     coverageStatus = "partial_binary";
-    warning = `Scope "${scope.label}" includes ${binaryFiles.length} binary file(s) (${binaryFiles.slice(0, 5).join(", ")}) whose contents are omitted from text diffs. Coverage is incomplete; automatic approval is blocked.`;
+    const untrackedNote = hasUnscopedUntracked
+      ? ` Also omits contents of ${untrackedFiles.length} untracked file(s) (${untrackedPreview}); stage them with \`git add\` to include them.`
+      : "";
+    warning = `Scope "${scope.label}" includes ${binaryFiles.length} binary file(s) (${binaryFiles.slice(0, 5).join(", ")}) whose contents are omitted from text diffs.${untrackedNote} Coverage is incomplete; automatic approval is blocked.`;
+  } else if (hasTrackedDiff && hasUnscopedUntracked) {
+    coverageStatus = "partial_untracked";
+    warning = `Scope "${scope.label}" includes tracked diff plus ${untrackedFiles.length} untracked file(s) (${untrackedPreview}) listed by filename only; their contents were not included in the diff. Stage files with \`git add\` to include them in review. Coverage is incomplete; automatic approval is blocked.`;
   } else if (hasTrackedDiff) {
     coverageStatus = "full";
-  } else if (scope.kind === "uncommitted" && untrackedFiles.length > 0) {
+  } else if (hasUnscopedUntracked) {
     coverageStatus = "untracked_only";
-    warning = `Scope "${scope.label}" has no tracked diff and ${untrackedFiles.length} untracked file(s) listed by filename only (${untrackedFiles.slice(0, 5).join(", ")}). File contents were not included in the diff; automatic approval is blocked.`;
+    warning = `Scope "${scope.label}" has no tracked diff and ${untrackedFiles.length} untracked file(s) listed by filename only (${untrackedPreview}). Stage files with \`git add\` to include their contents in the diff; automatic approval is blocked.`;
   } else {
     coverageStatus = "empty";
-    warning = `Scope "${scope.label}" produced an empty diff (no tracked changes to review). Automatic approval is blocked.`;
+    warning = `Scope "${scope.label}" produced an empty diff (no file patch to review). Automatic approval is blocked.`;
   }
 
   const coverage = {

@@ -220,3 +220,95 @@ test("collectStructuredReviewDiff marks binary-only and mixed binary diffs as in
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 80 });
   }
 });
+
+test("E1 & E2: empty/merge commits block auto-approve while root/normal/rename commits pass; mixed tracked+untracked blocks uncommitted only", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-re-e1e2-"));
+  try {
+    initRepo(tmpDir);
+    const rootSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: tmpDir, encoding: "utf8", windowsHide: true }).trim();
+
+    // 1. Root commit has real creation patch -> full coverage & approved
+    const rootDiff = await collectStructuredReviewDiff(tmpDir, { commitSha: rootSha });
+    assert.equal(rootDiff.coverage.status, "full");
+    assert.equal(rootDiff.coverage.complete, true);
+    assert.match(rootDiff.diffText, /^diff --git /m);
+    assert.equal(
+      evaluateReviewAcceptance({ verdict: "approve", summary: "ok", riskLevel: "low", findings: [] }, rootDiff.coverage).approved,
+      true
+    );
+
+    // 2. Empty commit (--allow-empty) -> empty coverage & blocked
+    execFileSync("git", ["commit", "--allow-empty", "-m", "empty commit"], { cwd: tmpDir, windowsHide: true });
+    const emptySha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: tmpDir, encoding: "utf8", windowsHide: true }).trim();
+    const emptyDiff = await collectStructuredReviewDiff(tmpDir, { commitSha: emptySha });
+    assert.equal(emptyDiff.coverage.status, "empty");
+    assert.equal(emptyDiff.coverage.complete, false);
+    assert.equal(emptyDiff.diffText.trim(), "");
+    assert.equal(
+      evaluateReviewAcceptance({ verdict: "approve", summary: "ok", riskLevel: "low", findings: [] }, emptyDiff.coverage).approved,
+      false
+    );
+
+    // 3. Normal commit & rename commit -> full coverage
+    fs.writeFileSync(path.join(tmpDir, "README.md"), "hello\nv2\n", "utf8");
+    execFileSync("git", ["add", "README.md"], { cwd: tmpDir, windowsHide: true });
+    execFileSync("git", ["commit", "-m", "normal edit"], { cwd: tmpDir, windowsHide: true });
+    const normalSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: tmpDir, encoding: "utf8", windowsHide: true }).trim();
+    const normalDiff = await collectStructuredReviewDiff(tmpDir, { commitSha: normalSha });
+    assert.equal(normalDiff.coverage.status, "full");
+    assert.equal(normalDiff.coverage.complete, true);
+    assert.match(normalDiff.diffText, /^\+v2$/m);
+
+    execFileSync("git", ["mv", "README.md", "DOC.md"], { cwd: tmpDir, windowsHide: true });
+    execFileSync("git", ["commit", "-m", "rename only"], { cwd: tmpDir, windowsHide: true });
+    const renameSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: tmpDir, encoding: "utf8", windowsHide: true }).trim();
+    const renameDiff = await collectStructuredReviewDiff(tmpDir, { commitSha: renameSha });
+    assert.equal(renameDiff.coverage.status, "full");
+    assert.equal(renameDiff.coverage.complete, true);
+    assert.match(renameDiff.diffText, /^diff --git /m);
+
+    // 4. Clean merge commit with no conflict diff -> empty coverage & blocked
+    execFileSync("git", ["checkout", "-b", "side"], { cwd: tmpDir, windowsHide: true });
+    fs.writeFileSync(path.join(tmpDir, "side.txt"), "side branch\n", "utf8");
+    execFileSync("git", ["add", "side.txt"], { cwd: tmpDir, windowsHide: true });
+    execFileSync("git", ["commit", "-m", "side work"], { cwd: tmpDir, windowsHide: true });
+    execFileSync("git", ["checkout", "main"], { cwd: tmpDir, windowsHide: true });
+    fs.writeFileSync(path.join(tmpDir, "main.txt"), "main branch\n", "utf8");
+    execFileSync("git", ["add", "main.txt"], { cwd: tmpDir, windowsHide: true });
+    execFileSync("git", ["commit", "-m", "main work"], { cwd: tmpDir, windowsHide: true });
+    execFileSync("git", ["merge", "--no-ff", "side", "-m", "clean merge"], { cwd: tmpDir, windowsHide: true });
+    const mergeSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: tmpDir, encoding: "utf8", windowsHide: true }).trim();
+    const mergeDiff = await collectStructuredReviewDiff(tmpDir, { commitSha: mergeSha });
+    assert.equal(mergeDiff.coverage.status, "empty");
+    assert.equal(mergeDiff.coverage.complete, false);
+    assert.equal(
+      evaluateReviewAcceptance({ verdict: "approve", summary: "ok", riskLevel: "low", findings: [] }, mergeDiff.coverage).approved,
+      false
+    );
+
+    // 5. E2: Mixed tracked edit + untracked file blocks uncommitted scope, but does NOT block baseBranch or commitSha scopes
+    fs.writeFileSync(path.join(tmpDir, "main.txt"), "main branch updated\n", "utf8");
+    fs.writeFileSync(path.join(tmpDir, "untracked.js"), "console.log('not staged');\n", "utf8");
+
+    const uncommittedMixed = await collectStructuredReviewDiff(tmpDir, {});
+    assert.equal(uncommittedMixed.coverage.status, "partial_untracked");
+    assert.equal(uncommittedMixed.coverage.complete, false);
+    assert.ok(uncommittedMixed.coverage.untrackedFiles.includes("untracked.js"));
+    assert.match(uncommittedMixed.coverage.warning || "", /git add/i);
+    assert.equal(
+      evaluateReviewAcceptance({ verdict: "approve", summary: "ok", riskLevel: "low", findings: [] }, uncommittedMixed.coverage).approved,
+      false
+    );
+
+    // Explicit baseBranch scope ignores out-of-scope working-tree untracked files
+    const baseScoped = await collectStructuredReviewDiff(tmpDir, { baseBranch: "side" });
+    assert.equal(baseScoped.coverage.status, "full");
+    assert.equal(baseScoped.coverage.complete, true);
+    assert.equal(
+      evaluateReviewAcceptance({ verdict: "approve", summary: "ok", riskLevel: "low", findings: [] }, baseScoped.coverage).approved,
+      true
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 80 });
+  }
+});
