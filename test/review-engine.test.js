@@ -312,3 +312,34 @@ test("E1 & E2: empty/merge commits block auto-approve while root/normal/rename c
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 80 });
   }
 });
+
+test("Docs & MCP contract consistency: README/zh-CN/CHANGELOG match reviewAcceptance (eligible/approved) and reviewCoverage.status enum", () => {
+  const repoRoot = path.resolve(__dirname, "..");
+  const acc = evaluateReviewAcceptance(
+    { verdict: "approve", summary: "clean", riskLevel: "low", findings: [] },
+    { status: "full", complete: true }
+  );
+  assert.equal(typeof acc.eligible, "boolean");
+  assert.equal(typeof acc.approved, "boolean");
+  assert.equal(Object.prototype.hasOwnProperty.call(acc, "canAutoApprove"), false);
+
+  const expectedStatuses = [
+    "full",
+    "truncated",
+    "binary_only",
+    "partial_binary",
+    "partial_untracked",
+    "empty",
+    "untracked_only",
+  ];
+  for (const rel of ["README.md", path.join("docs", "README.zh-CN.md"), "CHANGELOG.md"]) {
+    const text = fs.readFileSync(path.join(repoRoot, rel), "utf8");
+    assert.ok(!/\bcanAutoApprove\b/.test(text), `${rel} must not reference stale reviewAcceptance.canAutoApprove`);
+    assert.match(text, /reviewAcceptance/, `${rel} must document reviewAcceptance`);
+    assert.match(text, /\beligible\b/, `${rel} must document reviewAcceptance.eligible`);
+    assert.match(text, /\bapproved\b/, `${rel} must document reviewAcceptance.approved`);
+    for (const status of expectedStatuses) {
+      assert.ok(text.includes(status), `${rel} must document reviewCoverage.status value "${status}"`);
+    }
+  }
+});
