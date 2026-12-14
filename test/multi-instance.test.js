@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { once } = require("node:events");
 const { execFileSync, spawn } = require("node:child_process");
 
 const { TaskStore, ConflictError } = require("../src/store");
@@ -116,6 +117,184 @@ function spawnMcpServer(dataDir, extraEnv = {}) {
 
   return { proc, request, init, close };
 }
+
+async function withLiveProcess(fn) {
+  const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+    stdio: ["pipe", "ignore", "ignore"],
+    windowsHide: true,
+  });
+  try {
+    await once(child, "spawn");
+    assert.ok(child.pid > 0);
+    await fn(child.pid);
+  } finally {
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill();
+      await exited;
+    }
+  }
+}
+
+test("Reconcile preserves live peer running, preparing, and queued tasks through subsequent saves", () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-reconcile-peer-"));
+  try {
+    const storeA = new TaskStore({ dataDir, saveDelayMs: 0 });
+    const tasks = [
+      { taskId: "running", status: "running", pid: process.pid },
+      { taskId: "preparing", status: "running", pid: null },
+      { taskId: "queued", status: "queued", pid: null },
+      { taskId: "child-exited", status: "running", pid: 99999998 },
+    ].map(task => ({
+      ...task,
+      serverPid: process.pid,
+      createdAt: "2026-12-14T10:00:00.000Z",
+      updatedAt: "2026-12-14T10:00:00.000Z",
+    }));
+    for (const task of tasks) storeA.commitTask(task);
+
+    const storeB = new TaskStore({ dataDir, saveDelayMs: 0 });
+    const before = fs.readFileSync(storeB.statePath, "utf8");
+    assert.deepEqual(storeB.reconcileStaleTasks(99999997), []);
+    assert.equal(storeB.writeCount, 0, "skipped tasks must not trigger a write");
+    assert.equal(fs.readFileSync(storeB.statePath, "utf8"), before);
+    for (const task of tasks) assert.deepEqual(storeB.getTask(task.taskId), task);
+
+    storeA.putTask({ ...tasks[0], eventsCount: 1, updatedAt: "2026-12-14T10:00:01.000Z" });
+    storeA.flush();
+    // Force B to merge its stale snapshot with A's new progress on disk.
+    storeB.updateSettings({ preferredModel: "gpt-5.3-codex" });
+    let disk = JSON.parse(fs.readFileSync(storeA.statePath, "utf8"));
+    assert.equal(disk.tasks.running.status, "running");
+    assert.equal(disk.tasks.running.eventsCount, 1);
+    assert.equal(disk.tasks.queued.status, "queued");
+
+    storeA.commitTask({
+      ...storeA.getTask("running"),
+      status: "completed",
+      updatedAt: "2026-12-14T10:00:02.000Z",
+      finishedAt: "2026-12-14T10:00:02.000Z",
+    });
+    storeB.save();
+    disk = JSON.parse(fs.readFileSync(storeA.statePath, "utf8"));
+    assert.equal(disk.tasks.running.status, "completed");
+    assert.equal(disk.tasks.running.error, undefined);
+    assert.equal(disk.tasks.preparing.status, "running");
+    assert.equal(disk.tasks.queued.status, "queued");
+  } finally {
+    cleanupDir(dataDir);
+  }
+});
+
+test("Reconcile preserves a live child with a dead server owner across disk merges", () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-reconcile-child-"));
+  try {
+    const storeA = new TaskStore({ dataDir, saveDelayMs: 0 });
+    const task = {
+      taskId: "orphan-live-child",
+      status: "running",
+      serverPid: 99999998,
+      pid: process.pid,
+      updatedAt: "2026-12-14T10:00:00.000Z",
+    };
+    storeA.commitTask(task);
+    const storeB = new TaskStore({ dataDir, saveDelayMs: 0 });
+    assert.deepEqual(storeB.reconcileStaleTasks(99999997), []);
+    assert.deepEqual(storeB.getTask(task.taskId), task);
+    assert.equal(storeB.writeCount, 0);
+    storeB.updateSettings({ preferredModel: "gpt-5.3-codex" });
+    storeA.putTask({ ...task, eventsCount: 2, updatedAt: "2026-12-14T10:00:01.000Z" });
+    storeA.flush();
+    storeB.save();
+    const fresh = new TaskStore({ dataDir }).getTask(task.taskId);
+    assert.equal(fresh.status, "running");
+    assert.equal(fresh.eventsCount, 2);
+    assert.equal(fresh.finishedAt, undefined);
+    assert.equal(fresh.error, undefined);
+  } finally {
+    cleanupDir(dataDir);
+  }
+});
+
+test("Reconcile interrupts crashed peers while preserving a separate live peer process", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-reconcile-crashed-"));
+  try {
+    await withLiveProcess(async (livePid) => {
+      const storeA = new TaskStore({ dataDir, saveDelayMs: 0 });
+      const tasks = [
+        { taskId: "dead-running", status: "running", serverPid: 99999998, pid: 99999999 },
+        { taskId: "dead-queued", status: "queued", serverPid: 99999998, pid: null },
+        { taskId: "live-peer", status: "running", serverPid: livePid, pid: null },
+      ];
+      for (const task of tasks) storeA.commitTask(task);
+      const storeB = new TaskStore({ dataDir, saveDelayMs: 0 });
+      assert.deepEqual(storeB.reconcileStaleTasks(process.pid).sort(), ["dead-queued", "dead-running"]);
+      const fresh = new TaskStore({ dataDir });
+      for (const id of ["dead-running", "dead-queued"]) {
+        assert.equal(fresh.getTask(id).status, "interrupted");
+        assert.ok(fresh.getTask(id).finishedAt);
+        assert.equal(fresh.getTask(id).updatedAt, fresh.getTask(id).finishedAt);
+        assert.match(fresh.getTask(id).error, /Previous conductor server exited/);
+      }
+      assert.deepEqual(fresh.getTask("live-peer"), tasks[2]);
+      assert.deepEqual(storeB.reconcileStaleTasks(process.pid), [], "reconciliation is idempotent");
+    });
+  } finally {
+    cleanupDir(dataDir);
+  }
+});
+
+test("Reconcile checks separate OS processes for live owners and live children", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-reconcile-process-"));
+  try {
+    await withLiveProcess(async (livePid) => {
+      const storeA = new TaskStore({ dataDir, saveDelayMs: 0 });
+      const tasks = [
+        { taskId: "peer-running", status: "running", serverPid: livePid, pid: null },
+        { taskId: "peer-queued", status: "queued", serverPid: livePid, pid: null },
+        { taskId: "orphan-child", status: "running", serverPid: 99999998, pid: livePid },
+      ];
+      for (const task of tasks) storeA.commitTask(task);
+      const storeB = new TaskStore({ dataDir, saveDelayMs: 0 });
+      assert.deepEqual(storeB.reconcileStaleTasks(), []);
+      storeB.save();
+      const fresh = new TaskStore({ dataDir });
+      for (const task of tasks) assert.deepEqual(fresh.getTask(task.taskId), task);
+    });
+    // The helper has exited, so both owner-only tasks and the orphaned child are now stale.
+    const restarted = new TaskStore({ dataDir });
+    assert.deepEqual(restarted.reconcileStaleTasks().sort(), ["orphan-child", "peer-queued", "peer-running"]);
+    const fresh = new TaskStore({ dataDir });
+    for (const id of ["orphan-child", "peer-queued", "peer-running"]) {
+      assert.equal(fresh.getTask(id).status, "interrupted");
+    }
+  } finally {
+    cleanupDir(dataDir);
+  }
+});
+
+test("Reconcile treats self and absent owners as stale only when their children are dead or absent", () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-reconcile-startup-"));
+  try {
+    const store = new TaskStore({ dataDir, saveDelayMs: 0 });
+    for (const serverPid of [process.pid, null]) {
+      for (const status of ["running", "queued"]) {
+        for (const pid of [process.pid, 99999999, null]) {
+          store.commitTask({ taskId: [serverPid, status, pid].join("_"), serverPid, status, pid });
+        }
+      }
+    }
+    const expected = Object.values(store.tasks).filter(task => task.pid !== process.pid).map(task => task.taskId);
+    assert.deepEqual(store.reconcileStaleTasks().sort(), expected.sort());
+    const fresh = new TaskStore({ dataDir });
+    for (const task of Object.values(fresh.tasks)) {
+      const originalStatus = task.taskId.includes("_queued_") ? "queued" : "running";
+      assert.equal(task.status, task.pid === process.pid ? originalStatus : "interrupted");
+    }
+  } finally {
+    cleanupDir(dataDir);
+  }
+});
 
 test("R04-A: two live MCP servers on shared dataDir preserve disjoint model settings and detect stale same-field conflict", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-r04a-"));
