@@ -1346,11 +1346,18 @@ test("TaskManager commits final gitDelta after intervening flush, survives ENOSP
         return quickSpawn();
       },
     });
+    for (const model of ["gpt-5 & calc", "--yolo"]) {
+      await assert.rejects(
+        () => mgrShim.dispatch({ prompt: "ok", cwd: repoDir, role: "reviewer", model, reuseSession: false }),
+        /Invalid model identifier/
+      );
+      assert.equal(badSpawnCount, 0, "unsafe model IDs must be rejected before spawning");
+    }
     await assert.rejects(
-      () => mgrShim.dispatch({ prompt: "ok", cwd: repoDir, role: "reviewer", model: "gpt-5 & calc", reuseSession: false }),
+      () => mgrShim.dispatch({ prompt: "ok", cwd: repoDir, role: "reviewer", profile: "bad & calc", reuseSession: false }),
       /Unsafe character in CLI argument/
     );
-    assert.equal(badSpawnCount, 0, "spawnFn must not be called when shellFallback arg contains cmd metacharacters");
+    assert.equal(badSpawnCount, 0, "unsafe profiles must be rejected before spawning");
 
     // 5. ENOSPC during stream appendEvent / appendStderr / parser.flush() must never crash or strand running worker
     const storeStreamErr = new TaskStore({ dataDir: path.join(tmpDir, "d5"), saveDelayMs: 60000 });
@@ -1441,5 +1448,317 @@ test("TaskManager commits final gitDelta after intervening flush, survives ENOSP
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+
+test("opt-in external Codex CLI routes every workflow with isolated env, service tiers and warm lanes", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-ext-cli-workflows-"));
+  const dataDir = path.join(tmpDir, "data");
+  const cwd = path.join(tmpDir, "repo");
+  const codexHome = path.join(tmpDir, "codex-home");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(codexHome);
+  execFileSync("git", ["init"], { cwd, stdio: "ignore" });
+  const configPath = path.join(codexHome, "config.toml");
+  const originalConfig = 'model = "o3"\n# User configuration must remain intact.\n';
+  fs.writeFileSync(configPath, originalConfig);
+  const logFile = path.join(tmpDir, "args.jsonl");
+  const secret = "sk-topsecret-8888";
+  const model = "catee/gpt-6.3-astra";
+  const store = new TaskStore({ dataDir });
+  const sharedSessions = new SharedSessionStore({ dataDir });
+  const telemetry = new TelemetryStore({ dataDir });
+  const externalProviders = new ExternalProviderStore({ dataDir });
+  externalProviders.upsert({ id: "catee", name: "Catee", baseUrl: "https://catbee.online/v1", defaultModel: "gpt-6.3-astra", apiKey: secret, allowCodexCli: true });
+  externalProviders.upsert({ id: "local", baseUrl: "http://127.0.0.1:11434/v1", defaultModel: "qwen2.5-coder:32b", allowCodexCli: true });
+  const { spawn } = require("node:child_process");
+  const { getThreadForLane } = require("../src/shared-session");
+  const { toDynamicCodexProviderId, buildDynamicCodexProviderConfig } = require("../src/external-providers");
+  const cliId = toDynamicCodexProviderId("catee");
+  const initialLaneProvider = `ext:catee@${buildDynamicCodexProviderConfig(externalProviders.getRaw("catee")).routingHash}`;
+  const captured = [];
+  const env = { ...process.env, CODEX_HOME: codexHome, MOCK_CODEX_LOG_ARGS: logFile, CODEX_CONDUCTOR_PROVIDER_API_KEY: "ambient-secret" };
+  const originalEnv = { ...env };
+  const manager = new TaskManager({
+    store, telemetry, sharedSessions, externalProviders, env,
+    resolver: () => ({ ok: true, executable: process.execPath, spawnCommand: process.execPath, spawnPrefixArgs: [MOCK_CODEX], needsShellFallback: false, source: "test-external-cli" }),
+    spawnFn(command, args, opts) {
+      captured.push({ args: args.slice(1), env: opts.env });
+      return spawn(command, args, opts);
+    },
+  });
+  const completed = [];
+  const finish = async (pending) => {
+    const task = await pending;
+    const result = await manager.waitForTasks({ taskIds: [task.taskId], mode: "all", timeoutMs: 8000 });
+    assert.equal(result.settled, true);
+    assert.equal(result.tasks[0].status, "completed", result.tasks[0].lastMessage);
+    completed.push(result.tasks[0]);
+    return result.tasks[0];
+  };
+  const invoke = (args = {}) => manager.dispatch({ prompt: "Check routing", cwd, role: "reviewer", ...args });
+  try {
+    const standard = await finish(invoke({ model: "o3", prompt: "THREAD_ID:cli-standard-001" }));
+    const standardLane = () => getThreadForLane(sharedSessions.getSession(cwd), { sandbox: "read-only", provider: null }).thread;
+    assert.equal(standardLane().threadId, standard.codexThreadId);
+    assert.equal(Object.hasOwn(captured[0].env, "CODEX_CONDUCTOR_PROVIDER_API_KEY"), false);
+
+    store.setModelSettings({ model, serviceTier: "priority" });
+    const firstExternalIndex = captured.length;
+    const external = await finish(invoke({ prompt: "THREAD_ID:catee-external-001" }));
+    assert.equal(external.reusedSession, false, "external dispatch must not reuse the standard CLI thread");
+    assert.equal(external.codexThreadId, "catee-external-001");
+    assert.equal(standardLane().threadId, standard.codexThreadId, "binding ext:catee must preserve the standard lane");
+    const externalLane = getThreadForLane(sharedSessions.getSession(cwd), { sandbox: "read-only", provider: initialLaneProvider });
+    assert.equal(externalLane.thread.threadId, external.codexThreadId);
+    const warm = await finish(invoke());
+    assert.equal(warm.reusedSession, true);
+    assert.equal(warm.parentThreadId, external.codexThreadId);
+    assert.equal(captured.at(-1).args[1], "resume");
+
+    const workflows = [
+      ["resume", (tier = {}) => manager.resume({ taskId: external.taskId, prompt: "Continue the external thread", ...tier })],
+      ["fork", (tier = {}) => manager.fork({ taskId: external.taskId, prompt: "Try another approach", ...tier })],
+      ["structured review", (tier = {}) => manager.review({ cwd, mode: "structured", model, prompt: "Check edge cases", ...tier })],
+      ["native review", (tier = {}) => manager.review({ cwd, mode: "uncommitted", model, ...tier })],
+      ["rework", (tier = {}) => manager.rework({ taskId: external.taskId, feedback: "Handle missing inputs", ...tier })],
+    ];
+    for (const [name, run] of workflows) {
+      const task = await finish(run());
+      assert.equal(task.model, model, name);
+      assert.equal(task.provider, "ext:catee", name);
+      if (name === "structured review") assert.equal(task.reviewResult.verdict, "approve");
+      if (name === "rework") assert.equal(task.parentThreadId, external.codexThreadId);
+    }
+    const externalCalls = captured.slice(firstExternalIndex);
+    assert.equal(externalCalls.length, 7);
+    for (const invocation of externalCalls) {
+      assert.equal(invocation.args[invocation.args.indexOf("-m") + 1], "gpt-6.3-astra");
+      assert.equal(invocation.args.includes(model), false);
+      for (const config of [
+        `model_provider="${cliId}"`,
+        `model_providers.${cliId}.name="Catee"`,
+        `model_providers.${cliId}.base_url="https://catbee.online/v1"`,
+        `model_providers.${cliId}.env_key="CODEX_CONDUCTOR_PROVIDER_API_KEY"`,
+        `model_providers.${cliId}.wire_api="responses"`,
+        `model_providers.${cliId}.requires_openai_auth=false`,
+      ]) {
+        assert.ok(invocation.args.includes(config), config);
+        assert.equal(invocation.args[invocation.args.indexOf(config) - 1], "-c");
+      }
+      assert.equal(invocation.env.CODEX_CONDUCTOR_PROVIDER_API_KEY, secret);
+      assert.equal(JSON.stringify(invocation.args).includes(secret), false);
+      assert.equal(invocation.args.includes('service_tier="priority"'), false);
+    }
+    for (const task of completed.slice(1)) {
+      assert.equal(task.model, model);
+      assert.equal(task.provider, "ext:catee");
+      assert.equal(task.serviceTier, "standard");
+      assert.equal(task.serviceTierDegraded, true);
+      assert.match(task.serviceTierWarning, /external model/i);
+      assert.equal(JSON.stringify(task).includes(secret), false);
+    }
+    for (const savedTier of ["fast", "priority"]) {
+      store.setModelSettings({ serviceTier: savedTier });
+      const tierTask = await finish(invoke({ reuseSession: false }));
+      assert.equal(tierTask.serviceTier, "standard");
+      assert.equal(tierTask.serviceTierDegraded, true);
+      assert.match(tierTask.serviceTierWarning, /external model/i);
+    }
+    const beforeRejections = captured.length;
+    await assert.rejects(invoke({ model, provider: "magpie" }), /Cannot combine explicit CLI provider "magpie" with external Codex CLI model/);
+    for (const explicitTier of ["priority", "fast"]) {
+      await assert.rejects(invoke({ model, serviceTier: explicitTier }), /not supported.*external|external.*not support/i);
+      for (const [, run] of workflows) await assert.rejects(run({ serviceTier: explicitTier }), /not supported.*external|external.*not support/i);
+    }
+    assert.equal(captured.length, beforeRejections, "unsupported tiers and conflicting providers must never spawn");
+
+    await finish(invoke({ model: "local/qwen2.5-coder:32b", reuseSession: false }));
+    assert.equal(Object.hasOwn(captured.at(-1).env, "CODEX_CONDUCTOR_PROVIDER_API_KEY"), false);
+    assert.equal(captured.at(-1).args.some((arg) => arg.includes(".env_key=")), false);
+    const standardAgain = await finish(invoke({ model: "o3", serviceTier: "standard" }));
+    assert.equal(standardAgain.reusedSession, true);
+    assert.equal(standardAgain.parentThreadId, standard.codexThreadId);
+    assert.equal(standardAgain.provider, null);
+    assert.equal(Object.hasOwn(captured.at(-1).env, "CODEX_CONDUCTOR_PROVIDER_API_KEY"), false);
+    assert.equal(captured.at(-1).args.some((arg) => arg.startsWith("model_providers.")), false);
+
+    // Changing catee's endpoint URL must isolate warm-thread lanes so old conversations never replay to a new host
+    externalProviders.upsert({ id: "catee", name: "Catee", baseUrl: "https://catbee-v2.online/v1", defaultModel: "gpt-6.3-astra", apiKey: secret, allowCodexCli: true });
+    const movedEndpointTask = await finish(invoke({ prompt: "THREAD_ID:catee-v2-001", serviceTier: "standard" }));
+    assert.equal(movedEndpointTask.reusedSession, false, "endpoint change must start a fresh thread");
+    assert.notEqual(movedEndpointTask.parentThreadId, external.codexThreadId);
+    // Restore original endpoint for subsequent assertions
+    externalProviders.upsert({ id: "catee", name: "Catee", baseUrl: "https://catbee.online/v1", defaultModel: "gpt-6.3-astra", apiKey: secret, allowCodexCli: true });
+
+    for (const change of [
+      { update: () => externalProviders.setEnabled("catee", false), pattern: /currently disabled/i },
+      { update: () => externalProviders.setCodexCliEnabled("catee", false), pattern: /only supported.*fastModel|allowCodexCli/i },
+    ]) {
+      change.update();
+      const fallback = await finish(invoke({ reuseSession: false, serviceTier: "standard" }));
+      assert.equal(fallback.model, null, "a saved inactive external default must resolve to CLI auto");
+      assert.equal(fallback.provider, null);
+      assert.equal(captured.at(-1).args.includes("-m"), false);
+      const count = captured.length;
+      await assert.rejects(invoke({ model }), change.pattern);
+      await assert.rejects(manager.resume({ taskId: external.taskId, prompt: "Continue" }), change.pattern);
+      await assert.rejects(manager.fork({ taskId: external.taskId, prompt: "Alternative" }), change.pattern);
+      await assert.rejects(manager.rework({ taskId: external.taskId, feedback: "Fix missing inputs" }), change.pattern);
+      assert.equal(captured.length, count, "explicit and inherited inactive routes must fail before spawn");
+      if (!externalProviders.getRaw("catee").enabled) {
+        await assert.rejects(manager.ask({ prompt: "Explicit disabled ask", cwd, model }), /currently disabled/i);
+        store.setModelSettings({ fastModel: model });
+        const ask = await manager.ask({ prompt: "Saved disabled fastModel", cwd, serviceTier: "standard", reuseSession: false, syncWaitMs: 8000 });
+        assert.equal(ask.settled, true);
+        assert.equal(ask.task.status, "completed");
+        assert.equal(ask.task.model, null);
+        assert.equal(ask.task.provider, null);
+        assert.equal(captured.at(-1).args.includes("-m"), false);
+        externalProviders.setEnabled("catee", true);
+      }
+    }
+
+    // Removing an external provider out-of-band must degrade saved external defaults to auto and block inherited resume/fork/rework
+    store.setModelSettings({ model, preferredModelExternal: true, fastModel: model, fastModelExternal: true });
+    externalProviders.remove("catee");
+    const afterRemove = await finish(invoke({ reuseSession: false, serviceTier: "standard" }));
+    assert.equal(afterRemove.model, null, "removed external default must fall back to CLI auto, not leak to default backend");
+    assert.equal(afterRemove.provider, null);
+    assert.equal(captured.at(-1).args.includes("-m"), false);
+    const beforeStaleParent = captured.length;
+    await assert.rejects(manager.resume({ taskId: external.taskId, prompt: "Resume removed" }), /no longer configured/i);
+    await assert.rejects(manager.fork({ taskId: external.taskId, prompt: "Fork removed" }), /no longer configured/i);
+    await assert.rejects(manager.rework({ taskId: external.taskId, feedback: "Rework removed" }), /no longer configured/i);
+    assert.equal(captured.length, beforeStaleParent, "removed-provider resume/fork/rework must fail before spawn");
+
+    const invocations = fs.readFileSync(logFile, "utf8").trim().split("\n").map(JSON.parse);
+    assert.equal(invocations.length, captured.length);
+    for (const invocation of invocations) {
+      const usesCatee = invocation.args.includes(`model_provider="${cliId}"`);
+      assert.equal(invocation.providerApiKeyPresent, usesCatee);
+      assert.equal(invocation.providerApiKeyValue, usesCatee ? secret : null);
+      assert.equal(JSON.stringify(invocation.args).includes(secret), false);
+    }
+    assert.deepEqual(manager.env, originalEnv, "per-task secrets must not mutate the manager env");
+    assert.deepEqual(env, originalEnv, "caller-owned env must remain intact");
+    assert.equal(fs.readFileSync(configPath, "utf8"), originalConfig);
+    store.flush(true);
+    const statePath = path.join(dataDir, "state.json");
+    assert.equal(fs.readFileSync(statePath, "utf8").includes(secret), false);
+    assert.equal(fs.readFileSync(path.join(dataDir, "telemetry.jsonl"), "utf8").includes(secret), false);
+    for (const task of completed) {
+      const events = path.join(store.getTaskDir(task.taskId), "events.jsonl");
+      assert.equal(fs.readFileSync(events, "utf8").includes(secret), false);
+      const stderr = path.join(store.getTaskDir(task.taskId), "stderr.log");
+      if (fs.existsSync(stderr)) assert.equal(fs.readFileSync(stderr, "utf8").includes(secret), false);
+    }
+  } finally {
+    for (const taskId of manager.processes.keys()) await manager.cancelTask(taskId, "test cleanup");
+    store.flush();
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("Windows .cmd external CLI fallback accepts clean dynamic overrides and blocks unsafe arguments before spawn", async () => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-ext-cli-cmd-"));
+  const store = new TaskStore({ dataDir: path.join(tmpDir, "data") });
+  const externalProviders = new ExternalProviderStore({ dataDir: path.join(tmpDir, "data") });
+  const captured = [];
+  externalProviders.upsert({ id: "catee", baseUrl: "https://catbee.online/v1", defaultModel: "gpt-6.3-astra", allowCodexCli: true, apiKey: "sk-topsecret-8888" });
+  const manager = new TaskManager({
+    store, externalProviders,
+    resolver: () => ({ ok: true, executable: "C:\\tools\\codex.cmd", spawnCommand: "cmd.exe", spawnPrefixArgs: ["/d", "/s", "/c", "C:\\tools\\codex.cmd"], needsShellFallback: true, source: "test-shim" }),
+    spawnFn(command, args, opts) {
+      captured.push({ command, args, opts });
+      const child = Object.assign(new EventEmitter(), { pid: 70099, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
+      setImmediate(() => {
+        child.stdout.end(JSON.stringify({ type: "thread.started", thread_id: "thread-cmd-001" }) + "\n");
+        child.emit("close", 0, null);
+      });
+      return child;
+    },
+  });
+  const base = { prompt: "Check", cwd: tmpDir, role: "reviewer", model: "catee/gpt-6.3-astra", reasoningEffort: "ultra", reuseSession: false };
+  try {
+    const task = await manager.dispatch(base);
+    const result = await manager.waitForTasks({ taskIds: [task.taskId], mode: "all", timeoutMs: 8000 });
+    assert.equal(result.tasks[0].status, "completed");
+    assert.equal(result.tasks[0].reasoningEffort, "ultra");
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0].command, "cmd.exe");
+    assert.deepEqual(captured[0].args.slice(0, 4), ["/d", "/s", "/c", "C:\\tools\\codex.cmd"]);
+    assert.equal(captured[0].opts.windowsHide, true);
+    assert.ok(captured[0].args.some((arg) => /\.base_url="https:\/\/catbee\.online\/v1"$/.test(arg)));
+    assert.ok(captured[0].args.includes('model_reasoning_effort="ultra"'));
+    assert.equal(captured[0].opts.env.CODEX_CONDUCTOR_PROVIDER_API_KEY, "sk-topsecret-8888");
+    assert.equal(JSON.stringify(captured[0].args).includes("sk-topsecret-8888"), false);
+    await assert.rejects(manager.dispatch({ ...base, reasoningEffort: "bad & calc" }), /Invalid reasoningEffort/);
+    for (const patch of [{ profile: "bad & calc" }, { images: ["x%ENV%.png"] }, { images: ['x" & calc.png'] }]) {
+      await assert.rejects(manager.dispatch({ ...base, ...patch }), /Unsafe character in CLI argument/);
+    }
+    externalProviders.upsert({ id: "catee", baseUrl: "https://catbee.online/%ENV%/v1", allowCodexCli: true });
+    await assert.rejects(manager.dispatch(base), /Unsafe or disallowed '-c'/);
+    assert.equal(captured.length, 1, "unsafe dynamic args must never reach cmd.exe");
+  } finally {
+    store.flush();
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("TaskManager enforces model-advertised reasoningEfforts (reject explicit, degrade saved with warning)", async () => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-effort-cap-"));
+  const dataDir = path.join(tmpDir, "data");
+  const cwd = path.join(tmpDir, "repo");
+  fs.mkdirSync(cwd, { recursive: true });
+  const store = new TaskStore({ dataDir });
+  const captured = [];
+  const models = [
+    { id: "gpt-6.1-sol", isDefault: true, reasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"], serviceTiers: [] },
+    { id: "gpt-6.3-astra", isDefault: false, reasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], serviceTiers: [] },
+  ];
+  const manager = new TaskManager({
+    store,
+    appServerClient: { listModels: async () => ({ ok: true, models }) },
+    resolver: () => ({ ok: true, executable: process.execPath, spawnCommand: process.execPath, spawnPrefixArgs: [MOCK_CODEX], needsShellFallback: false, source: "test-effort" }),
+    spawnFn(_cmd, args) {
+      captured.push(args.slice(1));
+      const child = Object.assign(new EventEmitter(), { pid: 71001, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
+      setImmediate(() => {
+        child.stdout.end(JSON.stringify({ type: "thread.started", thread_id: "thread-effort-001" }) + "\n");
+        child.emit("close", 0, null);
+      });
+      return child;
+    },
+  });
+  try {
+    // Explicit unsupported effort fails fast before spawn
+    await assert.rejects(
+      manager.dispatch({ prompt: "Test effort", cwd, model: "gpt-6.1-sol", reasoningEffort: "persistent" }),
+      /Reasoning effort "persistent" is not supported by model "gpt-6\.1-sol"/
+    );
+    assert.equal(captured.length, 0);
+
+    // Explicit supported effort on gpt-6.3-astra succeeds and passes -c model_reasoning_effort="persistent"
+    const okTask = await manager.dispatch({ prompt: "Test effort ok", cwd, model: "gpt-6.3-astra", reasoningEffort: "persistent" });
+    await manager.waitForTasks({ taskIds: [okTask.taskId], mode: "all", timeoutMs: 5000 });
+    assert.equal(okTask.reasoningEffort, "persistent");
+    assert.ok(captured[0].includes('model_reasoning_effort="persistent"'));
+
+    // Saved incompatible effort degrades cleanly to model default with a warning event
+    store.setModelSettings({ model: "gpt-6.1-sol", reasoningEffort: "persistent" });
+    const degraded = await manager.dispatch({ prompt: "Test saved effort degrade", cwd });
+    await manager.waitForTasks({ taskIds: [degraded.taskId], mode: "all", timeoutMs: 5000 });
+    assert.equal(degraded.reasoningEffort, null);
+    assert.equal(captured[1].some((a) => a.startsWith("model_reasoning_effort=")), false);
+    assert.ok(degraded.recentEvents.some((e) => e.kind === "warning" && /Saved reasoning effort "persistent" is not supported/.test(e.text)));
+  } finally {
+    store.flush();
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

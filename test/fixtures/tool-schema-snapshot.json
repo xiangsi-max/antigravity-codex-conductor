@@ -34,12 +34,6 @@
     },
     "reasoningEffort": {
       "type": "string",
-      "enum": [
-        "low",
-        "medium",
-        "high",
-        "xhigh"
-      ],
       "required": false
     },
     "reuseSession": {
@@ -146,12 +140,6 @@
     },
     "reasoningEffort": {
       "type": "string",
-      "enum": [
-        "low",
-        "medium",
-        "high",
-        "xhigh"
-      ],
       "required": false
     },
     "reuseSession": {
@@ -245,12 +233,6 @@
     },
     "reasoningEffort": {
       "type": "string",
-      "enum": [
-        "low",
-        "medium",
-        "high",
-        "xhigh"
-      ],
       "required": false
     },
     "serviceTier": {
@@ -394,12 +376,6 @@
     },
     "reasoningEffort": {
       "type": "string",
-      "enum": [
-        "low",
-        "medium",
-        "high",
-        "xhigh"
-      ],
       "required": false
     },
     "serviceTier": {
@@ -476,12 +452,6 @@
     },
     "reasoningEffort": {
       "type": "string",
-      "enum": [
-        "low",
-        "medium",
-        "high",
-        "xhigh"
-      ],
       "required": false
     },
     "serviceTier": {
@@ -532,12 +502,6 @@
     },
     "reasoningEffort": {
       "type": "string",
-      "enum": [
-        "low",
-        "medium",
-        "high",
-        "xhigh"
-      ],
       "required": false
     },
     "reviewTaskId": {
@@ -598,13 +562,6 @@
     },
     "reasoningEffort": {
       "type": "string",
-      "enum": [
-        "auto",
-        "low",
-        "medium",
-        "high",
-        "xhigh"
-      ],
       "required": false
     },
     "serviceTier": {
@@ -706,11 +663,16 @@
         "upsert",
         "enable",
         "disable",
+        "set_codex_cli",
         "remove",
         "ping",
         "ping_local"
       ],
       "required": true
+    },
+    "allowCodexCli": {
+      "type": "boolean",
+      "required": false
     },
     "apiKey": {
       "type": "string",
@@ -762,12 +724,6 @@
     },
     "reasoningEffort": {
       "type": "string",
-      "enum": [
-        "low",
-        "medium",
-        "high",
-        "xhigh"
-      ],
       "required": false
     },
     "reviewTaskId": {
@@ -835,14 +791,6 @@
     },
     "reasoningEffort": {
       "type": "string",
-      "enum": [
-        "",
-        "auto",
-        "low",
-        "medium",
-        "high",
-        "xhigh"
-      ],
       "required": false
     },
     "serviceTier": {
@@ -925,14 +873,6 @@
     },
     "preferredReasoningEffort": {
       "type": "string",
-      "enum": [
-        "",
-        "auto",
-        "low",
-        "medium",
-        "high",
-        "xhigh"
-      ],
       "required": false
     },
     "preferredServiceTier": {

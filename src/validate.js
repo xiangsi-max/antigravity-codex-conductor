@@ -2,7 +2,16 @@
 "use strict";
 
 const PROVIDER_NAME_RE = /^[A-Za-z0-9_.-]+$/;
-const SAFE_CONFIG_ASSIGNMENT_RE = /^(?:model_provider|service_tier|model_reasoning_effort)="[A-Za-z0-9_.-]+"$/;
+const EFFORT_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const SAFE_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_./:-]{0,199}$/;
+const SAFE_CONFIG_ASSIGNMENT_PATTERNS = [
+  /^(?:model_provider|service_tier|model_reasoning_effort)="[A-Za-z0-9_.-]+"$/,
+  /^model_providers\.cc_ext_[a-z0-9_]+\.name="[A-Za-z0-9_.-]+"$/,
+  /^model_providers\.cc_ext_[a-z0-9_]+\.base_url="https?:\/\/[A-Za-z0-9._:/[\]-]+"$/,
+  /^model_providers\.cc_ext_[a-z0-9_]+\.env_key="CODEX_CONDUCTOR_PROVIDER_API_KEY"$/,
+  /^model_providers\.cc_ext_[a-z0-9_]+\.wire_api="responses"$/,
+  /^model_providers\.cc_ext_[a-z0-9_]+\.requires_openai_auth=false$/,
+];
 const SHELL_FALLBACK_UNSAFE_RE = /[&|<>^%!;\r\n`"]/;
 
 /**
@@ -16,6 +25,51 @@ function assertProviderName(name) {
     throw new Error(`Invalid provider name: ${String(name)}`);
   }
   return name;
+}
+
+/**
+ * Validate a model identifier before passing to Codex CLI `-m <model>`.
+ * Rejects leading `-` (prevents CLI flag injection), whitespace, quotes, and shell metacharacters.
+ * @param {unknown} modelId
+ * @returns {string}
+ */
+function assertSafeModelId(modelId) {
+  const raw = typeof modelId === "string" ? modelId.trim() : "";
+  if (!raw || !SAFE_MODEL_ID_RE.test(raw)) {
+    throw new Error(`Invalid model identifier: ${String(modelId)}`);
+  }
+  return raw;
+}
+
+/**
+ * Validate and normalize a Codex CLI `model_reasoning_effort` value.
+ * Accepts model-advertised effort levels (e.g. `none`, `minimal`, `low`, `medium`, `high`,
+ * `xhigh`, `max`, `ultra`, `persistent`, or future alphanumeric/hyphen/underscore levels).
+ * Blank or `"auto"` clears to `null`; shell metacharacters, whitespace, quotes, or leading `-` throw.
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function normalizeReasoningEffort(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== "string") {
+    throw new Error(`Invalid reasoningEffort: ${String(raw)}`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === "auto") return null;
+  const normalized = trimmed.toLowerCase();
+  if (!EFFORT_NAME_RE.test(normalized)) {
+    throw new Error(`Invalid reasoningEffort: ${raw}`);
+  }
+  return normalized;
+}
+
+/**
+ * Return true iff a `-c` assignment strictly matches an allowlisted shell-safe config override.
+ * @param {string} expr
+ * @returns {boolean}
+ */
+function isSafeShellFallbackConfigAssignment(expr) {
+  return SAFE_CONFIG_ASSIGNMENT_PATTERNS.some((re) => re.test(expr));
 }
 
 /**
@@ -35,7 +89,7 @@ function assertSafeShellFallbackArgs(args) {
         );
       }
       const nextVal = String(args[i + 1]);
-      if (!SAFE_CONFIG_ASSIGNMENT_RE.test(nextVal)) {
+      if (!isSafeShellFallbackConfigAssignment(nextVal)) {
         throw new Error(
           `Unsafe or disallowed '-c' config assignment while Windows shell fallback (.cmd/.bat) is active: ${JSON.stringify(nextVal)}. Point CODEX_PATH directly to codex.exe or use an allowlisted config key.`
         );
@@ -228,7 +282,11 @@ function projectToolArguments(schema, args) {
 
 module.exports = {
   PROVIDER_NAME_RE,
+  EFFORT_NAME_RE,
+  SAFE_MODEL_ID_RE,
   assertProviderName,
+  assertSafeModelId,
+  normalizeReasoningEffort,
   assertSafeShellFallbackArgs,
   sliceTailCharsSafe,
   validateToolArguments,

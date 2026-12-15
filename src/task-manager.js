@@ -12,7 +12,16 @@ const { resolveCodexBinary } = require("./codex-resolver");
 const { STRUCTURED_REVIEW_SCHEMA, buildRolePrompt, resolveRoleOptions } = require("./roles");
 const { createStreamParser, truncateText } = require("./event-parser");
 const { TERMINAL_STATES } = require("./store");
-const { assertProviderName, assertSafeShellFallbackArgs } = require("./validate");
+const {
+  assertProviderName,
+  assertSafeModelId,
+  normalizeReasoningEffort,
+  assertSafeShellFallbackArgs,
+} = require("./validate");
+const {
+  DYNAMIC_PROVIDER_ENV_KEY,
+  buildDynamicCodexProviderConfig,
+} = require("./external-providers");
 const {
   buildSharedContextBlock,
   normalizeSessionKey,
@@ -96,6 +105,20 @@ function appendProviderOverride(cliArgs, provider) {
   const name = String(provider).trim();
   if (!name) return;
   cliArgs.push("-c", `model_provider="${assertProviderName(name)}"`);
+}
+
+/**
+ * Append either dynamic external Codex CLI `-c model_providers.<id>.*` overrides
+ * or a standard `~/.codex/config.toml` `-c model_provider="..."` override.
+ * @param {string[]} cliArgs
+ * @param {{ externalCliConfig?: { cliArgs: string[] } | null, cliProvider?: string | null }} target
+ */
+function appendExecutionProviderArgs(cliArgs, target) {
+  if (target && target.externalCliConfig && Array.isArray(target.externalCliConfig.cliArgs)) {
+    cliArgs.push(...target.externalCliConfig.cliArgs);
+    return;
+  }
+  appendProviderOverride(cliArgs, target?.cliProvider || null);
 }
 
 function appendServiceTierOverride(cliArgs, tierInfo) {
@@ -221,30 +244,247 @@ class TaskManager extends EventEmitter {
   _resolveEffectiveModel(explicitModel, kind = "exec") {
     const raw = explicitModel === null || explicitModel === undefined ? "" : String(explicitModel).trim();
     if (raw && raw.toLowerCase() !== "auto") {
-      if (kind !== "ask" && this.externalProviders?.isExternalModelId(raw)) {
-        throw new Error(
-          `External provider model "${raw}" is only supported for codex_ask / fastModel; choose a Codex CLI model or "auto" for ${kind}.`
-        );
+      if (kind !== "ask" && this.externalProviders?.inspectExternalModel) {
+        const extInfo = this.externalProviders.inspectExternalModel(raw);
+        if (extInfo && !extInfo.allowCodexCli) {
+          throw new Error(
+            `External provider model "${raw}" is only supported for codex_ask / fastModel; enable allowCodexCli on provider "${extInfo.providerId}" or choose a Codex CLI model or "auto" for ${kind}.`
+          );
+        }
+        if (extInfo && !extInfo.enabled) {
+          throw new Error(
+            `External provider "${extInfo.providerId}" is currently disabled; enable it before using "${raw}" for ${kind} (or pass model="auto").`
+          );
+        }
       }
       return raw;
     }
     if (raw.toLowerCase() === "auto") return null;
     const settings = this.store.getSettings();
     if (kind === "ask" && settings.quotaSaverMode && settings.fastModel) {
-      return settings.fastModel;
+      if (
+        !settings.fastModelExternal ||
+        Boolean(this.externalProviders?.inspectExternalModel?.(settings.fastModel))
+      ) {
+        return settings.fastModel;
+      }
     }
     const pref = settings.preferredModel || null;
-    if (pref && kind !== "ask" && this.externalProviders?.isExternalModelId(pref)) {
+    if (pref && settings.preferredModelExternal && !this.externalProviders?.inspectExternalModel?.(pref)) {
       return null;
+    }
+    if (pref && kind !== "ask" && this.externalProviders?.inspectExternalModel) {
+      const extInfo = this.externalProviders.inspectExternalModel(pref);
+      if (extInfo && (!extInfo.enabled || !extInfo.allowCodexCli)) {
+        return null;
+      }
     }
     return pref;
   }
 
-  _resolveEffectiveEffort(explicitEffort) {
+  /**
+   * Resolve model, provider, dynamic Codex CLI overrides, and scoped child-process env
+   * for all `codex exec` worker flows (`dispatch`, `resume`, `fork`, `review`, `rework`).
+   * @param {{
+   *   explicitModel?: unknown,
+   *   explicitProvider?: unknown,
+   *   fallbackModel?: unknown,
+   *   fallbackProvider?: unknown,
+   *   kind?: string,
+   * }} [opts]
+   */
+  _resolveCliExecutionTarget({
+    explicitModel,
+    explicitProvider,
+    fallbackModel = null,
+    fallbackProvider = null,
+    kind = "exec",
+  } = {}) {
+    const rawExplicit =
+      explicitModel === null || explicitModel === undefined ? "" : String(explicitModel).trim();
+    const rawFallback =
+      fallbackModel === null || fallbackModel === undefined ? "" : String(fallbackModel).trim();
+    const rawFallbackProvider =
+      fallbackProvider === null || fallbackProvider === undefined ? "" : String(fallbackProvider).trim();
+    const rawProv =
+      explicitProvider === null || explicitProvider === undefined ? "" : String(explicitProvider).trim();
+
+    /** @type {string | null} */
+    let candidateModel = null;
+    /** @type {"explicit" | "fallback" | "settings" | "auto"} */
+    let modelSource = "auto";
+
+    if (rawExplicit) {
+      if (rawExplicit.toLowerCase() === "auto") {
+        candidateModel = null;
+        modelSource = "auto";
+      } else {
+        candidateModel = rawExplicit;
+        modelSource = "explicit";
+      }
+    } else if (rawFallback) {
+      candidateModel = rawFallback;
+      modelSource = "fallback";
+    } else {
+      const settings = this.store.getSettings();
+      if (kind === "ask" && settings.quotaSaverMode && settings.fastModel) {
+        if (
+          !settings.fastModelExternal ||
+          Boolean(this.externalProviders?.inspectExternalModel?.(settings.fastModel))
+        ) {
+          candidateModel = settings.fastModel;
+          modelSource = "settings";
+        }
+      }
+      if (!candidateModel && settings.preferredModel) {
+        if (
+          !settings.preferredModelExternal ||
+          Boolean(this.externalProviders?.inspectExternalModel?.(settings.preferredModel))
+        ) {
+          candidateModel = settings.preferredModel;
+          modelSource = "settings";
+        }
+      }
+    }
+
+    let extInfo =
+      candidateModel && this.externalProviders?.inspectExternalModel
+        ? this.externalProviders.inspectExternalModel(candidateModel)
+        : null;
+
+    if (!extInfo && rawFallbackProvider.toLowerCase().startsWith("ext:")) {
+      const staleExtId = rawFallbackProvider.slice(4).trim().toLowerCase();
+      if (
+        staleExtId &&
+        (modelSource === "fallback" ||
+          (modelSource === "explicit" &&
+            candidateModel &&
+            candidateModel.toLowerCase().startsWith(`${staleExtId}/`)))
+      ) {
+        throw new Error(
+          `External provider "${staleExtId}" from the previous task is no longer configured; re-add it or pass an explicit model (or model="auto") for ${kind}.`
+        );
+      }
+    }
+
+    if (extInfo) {
+      if (!extInfo.allowCodexCli) {
+        if (modelSource === "explicit" || modelSource === "fallback") {
+          throw new Error(
+            `External provider model "${candidateModel}" is only supported for codex_ask / fastModel; enable allowCodexCli on provider "${extInfo.providerId}" or choose a Codex CLI model or "auto" for ${kind}.`
+          );
+        }
+        candidateModel = null;
+        extInfo = null;
+      } else if (!extInfo.enabled) {
+        if (modelSource === "explicit" || modelSource === "fallback") {
+          throw new Error(
+            `External provider "${extInfo.providerId}" is currently disabled; enable it before using "${candidateModel}" for ${kind} (or pass model="auto").`
+          );
+        }
+        candidateModel = null;
+        extInfo = null;
+      }
+    }
+
+    if (extInfo) {
+      const safeRawModel = assertSafeModelId(extInfo.modelId);
+      if (
+        rawProv &&
+        rawProv.toLowerCase() !== "auto" &&
+        rawProv.toLowerCase() !== extInfo.providerId &&
+        rawProv.toLowerCase() !== `ext:${extInfo.providerId}`
+      ) {
+        const hint =
+          modelSource === "settings"
+            ? 'Pass model="auto" (or a Codex CLI model) to use a different provider, or omit provider.'
+            : 'Omit provider or pass provider="auto".';
+        throw new Error(
+          `Cannot combine explicit CLI provider "${rawProv}" with external Codex CLI model "${extInfo.fullModelId}". ${hint}`
+        );
+      }
+      const externalCliConfig = buildDynamicCodexProviderConfig(extInfo.provider);
+      return {
+        displayModel: `${extInfo.providerId}/${safeRawModel}`,
+        cliModel: safeRawModel,
+        taskProvider: `ext:${extInfo.providerId}`,
+        laneProvider: `ext:${extInfo.providerId}@${externalCliConfig.routingHash}`,
+        cliProvider: null,
+        externalCliConfig,
+        isExternal: true,
+        extraEnv: externalCliConfig.extraEnv,
+      };
+    }
+
+    const cliModel = candidateModel ? assertSafeModelId(candidateModel) : null;
+    const cliProvider = this._resolveEffectiveProvider(explicitProvider);
+    return {
+      displayModel: cliModel,
+      cliModel,
+      taskProvider: cliProvider || null,
+      laneProvider: cliProvider || null,
+      cliProvider,
+      externalCliConfig: null,
+      isExternal: false,
+      extraEnv: { [DYNAMIC_PROVIDER_ENV_KEY]: undefined },
+    };
+  }
+
+  /**
+   * Resolve and capability-check reasoning effort against the selected model's advertised `reasoningEfforts`.
+   * Rejects unsupported explicit values when the model catalog advertises supported levels; gracefully degrades
+   * incompatible saved preferences to model default with a warning.
+   * @param {unknown} explicitEffort
+   * @param {{ model?: string | null, provider?: string | null, isExternal?: boolean }} [opts]
+   */
+  async _resolveEffectiveEffort(explicitEffort, { model = null, provider = null, isExternal = false } = {}) {
     const raw = explicitEffort === null || explicitEffort === undefined ? "" : String(explicitEffort).trim();
-    if (raw && raw.toLowerCase() !== "auto") return raw;
-    if (raw.toLowerCase() === "auto") return null;
-    return this.store.getSettings().preferredReasoningEffort || null;
+    const isExplicit = Boolean(raw);
+    let normalized = null;
+    if (isExplicit) {
+      normalized = normalizeReasoningEffort(raw);
+    } else {
+      const saved = this.store.getSettings().preferredReasoningEffort || null;
+      normalized = saved ? normalizeReasoningEffort(saved) : null;
+    }
+    if (!normalized) {
+      return { effectiveEffort: null, requestedEffort: null, degraded: false, warning: null };
+    }
+    if (!isExternal && this.appServerClient && typeof this.appServerClient.listModels === "function") {
+      try {
+        const listed = await this.appServerClient.listModels({ provider: provider || null });
+        if (listed?.ok && Array.isArray(listed.models)) {
+          const modelInfo = model
+            ? listed.models.find((item) => item && item.id === model) || null
+            : listed.models.find((item) => item && item.isDefault) || null;
+          const supported = Array.isArray(modelInfo?.reasoningEfforts)
+            ? modelInfo.reasoningEfforts
+                .map((e) => String(e || "").trim().toLowerCase())
+                .filter(Boolean)
+            : [];
+          if (supported.length > 0 && !supported.includes(normalized)) {
+            const label = modelInfo?.id || model || "default";
+            if (isExplicit) {
+              throw new Error(
+                `Reasoning effort "${normalized}" is not supported by model "${label}" (supported: ${supported.join(", ")}). Pass reasoningEffort="auto" or a supported effort.`
+              );
+            }
+            return {
+              effectiveEffort: null,
+              requestedEffort: normalized,
+              degraded: true,
+              warning: `Saved reasoning effort "${normalized}" is not supported by model "${label}" (supported: ${supported.join(", ")}); falling back to model default.`,
+            };
+          }
+        }
+      } catch (err) {
+        if (isExplicit && err && /not supported by model/i.test(String(err.message || ""))) {
+          throw err;
+        }
+        // Non-fatal if model capability discovery fails transiently
+      }
+    }
+    return { effectiveEffort: normalized, requestedEffort: normalized, degraded: false, warning: null };
   }
 
   async _resolveEffectiveServiceTier(explicitTier, { model, provider, isExternal = false }) {
@@ -508,10 +748,32 @@ class TaskManager extends EventEmitter {
   async ask(args = {}) {
     const syncWaitMs =
       typeof args.syncWaitMs === "number" ? args.syncWaitMs : 45000;
+    const explicitModel = args.model === null || args.model === undefined ? "" : String(args.model).trim();
     const effectiveModel = this._resolveEffectiveModel(args.model, "ask");
     const route = this.externalProviders?.resolveModelRoute(effectiveModel);
     if (route) {
       return this._runExternalAsk(route, { ...args, model: effectiveModel }, syncWaitMs);
+    }
+    const extInfo = effectiveModel && this.externalProviders?.inspectExternalModel
+      ? this.externalProviders.inspectExternalModel(effectiveModel)
+      : null;
+    if (extInfo && !extInfo.enabled) {
+      if (explicitModel && explicitModel.toLowerCase() !== "auto") {
+        throw new Error(
+          `External provider "${extInfo.providerId}" is currently disabled; enable it before using "${effectiveModel}" in codex_ask (or pass model="auto").`
+        );
+      }
+      // Saved fastModel / preferredModel points to a disabled external provider: safely fall back to CLI auto.
+      const task = await this.dispatch({
+        ...args,
+        _askTier: true,
+        model: "auto",
+        role: args.role || "second_opinion",
+        sandbox: "read-only",
+        autoApprove: false,
+        worktree: false,
+      });
+      return this.maybeSyncWait(task, syncWaitMs);
     }
     const task = await this.dispatch({
       ...args,
@@ -561,6 +823,11 @@ class TaskManager extends EventEmitter {
       provider: route.provider.id,
       isExternal: true,
     });
+    const effortInfo = await this._resolveEffectiveEffort(args.reasoningEffort, {
+      model: `${route.provider.id}/${route.modelId}`,
+      provider: route.provider.id,
+      isExternal: true,
+    });
     const roleCfg = resolveRoleOptions(args.role || "second_opinion", {
       sandbox: "read-only",
       autoApprove: false,
@@ -604,7 +871,7 @@ class TaskManager extends EventEmitter {
       ephemeral: true,
       worktreePath: null,
       model: `${route.provider.id}/${route.modelId}`,
-      reasoningEffort: this._resolveEffectiveEffort(args.reasoningEffort) || null,
+      reasoningEffort: effortInfo.effectiveEffort || null,
       serviceTier: tierInfo.effectiveTier,
       requestedServiceTier: tierInfo.requestedTier,
       serviceTierDegraded: tierInfo.degraded,
@@ -814,12 +1081,21 @@ class TaskManager extends EventEmitter {
       worktree: args.worktree,
     });
     const settings = this.store.getSettings();
-    const effectiveProvider = this._resolveEffectiveProvider(args.provider);
-    const effectiveModel = this._resolveEffectiveModel(args.model, args._askTier ? "ask" : "exec");
-    const effectiveEffort = this._resolveEffectiveEffort(args.reasoningEffort);
+    const target = this._resolveCliExecutionTarget({
+      explicitModel: args.model,
+      explicitProvider: args.provider,
+      kind: args._askTier ? "ask" : "exec",
+    });
+    const effortInfo = await this._resolveEffectiveEffort(args.reasoningEffort, {
+      model: target.displayModel,
+      provider: target.taskProvider,
+      isExternal: target.isExternal,
+    });
+    const effectiveEffort = effortInfo.effectiveEffort;
     const tierInfo = await this._resolveEffectiveServiceTier(args.serviceTier, {
-      model: effectiveModel,
-      provider: effectiveProvider,
+      model: target.displayModel,
+      provider: target.taskProvider,
+      isExternal: target.isExternal,
     });
     const ephemeral = this._resolveEphemeral(args.ephemeral);
     const allowResume = !args.profile && !roleCfg.autoApprove;
@@ -829,7 +1105,7 @@ class TaskManager extends EventEmitter {
       autoApprove: Boolean(roleCfg.autoApprove),
       worktree: roleCfg.worktree,
       ephemeral,
-      provider: effectiveProvider,
+      provider: target.laneProvider,
       allowResume,
     });
 
@@ -851,8 +1127,8 @@ class TaskManager extends EventEmitter {
     let cliArgs;
     if (ctxPrep.autoResumeThreadId) {
       cliArgs = ["exec", "resume", "--json", "-o", lastMessagePath];
-      if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
-      appendProviderOverride(cliArgs, effectiveProvider);
+      if (target.cliModel) cliArgs.push("-m", String(target.cliModel));
+      appendExecutionProviderArgs(cliArgs, target);
       if (effectiveEffort) {
         cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
       }
@@ -876,9 +1152,9 @@ class TaskManager extends EventEmitter {
       if (roleCfg.worktree) cliArgs.push("--worktree");
       if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
       if (ephemeral) cliArgs.push("--ephemeral");
-      if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
+      if (target.cliModel) cliArgs.push("-m", String(target.cliModel));
       if (args.profile) cliArgs.push("-p", String(args.profile));
-      appendProviderOverride(cliArgs, effectiveProvider);
+      appendExecutionProviderArgs(cliArgs, target);
       if (effectiveEffort) {
         cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
       }
@@ -912,13 +1188,16 @@ class TaskManager extends EventEmitter {
       autoApprove: roleCfg.autoApprove,
       worktree: roleCfg.worktree,
       ephemeral: Boolean(!ctxPrep.autoResumeThreadId && ephemeral),
-      model: effectiveModel || null,
+      model: target.displayModel || null,
       reasoningEffort: effectiveEffort || null,
+      reasoningEffortWarning: effortInfo.warning,
       serviceTier: tierInfo.effectiveTier,
       requestedServiceTier: tierInfo.requestedTier,
       serviceTierDegraded: tierInfo.degraded,
       serviceTierWarning: tierInfo.warning,
-      provider: effectiveProvider || null,
+      provider: target.taskProvider || null,
+      laneProvider: target.laneProvider || null,
+      extraEnv: target.extraEnv,
       parentTaskId: null,
       parentThreadId: ctxPrep.autoResumeThreadId || null,
       sessionKey: ctxPrep.sessionKey,
@@ -954,16 +1233,30 @@ class TaskManager extends EventEmitter {
     const parentTask = args.taskId ? this.store.getTask(String(args.taskId)) : null;
     const cwd = this._validateCwd(args.cwd || parentTask?.cwd || process.cwd());
 
-    const effectiveProvider = this._resolveEffectiveProvider(args.provider);
-    const effectiveModel = this._resolveEffectiveModel(args.model || parentTask?.model, "exec");
-    const effectiveEffort = this._resolveEffectiveEffort(args.reasoningEffort);
-    const tierInfo = await this._resolveEffectiveServiceTier(args.serviceTier, { model: effectiveModel, provider: effectiveProvider });
+    const target = this._resolveCliExecutionTarget({
+      explicitModel: args.model,
+      explicitProvider: args.provider,
+      fallbackModel: parentTask?.model,
+      fallbackProvider: parentTask?.provider,
+      kind: "resume",
+    });
+    const effortInfo = await this._resolveEffectiveEffort(args.reasoningEffort, {
+      model: target.displayModel,
+      provider: target.taskProvider,
+      isExternal: target.isExternal,
+    });
+    const effectiveEffort = effortInfo.effectiveEffort;
+    const tierInfo = await this._resolveEffectiveServiceTier(args.serviceTier, {
+      model: target.displayModel,
+      provider: target.taskProvider,
+      isExternal: target.isExternal,
+    });
     const taskId = this._newTaskId();
     const taskDir = this.store.ensureTaskDir(taskId);
     const lastMessagePath = path.join(taskDir, "last-message.txt");
     const cliArgs = ["exec", "resume", "--json", "-o", lastMessagePath];
-    if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
-    appendProviderOverride(cliArgs, effectiveProvider);
+    if (target.cliModel) cliArgs.push("-m", String(target.cliModel));
+    appendExecutionProviderArgs(cliArgs, target);
     if (effectiveEffort) {
       cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
     }
@@ -994,13 +1287,16 @@ class TaskManager extends EventEmitter {
       sandbox: parentTask?.sandbox || "workspace-write",
       autoApprove: Boolean(parentTask?.autoApprove),
       worktree: Boolean(args.worktree),
-      model: effectiveModel || null,
+      model: target.displayModel || null,
       reasoningEffort: effectiveEffort || null,
+      reasoningEffortWarning: effortInfo.warning,
       serviceTier: tierInfo.effectiveTier,
       requestedServiceTier: tierInfo.requestedTier,
       serviceTierDegraded: tierInfo.degraded,
       serviceTierWarning: tierInfo.warning,
-      provider: effectiveProvider || null,
+      provider: target.taskProvider || null,
+      laneProvider: target.laneProvider || null,
+      extraEnv: target.extraEnv,
       sessionKey: this._resolveScopedSessionKey(args.sessionKey, cwd, parentTask),
       recordSession: Boolean(this.store.getSettings().autoShareSession),
       bindThread: false,
@@ -1028,16 +1324,30 @@ class TaskManager extends EventEmitter {
     const parentTask = args.taskId ? this.store.getTask(String(args.taskId)) : null;
     const cwd = this._validateCwd(args.cwd || parentTask?.cwd || process.cwd());
 
-    const effectiveProvider = this._resolveEffectiveProvider(args.provider);
-    const effectiveModel = this._resolveEffectiveModel(args.model || parentTask?.model, "exec");
-    const effectiveEffort = this._resolveEffectiveEffort(args.reasoningEffort);
-    const tierInfo = await this._resolveEffectiveServiceTier(args.serviceTier, { model: effectiveModel, provider: effectiveProvider });
+    const target = this._resolveCliExecutionTarget({
+      explicitModel: args.model,
+      explicitProvider: args.provider,
+      fallbackModel: parentTask?.model,
+      fallbackProvider: parentTask?.provider,
+      kind: "fork",
+    });
+    const effortInfo = await this._resolveEffectiveEffort(args.reasoningEffort, {
+      model: target.displayModel,
+      provider: target.taskProvider,
+      isExternal: target.isExternal,
+    });
+    const effectiveEffort = effortInfo.effectiveEffort;
+    const tierInfo = await this._resolveEffectiveServiceTier(args.serviceTier, {
+      model: target.displayModel,
+      provider: target.taskProvider,
+      isExternal: target.isExternal,
+    });
     const taskId = this._newTaskId();
     const taskDir = this.store.ensureTaskDir(taskId);
     const lastMessagePath = path.join(taskDir, "last-message.txt");
     const cliArgs = ["exec", "fork", "--json", "-o", lastMessagePath];
-    if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
-    appendProviderOverride(cliArgs, effectiveProvider);
+    if (target.cliModel) cliArgs.push("-m", String(target.cliModel));
+    appendExecutionProviderArgs(cliArgs, target);
     if (effectiveEffort) {
       cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
     }
@@ -1068,13 +1378,16 @@ class TaskManager extends EventEmitter {
       sandbox: parentTask?.sandbox || "workspace-write",
       autoApprove: Boolean(parentTask?.autoApprove),
       worktree: Boolean(args.worktree),
-      model: effectiveModel || null,
+      model: target.displayModel || null,
       reasoningEffort: effectiveEffort || null,
+      reasoningEffortWarning: effortInfo.warning,
       serviceTier: tierInfo.effectiveTier,
       requestedServiceTier: tierInfo.requestedTier,
       serviceTierDegraded: tierInfo.degraded,
       serviceTierWarning: tierInfo.warning,
-      provider: effectiveProvider || null,
+      provider: target.taskProvider || null,
+      laneProvider: target.laneProvider || null,
+      extraEnv: target.extraEnv,
       sessionKey: this._resolveScopedSessionKey(args.sessionKey, cwd, parentTask),
       recordSession: Boolean(this.store.getSettings().autoShareSession),
       bindThread: false,
@@ -1100,10 +1413,22 @@ class TaskManager extends EventEmitter {
       throw new Error(`Native review mode '${mode}' cannot accept custom review criteria. Use mode='structured' with the same prompt and scope (baseBranch or commitSha when applicable).`);
     }
     const cwd = this._validateCwd(args.cwd);
-    const effectiveProvider = this._resolveEffectiveProvider(args.provider);
-    const effectiveModel = this._resolveEffectiveModel(args.model, "exec");
-    const effectiveEffort = this._resolveEffectiveEffort(args.reasoningEffort);
-    const tierInfo = await this._resolveEffectiveServiceTier(args.serviceTier, { model: effectiveModel, provider: effectiveProvider });
+    const target = this._resolveCliExecutionTarget({
+      explicitModel: args.model,
+      explicitProvider: args.provider,
+      kind: "review",
+    });
+    const effortInfo = await this._resolveEffectiveEffort(args.reasoningEffort, {
+      model: target.displayModel,
+      provider: target.taskProvider,
+      isExternal: target.isExternal,
+    });
+    const effectiveEffort = effortInfo.effectiveEffort;
+    const tierInfo = await this._resolveEffectiveServiceTier(args.serviceTier, {
+      model: target.displayModel,
+      provider: target.taskProvider,
+      isExternal: target.isExternal,
+    });
     const taskId = this._newTaskId();
     if (mode === "structured") {
       const diffPayload = await this._collectGitDiffForReview(cwd, {
@@ -1147,8 +1472,8 @@ class TaskManager extends EventEmitter {
       const effectiveEphemeral = this._resolveEphemeral(args.ephemeral);
       if (args.skipGitRepoCheck) cliArgs.push("--skip-git-repo-check");
       if (effectiveEphemeral) cliArgs.push("--ephemeral");
-      if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
-      appendProviderOverride(cliArgs, effectiveProvider);
+      if (target.cliModel) cliArgs.push("-m", String(target.cliModel));
+      appendExecutionProviderArgs(cliArgs, target);
       if (effectiveEffort) {
         cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
       }
@@ -1168,13 +1493,16 @@ class TaskManager extends EventEmitter {
           autoApprove: false,
           worktree: false,
           ephemeral: Boolean(effectiveEphemeral),
-          model: effectiveModel || null,
+          model: target.displayModel || null,
           reasoningEffort: effectiveEffort || null,
+          reasoningEffortWarning: effortInfo.warning,
           serviceTier: tierInfo.effectiveTier,
           requestedServiceTier: tierInfo.requestedTier,
           serviceTierDegraded: tierInfo.degraded,
           serviceTierWarning: tierInfo.warning,
-          provider: effectiveProvider || null,
+          provider: target.taskProvider || null,
+          laneProvider: target.laneProvider || null,
+          extraEnv: target.extraEnv,
           sessionKey: normalizeSessionKey(args.sessionKey || cwd),
           recordSession: Boolean(this.store.getSettings().autoShareSession),
           bindThread: false,
@@ -1221,8 +1549,8 @@ class TaskManager extends EventEmitter {
       cliArgs.push("--uncommitted");
     }
 
-    if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
-    appendProviderOverride(cliArgs, effectiveProvider);
+    if (target.cliModel) cliArgs.push("-m", String(target.cliModel));
+    appendExecutionProviderArgs(cliArgs, target);
     if (effectiveEffort) {
       cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
     }
@@ -1244,13 +1572,16 @@ class TaskManager extends EventEmitter {
       autoApprove: false,
       worktree: false,
       ephemeral: Boolean(effectiveEphemeralNative),
-      model: effectiveModel || null,
+      model: target.displayModel || null,
       reasoningEffort: effectiveEffort || null,
+      reasoningEffortWarning: effortInfo.warning,
       serviceTier: tierInfo.effectiveTier,
       requestedServiceTier: tierInfo.requestedTier,
       serviceTierDegraded: tierInfo.degraded,
       serviceTierWarning: tierInfo.warning,
-      provider: effectiveProvider || null,
+      provider: target.taskProvider || null,
+      laneProvider: target.laneProvider || null,
+      extraEnv: target.extraEnv,
       sessionKey: normalizeSessionKey(args.sessionKey || cwd),
       recordSession: Boolean(this.store.getSettings().autoShareSession),
       bindThread: false,
@@ -1341,10 +1672,24 @@ class TaskManager extends EventEmitter {
       targetCwd = this._validateCwd(sourceTask.cwd || process.cwd());
     }
     const cwd = targetCwd;
-    const effectiveModel = this._resolveEffectiveModel(args.model || sourceTask.model, "exec");
-    const effectiveProvider = this._resolveEffectiveProvider(args.provider);
-    const effectiveEffort = this._resolveEffectiveEffort(args.reasoningEffort);
-    const tierInfo = await this._resolveEffectiveServiceTier(args.serviceTier, { model: effectiveModel, provider: effectiveProvider });
+    const target = this._resolveCliExecutionTarget({
+      explicitModel: args.model,
+      explicitProvider: args.provider,
+      fallbackModel: sourceTask.model,
+      fallbackProvider: sourceTask.provider,
+      kind: "rework",
+    });
+    const effortInfo = await this._resolveEffectiveEffort(args.reasoningEffort, {
+      model: target.displayModel,
+      provider: target.taskProvider,
+      isExternal: target.isExternal,
+    });
+    const effectiveEffort = effortInfo.effectiveEffort;
+    const tierInfo = await this._resolveEffectiveServiceTier(args.serviceTier, {
+      model: target.displayModel,
+      provider: target.taskProvider,
+      isExternal: target.isExternal,
+    });
     const scopedSessionKey = this._resolveScopedSessionKey(args.sessionKey, cwd, sourceTask);
     const rawReworkFeedback = feedback || normalizedFindings.map((finding) => finding.title || finding.detail || finding.suggestion).filter(Boolean).join("; ");
     const storedFeedback = truncateText(rawReworkFeedback, MAX_REWORK_FEEDBACK_CHARS);
@@ -1385,8 +1730,8 @@ class TaskManager extends EventEmitter {
       const taskDir = this.store.ensureTaskDir(taskIdNew);
       const lastMessagePath = path.join(taskDir, "last-message.txt");
       const cliArgs = ["exec", "resume", "--json", "-o", lastMessagePath];
-      if (effectiveModel) cliArgs.push("-m", String(effectiveModel));
-      appendProviderOverride(cliArgs, effectiveProvider);
+      if (target.cliModel) cliArgs.push("-m", String(target.cliModel));
+      appendExecutionProviderArgs(cliArgs, target);
       if (effectiveEffort) cliArgs.push("-c", `model_reasoning_effort="${String(effectiveEffort)}"`);
       appendServiceTierOverride(cliArgs, tierInfo);
       if (args.worktree) cliArgs.push("--worktree");
@@ -1470,13 +1815,16 @@ class TaskManager extends EventEmitter {
           autoApprove: Boolean(freshSource.autoApprove),
           worktree: Boolean(args.worktree),
           ephemeral: false,
-          model: effectiveModel || null,
+          model: target.displayModel || null,
           reasoningEffort: effectiveEffort || null,
+          reasoningEffortWarning: effortInfo.warning,
           serviceTier: tierInfo.effectiveTier,
           requestedServiceTier: tierInfo.requestedTier,
           serviceTierDegraded: tierInfo.degraded,
           serviceTierWarning: tierInfo.warning,
-          provider: effectiveProvider || null,
+          provider: target.taskProvider || null,
+          laneProvider: target.laneProvider || null,
+          extraEnv: target.extraEnv,
           sessionKey: scopedSessionKey,
           briefShared: false,
           reusedSession: true,
@@ -1675,6 +2023,12 @@ class TaskManager extends EventEmitter {
         task.recentEvents.push(warningEvent);
         this._safeAppendEvent(task.taskId, warningEvent);
       }
+      if (cfg.reasoningEffortWarning) {
+        const warningEvent = { ts: nowIso, kind: "warning", text: cfg.reasoningEffortWarning };
+        task.eventsCount += 1;
+        task.recentEvents.push(warningEvent);
+        this._safeAppendEvent(task.taskId, warningEvent);
+      }
 
       this._safePersistTask(task);
       this.emit("task_updated", task);
@@ -1778,7 +2132,7 @@ class TaskManager extends EventEmitter {
         const child = this.spawnFn(
           binary.spawnCommand,
           fullArgs,
-          buildWorkerSpawnOptions({ cwd: cfg.cwd, env: this.env })
+          buildWorkerSpawnOptions({ cwd: cfg.cwd, env: this.env, extraEnv: cfg.extraEnv || null })
         );
 
         cur.pid = child.pid || null;
@@ -2115,7 +2469,7 @@ class TaskManager extends EventEmitter {
                     sandbox: current.sandbox,
                     autoApprove: current.autoApprove,
                     profile: cfg.profile || null,
-                    provider: current.provider,
+                    provider: cfg.laneProvider !== undefined ? cfg.laneProvider : current.provider,
                     bindThread: cfg.bindThread === true,
                     briefRevision: cfg.briefRevision,
                     summary: current.lastMessage,

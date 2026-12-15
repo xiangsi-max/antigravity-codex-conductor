@@ -6,7 +6,7 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const { validateSavedServiceTier } = require("./service-tier");
-const { assertProviderName, sliceTailCharsSafe } = require("./validate");
+const { assertProviderName, normalizeReasoningEffort, sliceTailCharsSafe } = require("./validate");
 const { withFileLockSync, isPidAlive, atomicWriteFileSync } = require("./file-lock");
 
 const MAX_STORED_TASKS = 200;
@@ -34,7 +34,9 @@ function defaultSettingsObject() {
   return {
     preferredProvider: null,
     preferredModel: null,
+    preferredModelExternal: false,
     fastModel: null,
+    fastModelExternal: false,
     preferredReasoningEffort: null,
     preferredServiceTier: null,
     collaborationEnabled: false,
@@ -51,19 +53,23 @@ function defaultSettingsObject() {
 /** @param {Record<string, any> | null | undefined} s */
 function normalizeSettings(s) {
   const raw = s && typeof s === "object" ? s : {};
+  const preferredModel =
+    typeof raw.preferredModel === "string" && raw.preferredModel.trim()
+      ? raw.preferredModel.trim()
+      : null;
+  const fastModel =
+    typeof raw.fastModel === "string" && raw.fastModel.trim()
+      ? raw.fastModel.trim()
+      : null;
   return {
     preferredProvider:
       typeof raw.preferredProvider === "string" && raw.preferredProvider.trim()
         ? raw.preferredProvider.trim()
         : null,
-    preferredModel:
-      typeof raw.preferredModel === "string" && raw.preferredModel.trim()
-        ? raw.preferredModel.trim()
-        : null,
-    fastModel:
-      typeof raw.fastModel === "string" && raw.fastModel.trim()
-        ? raw.fastModel.trim()
-        : null,
+    preferredModel,
+    preferredModelExternal: Boolean(preferredModel && raw.preferredModelExternal),
+    fastModel,
+    fastModelExternal: Boolean(fastModel && raw.fastModelExternal),
     preferredReasoningEffort:
       typeof raw.preferredReasoningEffort === "string" && raw.preferredReasoningEffort.trim()
         ? raw.preferredReasoningEffort.trim()
@@ -1124,10 +1130,14 @@ class TaskStore {
    * }}
    */
   getSettings() {
+    const preferredModel = this.settings?.preferredModel || null;
+    const fastModel = this.settings?.fastModel || null;
     return {
       preferredProvider: this.settings?.preferredProvider || null,
-      preferredModel: this.settings?.preferredModel || null,
-      fastModel: this.settings?.fastModel || null,
+      preferredModel,
+      preferredModelExternal: Boolean(preferredModel && this.settings?.preferredModelExternal),
+      fastModel,
+      fastModelExternal: Boolean(fastModel && this.settings?.fastModelExternal),
       preferredReasoningEffort: this.settings?.preferredReasoningEffort || null,
       preferredServiceTier: this.settings?.preferredServiceTier || null,
       collaborationEnabled: Boolean(this.settings?.collaborationEnabled),
@@ -1179,7 +1189,7 @@ class TaskStore {
       if (val === null || val === undefined) return null;
       const raw = String(val).trim();
       if (!raw || raw.toLowerCase() === "auto") return null;
-      if (!/^[A-Za-z0-9_./:-]+$/.test(raw)) {
+      if (!/^[A-Za-z0-9][A-Za-z0-9_./:-]{0,199}$/.test(raw)) {
         throw new Error(`Invalid model identifier: ${raw}`);
       }
       return raw;
@@ -1187,20 +1197,31 @@ class TaskStore {
     if (Object.prototype.hasOwnProperty.call(patch, "preferredModel")) {
       next.preferredModel = cleanModelVal(patch.preferredModel);
       fieldDelta.preferredModel = next.preferredModel;
+      if (typeof patch.preferredModelExternal === "boolean") {
+        next.preferredModelExternal = Boolean(next.preferredModel && patch.preferredModelExternal);
+      } else if (!next.preferredModel || next.preferredModel !== prevSettings.preferredModel) {
+        next.preferredModelExternal = false;
+      }
+      fieldDelta.preferredModelExternal = next.preferredModelExternal;
+    } else if (typeof patch.preferredModelExternal === "boolean") {
+      next.preferredModelExternal = Boolean(next.preferredModel && patch.preferredModelExternal);
+      fieldDelta.preferredModelExternal = next.preferredModelExternal;
     }
     if (Object.prototype.hasOwnProperty.call(patch, "fastModel")) {
       next.fastModel = cleanModelVal(patch.fastModel);
       fieldDelta.fastModel = next.fastModel;
+      if (typeof patch.fastModelExternal === "boolean") {
+        next.fastModelExternal = Boolean(next.fastModel && patch.fastModelExternal);
+      } else if (!next.fastModel || next.fastModel !== prevSettings.fastModel) {
+        next.fastModelExternal = false;
+      }
+      fieldDelta.fastModelExternal = next.fastModelExternal;
+    } else if (typeof patch.fastModelExternal === "boolean") {
+      next.fastModelExternal = Boolean(next.fastModel && patch.fastModelExternal);
+      fieldDelta.fastModelExternal = next.fastModelExternal;
     }
     if (Object.prototype.hasOwnProperty.call(patch, "preferredReasoningEffort")) {
-      const raw = patch.preferredReasoningEffort ? String(patch.preferredReasoningEffort).trim().toLowerCase() : "";
-      if (!raw || raw === "auto") {
-        next.preferredReasoningEffort = null;
-      } else if (["low", "medium", "high", "xhigh"].includes(raw)) {
-        next.preferredReasoningEffort = raw;
-      } else {
-        throw new Error(`Invalid reasoningEffort: ${raw}`);
-      }
+      next.preferredReasoningEffort = normalizeReasoningEffort(patch.preferredReasoningEffort);
       fieldDelta.preferredReasoningEffort = next.preferredReasoningEffort;
     }
     if (Object.prototype.hasOwnProperty.call(patch, "preferredServiceTier")) {
@@ -1245,13 +1266,19 @@ class TaskStore {
 
   /**
    * Update default model, fast ask model, reasoning effort, and quota-saver toggles together.
-   * @param {{ model?: string | null, fastModel?: string | null, reasoningEffort?: string | null, serviceTier?: string | null, quotaSaverMode?: boolean, autoShareSession?: boolean, expectedSettingsVersion?: number }} [opts]
+   * @param {{ model?: string | null, preferredModelExternal?: boolean, fastModel?: string | null, fastModelExternal?: boolean, reasoningEffort?: string | null, serviceTier?: string | null, quotaSaverMode?: boolean, autoShareSession?: boolean, expectedSettingsVersion?: number }} [opts]
    */
   setModelSettings(opts = {}) {
     /** @type {Record<string, any>} */
     const patch = {};
     if (Object.prototype.hasOwnProperty.call(opts, "model")) patch.preferredModel = opts.model;
+    if (typeof opts.preferredModelExternal === "boolean") {
+      patch.preferredModelExternal = opts.preferredModelExternal;
+    }
     if (Object.prototype.hasOwnProperty.call(opts, "fastModel")) patch.fastModel = opts.fastModel;
+    if (typeof opts.fastModelExternal === "boolean") {
+      patch.fastModelExternal = opts.fastModelExternal;
+    }
     if (Object.prototype.hasOwnProperty.call(opts, "reasoningEffort")) {
       patch.preferredReasoningEffort = opts.reasoningEffort;
     }

@@ -10,6 +10,10 @@ const {
   ExternalProviderStore,
   PROVIDER_PRESETS,
   maskApiKey,
+  redactProviderSecrets,
+  validateDynamicCodexBaseUrl,
+  toDynamicCodexProviderId,
+  buildDynamicCodexProviderConfig,
 } = require("../src/external-providers");
 
 test("maskApiKey hides secret body cleanly", () => {
@@ -335,5 +339,191 @@ test("ExternalProviderStore chatCompletion aborts when its caller signal is canc
     assert.equal(requestSignal.aborted, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
+test("external Codex CLI mode is opt-in, preserved on upsert, revisioned, and survives reload and concurrent ping", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-ext-cli-mode-"));
+  let finishPing;
+  let startedPing;
+  const started = new Promise((resolve) => { startedPing = resolve; });
+  const response = new Promise((resolve) => { finishPing = resolve; });
+  try {
+    const store = new ExternalProviderStore({ dataDir, fetchFn: async () => { startedPing(); return response; } });
+    const input = { id: "catee", baseUrl: "https://catbee.online/v1", defaultModel: "gpt-6.3-astra" };
+    assert.equal(store.upsert(input).allowCodexCli, false);
+    assert.equal(store.getRaw("catee").allowCodexCli, false);
+    assert.equal(store.listAllExternalModels()[0].allowCodexCli, false);
+    assert.equal(store.resolveCodexCliRoute("catee/gpt-6.3-astra"), null);
+    const revision = store.getRaw("catee").configRevision;
+    assert.equal(store.setCodexCliEnabled("catee", true).allowCodexCli, true);
+    assert.equal(store.getRaw("catee").configRevision, revision + 1);
+    assert.equal(store.upsert({ ...input, name: "Catee" }).allowCodexCli, true);
+    const reloaded = new ExternalProviderStore({ dataDir });
+    assert.equal(reloaded.listSanitized()[0].allowCodexCli, true);
+    assert.equal(reloaded.resolveCodexCliRoute("catee/gpt-6.3-astra").modelId, "gpt-6.3-astra");
+
+    const pingRevision = reloaded.getRaw("catee").configRevision;
+    const ping = store.pingProvider("catee");
+    await started;
+    reloaded.setCodexCliEnabled("catee", false);
+    reloaded.setEnabled("catee", false);
+    assert.equal(reloaded.getRaw("catee").configRevision, pingRevision + 2);
+    finishPing({ ok: true, json: async () => ({ data: [{ id: "stale-from-ping" }] }) });
+    assert.equal((await ping).ok, true);
+    const final = new ExternalProviderStore({ dataDir }).getRaw("catee");
+    assert.equal(final.allowCodexCli, false);
+    assert.equal(final.enabled, false);
+    assert.equal(final.configRevision, pingRevision + 2);
+    assert.deepEqual(final.models, ["gpt-6.3-astra"], "stale ping must not replace a revised configuration");
+    assert.throws(() => store.setCodexCliEnabled("missing", true), /Unknown external provider/);
+  } finally {
+    finishPing?.({ ok: true, json: async () => ({ data: [] }) });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("dynamic Codex base URLs reject query, hash, whitespace, quotes and controls before enabling CLI mode", () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-ext-cli-url-"));
+  try {
+    const store = new ExternalProviderStore({ dataDir });
+    for (const url of ["https://catbee.online/v1", "http://127.0.0.1:11434/v1/"]) {
+      assert.equal(validateDynamicCodexBaseUrl(url), url.replace(/\/$/, ""));
+    }
+    for (const suffix of ["?", "#", "?a=1", "#hash", "/bad path", '/bad"quote', "/bad'quote", "/bad\npath", "/bad\0path"]) {
+      assert.throws(() => validateDynamicCodexBaseUrl(`https://x.example/v1${suffix}`), /baseUrl/);
+    }
+    for (const suffix of ["?", "#", "?a=1", "#hash"]) {
+      const input = { id: "relay", baseUrl: `https://x.example/v1${suffix}`, defaultModel: "o3" };
+      assert.throws(() => store.upsert({ ...input, allowCodexCli: true }), /query parameters or hash fragments/);
+      assert.equal(store.getRaw("relay"), null);
+      store.upsert(input);
+      const revision = store.getRaw("relay").configRevision;
+      assert.throws(() => store.setCodexCliEnabled("relay", true), /query parameters or hash fragments/);
+      assert.equal(store.getRaw("relay").allowCodexCli, false);
+      assert.equal(store.getRaw("relay").configRevision, revision, "failed opt-in must not mutate disk");
+      store.remove("relay");
+    }
+    // Legacy records without the flag remain Ask-only after reload, and external file deletion refreshes memory.
+    fs.writeFileSync(path.join(dataDir, "providers.json"), JSON.stringify({ providers: [{ id: "legacy", baseUrl: "https://x.example/v1", enabled: true, models: ["o3"] }] }));
+    const reloadStore = new ExternalProviderStore({ dataDir });
+    assert.equal(reloadStore.listSanitized()[0].allowCodexCli, false);
+    fs.rmSync(path.join(dataDir, "providers.json"), { force: true });
+    assert.deepEqual(reloadStore.listSanitized(), []);
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("dynamic external provider IDs distinguish slug collisions and configs keep secrets exclusively in env", () => {
+  const ids = ["my-relay", "my_relay", "a-b_c", "a_b-c", "a".repeat(31) + "b", "a".repeat(31) + "c"];
+  const cliIds = ids.map(toDynamicCodexProviderId);
+  assert.equal(new Set(cliIds).size, ids.length);
+  for (const id of cliIds) assert.match(id, /^cc_ext_[a-z0-9_]+_[a-f0-9]{6}$/);
+  assert.equal(toDynamicCodexProviderId("my-relay"), cliIds[0]);
+  for (const id of ["", "../evil", "a.b", "a b", "a".repeat(33)]) {
+    assert.throws(() => toDynamicCodexProviderId(id), /Invalid external provider id/);
+  }
+  const provider = { id: "catee", name: '\u732b Catee & "relay" %PATH% \u2603', baseUrl: "https://catbee.online/v1", apiKey: "sk-topsecret-8888", allowCodexCli: true };
+  const config = buildDynamicCodexProviderConfig(provider);
+  assert.equal(config.hasApiKey, true);
+  assert.equal(config.extraEnv.CODEX_CONDUCTOR_PROVIDER_API_KEY, provider.apiKey);
+  assert.deepEqual(Object.keys(config.extraEnv), ["CODEX_CONDUCTOR_PROVIDER_API_KEY"]);
+  assert.equal(JSON.stringify(config.cliArgs).includes(provider.apiKey), false);
+  const name = config.cliArgs.find((arg) => arg.includes(".name="));
+  assert.match(name, /^model_providers\.cc_ext_[a-z0-9_]+\.name="[A-Za-z0-9_.-]+"$/);
+  assert.equal(/[^\x20-\x7e]/.test(name), false);
+  assert.doesNotThrow(() => require("../src/validate").assertSafeShellFallbackArgs(config.cliArgs));
+  for (const apiKey of ["", undefined]) {
+    const keyless = buildDynamicCodexProviderConfig({ ...provider, apiKey, name: "\u732b\u2603" });
+    assert.equal(keyless.hasApiKey, false);
+    assert.equal(Object.hasOwn(keyless.extraEnv, "CODEX_CONDUCTOR_PROVIDER_API_KEY"), true);
+    assert.equal(keyless.extraEnv.CODEX_CONDUCTOR_PROVIDER_API_KEY, undefined);
+    assert.equal(keyless.cliArgs.some((arg) => arg.includes(".env_key=")), false);
+    assert.ok(keyless.cliArgs.includes(`model_providers.${keyless.cliProviderId}.name="catee"`));
+  }
+  for (const apiKey of ["sk-one\ntwo", "sk-one\rtwo", "sk-one\0two"]) {
+    assert.throws(() => buildDynamicCodexProviderConfig({ ...provider, apiKey }), /API key contains invalid control characters/);
+  }
+  const sameRoute = buildDynamicCodexProviderConfig({ ...provider, name: "Renamed", defaultModel: "other" });
+  assert.equal(sameRoute.routingHash, config.routingHash);
+  const movedEndpoint = buildDynamicCodexProviderConfig({ ...provider, baseUrl: "https://other.example/v1" });
+  const rotatedKey = buildDynamicCodexProviderConfig({ ...provider, apiKey: "sk-rotated-9999" });
+  assert.notEqual(movedEndpoint.routingHash, config.routingHash);
+  assert.notEqual(rotatedKey.routingHash, config.routingHash);
+});
+
+test("external provider ping and chatCompletion redact echoed API keys and bearer tokens before persisting", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-ext-redact-"));
+  const secret = "tok-super-secret-relay-key-9999";
+  try {
+    assert.equal(
+      redactProviderSecrets(`bad header Bearer ${secret} and sk-abc123456`, secret),
+      "bad header Bearer [REDACTED] and sk-[REDACTED]"
+    );
+
+    const store = new ExternalProviderStore({
+      dataDir,
+      fetchFn: async (url) => {
+        if (String(url).endsWith("/models")) {
+          return {
+            ok: false,
+            status: 401,
+            statusText: "Unauthorized",
+            text: async () => `Invalid Authorization: Bearer ${secret} (raw=${secret}, sk-other9999)`,
+          };
+        }
+        return {
+          ok: false,
+          status: 403,
+          statusText: "Forbidden",
+          text: async () => `Rejected key ${secret} in Bearer ${secret}`,
+        };
+      },
+    });
+    store.upsert({ id: "catee", baseUrl: "https://catbee.online/v1", defaultModel: "gpt-6.3-astra", apiKey: secret });
+
+    const ping = await store.pingProvider("catee");
+    assert.equal(ping.ok, false);
+    assert.equal(ping.error.includes(secret), false);
+    assert.equal(ping.error.includes("sk-other9999"), false);
+    assert.match(ping.error, /\[REDACTED\]/);
+    assert.equal(JSON.stringify(store.listSanitized()).includes(secret), false);
+    const saved = JSON.parse(fs.readFileSync(path.join(dataDir, "providers.json"), "utf8"));
+    assert.equal(String(saved.providers[0].lastError || "").includes(secret), false);
+
+    await assert.rejects(
+      () => store.chatCompletion({ provider: store.getRaw("catee"), modelId: "gpt-6.3-astra", userPrompt: "hi" }),
+      (err) => {
+        assert.equal(err.message.includes(secret), false);
+        assert.match(err.message, /\[REDACTED\]/);
+        return true;
+      }
+    );
+
+    const echoStore = new ExternalProviderStore({
+      dataDir,
+      fetchFn: async () => ({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        json: async () => ({
+          model: "gpt-6.3-astra",
+          choices: [{ message: { content: `Example: Bearer sample-tok; leaked=${secret}` } }],
+          usage: { prompt_tokens: 5, completion_tokens: 5 },
+        }),
+      }),
+    });
+    const res = await echoStore.chatCompletion({
+      provider: echoStore.getRaw("catee"),
+      modelId: "gpt-6.3-astra",
+      userPrompt: "hi",
+    });
+    assert.equal(res.content.includes(secret), false);
+    assert.match(res.content, /Bearer sample-tok/, "normal coding examples must remain intact");
+    assert.match(res.content, /leaked=\[REDACTED\]/);
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });

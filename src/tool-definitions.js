@@ -60,12 +60,11 @@ function filterToolsForClient(tools, { supportsUi = false, exposeAll = false } =
 function buildToolDefinitions({ openWorld = true } = {}) {
   const workspace = { type: "string", description: "Existing working dir (default: server cwd)." };
   const taskTitle = { type: "string", description: "Short console label (default: prompt excerpt)." };
-  const cliModel = { type: "string", description: "Codex CLI model ID from codex_list_models ('auto' uses CLI config; external IDs rejected)." };
+  const cliModel = { type: "string", description: "Codex CLI model ID from codex_list_models ('auto' uses CLI config; external IDs require allowCodexCli)." };
   const cliProvider = { type: "string", description: "CLI model_provider name ([A-Za-z0-9_.-]+; 'auto' follows config.toml)." };
   const cliEffort = {
     type: "string",
-    enum: ["low", "medium", "high", "xhigh"],
-    description: "CLI reasoning effort (default: saved preference or CLI config).",
+    description: "CLI reasoning effort supported by the model, e.g. 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent' ('auto' uses CLI config; default: saved preference).",
   };
   const cliServiceTier = {
     type: "string",
@@ -107,7 +106,7 @@ function buildToolDefinitions({ openWorld = true } = {}) {
     threadId: { type: "string", description: "Codex thread ID (overrides taskId's thread)." },
     cwd: { type: "string", description: "Existing working dir (default: parent task cwd, then server cwd)." },
     title: taskTitle,
-    model: { type: "string", description: "Codex CLI model ID (default: parent model, then saved pref; 'auto' follows CLI config; external rejected)." },
+    model: { type: "string", description: "Codex CLI model ID (default: parent model, then saved pref; 'auto' follows CLI config; external IDs require allowCodexCli)." },
     provider: cliProvider,
     reasoningEffort: cliEffort,
     serviceTier: cliServiceTier,
@@ -122,11 +121,11 @@ function buildToolDefinitions({ openWorld = true } = {}) {
   const providerSetting = { type: "string", description: "CLI model_provider name ([A-Za-z0-9_.-]+); omit, '' or 'auto' clears override." };
   const collaboration = { type: "boolean", description: "True enables Codex runs; false blocks ask/dispatch/resume/fork/review/rework without stopping active tasks." };
   const modelRefresh = { type: "boolean", description: "Bypass 60s Codex model cache (default false)." };
-  const preferredModel = { type: "string", description: "Default Codex CLI model ID ('auto'/'' clears; external IDs rejected)." };
+  const preferredModel = { type: "string", description: "Default Codex CLI model ID ('auto'/'' clears; external IDs require allowCodexCli)." };
   const fastModel = { type: "string", description: "CLI or external providerId/modelId for codex_ask in Quota-Saver mode ('auto'/'' clears)." };
   const uiEffort = {
-    type: "string", enum: ["", "auto", "low", "medium", "high", "xhigh"],
-    description: "Default CLI effort ('auto'/'' restores CLI default).",
+    type: "string",
+    description: "Default CLI effort supported by the model, e.g. 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent' ('auto'/'' restores CLI default).",
   };
   const quotaSaverMode = { type: "boolean", description: "Request concise handoffs, cap summaries to 4 KB and route codex_ask via fastModel (default true)." };
   const autoShareSession = { type: "boolean", description: "Share workspace briefs and allow compatible warm thread reuse (default true)." };
@@ -622,7 +621,7 @@ function buildToolDefinitions({ openWorld = true } = {}) {
         "Otherwise runs model/list (8s timeout) over persistent local codex app-server --stdio (started lazily, restarted on provider change, kept alive until reset or shutdown), which may contact the provider. " +
         "Failed lookups never cache errors or clear an earlier valid cache entry and report codex.error inside a normal response; external IDs come from local providers.json.\n" +
         "Parameters: Keep refresh=false normally; pass {refresh: true} to re-query model/list (use codex_manage_threads action='reset_app_server' to reload config.toml, and codex_ui_providers ping for external endpoints). " +
-        "External IDs (e.g. 'deepseek/deepseek-reasoner') work only in codex_ask or fastModel.\n" +
+        "External IDs (e.g. 'deepseek/deepseek-reasoner') work in codex_ask/fastModel, and in CLI runs when allowCodexCli is enabled.\n" +
         "Returns: Up to 30 text lines (plus heading or empty message) and structuredContent {ok, codex, external, models} (models untruncated; ok is true if codex.ok or external is non-empty).",
       inputSchema: {
         type: "object",
@@ -667,7 +666,7 @@ function buildToolDefinitions({ openWorld = true } = {}) {
       description:
         "Set Conductor's CLI model, fast ask model, reasoning effort, speed tier, Quota-Saver and session sharing preferences. " +
         "Use for persistent defaults, not provider changes (codex_set_provider) or iframe selections (codex_ui_set_model). " +
-        "Applies an idempotent, reversible patch to local state.json, leaving omitted settings and ~/.codex/config.toml unchanged. Invalid model IDs, invalid serviceTier values or a registered external model as the CLI default return isError: true; use fastModel for external routing. " +
+        "Applies an idempotent, reversible patch to local state.json, leaving omitted settings and ~/.codex/config.toml unchanged. Invalid model IDs, invalid serviceTier values, or an Ask-only/disabled external model as the CLI default return isError: true; enable allowCodexCli on the provider or use fastModel. " +
         "Returns a preference summary and structuredContent {settings}.",
       inputSchema: {
         type: "object",
@@ -675,8 +674,8 @@ function buildToolDefinitions({ openWorld = true } = {}) {
           model: preferredModel,
           fastModel,
           reasoningEffort: {
-            type: "string", enum: ["auto", "low", "medium", "high", "xhigh"],
-            description: "Optional default CLI effort: low, medium, high or xhigh. 'auto' restores CLI defaults; omission preserves the current setting.",
+            type: "string",
+            description: "Optional default CLI effort supported by the model (e.g. 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'). 'auto' restores CLI defaults; omission preserves the current setting.",
           },
           serviceTier: savedServiceTier,
           quotaSaverMode,
@@ -983,20 +982,19 @@ function buildToolDefinitions({ openWorld = true } = {}) {
       description:
         "Manage external OpenAI-compatible endpoints and probe relay latency. " + appOnly +
         "Use for external CRUD or probes, not CLI routing (codex_set_provider); models read enabled IDs via codex_list_models.\n" +
-        "Behavior: Works regardless of Collaboration Mode; mutations and ping write providers.json (0600, no cross-process lock, so cross-process writes are last-write-wins). " +
-        "In-process, overlapping upsert or remove during an awaited ping can make ping results stale or prevent them from persisting. " +
-        "list reads memory; ping sends GET <baseUrl>/models (6s timeout, saved Bearer key if set), replaces up to 100 cached models on non-empty 2xx lists (filling empty defaultModel) and persists latency/error; ping_local forces a health refresh and TCP-probes config.toml loopback relays (1200ms timeout) without writing providers.json.\n" +
-        "Parameters: list/ping_local ignore id and upsert fields; enable/disable/remove/ping use only id. " +
-        "On upsert, id lowercases, baseUrl is always required (no user:pass@), omitted name resets to id, blank apiKey keeps the saved secret only when the normalized baseUrl origin is unchanged (changing origin clears the saved key; remove to clear), and models=[] clears cached IDs while keeping omitted defaultModel. " +
-        "Example: {action: 'upsert', id: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-reasoner'}, then {action: 'ping', id: 'deepseek'}.\n" +
-        "Returns: 'providers' and structuredContent {action, actionResult, providers, presets} with masked apiKeyPreview; invalid config or unknown id on enable/disable/ping returns isError: true, unknown remove returns removed=false, and ping HTTP/timeout failures return actionResult.ok=false.",
+        "Behavior: Works regardless of Collaboration Mode; mutations and ping write providers.json (0600, serialized via providers.json.lock with configRevision ping merge protection). " +
+        "list reads memory (refreshing when providers.json changes on disk); set_codex_cli toggles opt-in dynamic Codex CLI execution (Responses API, without editing ~/.codex/config.toml); ping sends GET <baseUrl>/models (6s timeout, saved Bearer key if set), replaces up to 100 cached models on non-empty 2xx lists (filling empty defaultModel) and persists latency/error; ping_local forces a health refresh and TCP-probes config.toml loopback relays (1200ms timeout) without writing providers.json.\n" +
+        "Parameters: list/ping_local ignore id and upsert fields; enable/disable/remove/ping use only id; set_codex_cli uses id and allowCodexCli. " +
+        "On upsert, id lowercases, baseUrl is always required (no user:pass@; query/hash disallowed when allowCodexCli is true), omitted name resets to id, blank apiKey keeps the saved secret only when the normalized baseUrl origin is unchanged (changing origin clears the saved key; remove to clear), models=[] clears cached IDs while keeping omitted defaultModel, and omitted allowCodexCli preserves the existing value (default false). " +
+        "Example: {action: 'upsert', id: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-reasoner', allowCodexCli: false}, then {action: 'ping', id: 'deepseek'}.\n" +
+        "Returns: 'providers' and structuredContent {action, actionResult, providers, presets} with masked apiKeyPreview; invalid config or unknown id on enable/disable/set_codex_cli/ping returns isError: true, unknown remove returns removed=false, and ping HTTP/timeout failures return actionResult.ok=false.",
       inputSchema: {
         type: "object",
         properties: {
           action: {
             type: "string",
-            enum: ["list", "upsert", "enable", "disable", "remove", "ping", "ping_local"],
-            description: "Required: list records, upsert a configuration, enable or disable routing, remove a record, ping an endpoint or ping_local to probe configured loopback relays.",
+            enum: ["list", "upsert", "enable", "disable", "set_codex_cli", "remove", "ping", "ping_local"],
+            description: "Required: list records, upsert a configuration, enable or disable routing, set_codex_cli to toggle Codex CLI execution mode, remove a record, ping an endpoint or ping_local to probe configured loopback relays.",
           },
           id: { type: "string", description: "Provider ID required to target a provider (all actions except list and ping_local). Use ^[a-z0-9][a-z0-9_-]{0,31}$, e.g. 'ollama'." },
           name: { type: "string", description: "Optional upsert display label, e.g. 'Local Ollama'. Defaults to the provider ID even on updates." },
@@ -1005,6 +1003,7 @@ function buildToolDefinitions({ openWorld = true } = {}) {
           defaultModel: { type: "string", description: "Optional upsert model ID without provider prefix, e.g. 'deepseek-chat'. Omission preserves the current default or starts empty." },
           models: { type: "array", items: { type: "string" }, description: "Optional upsert list of raw model IDs. Keeps up to 100 distinct nonblank IDs; defaults to the saved list or the supplied default model if any." },
           enabled: { type: "boolean", description: "Optional upsert flag for discovery and external ask routing. Defaults to the saved value or true for a new provider." },
+          allowCodexCli: { type: "boolean", description: "Optional opt-in flag (default false) allowing this provider's models as Codex CLI execution channels (Responses API via dynamic -c flags and env-injected key; ~/.codex/config.toml stays untouched)." },
         },
         required: ["action"],
         additionalProperties: false,
@@ -1035,7 +1034,7 @@ function buildToolDefinitions({ openWorld = true } = {}) {
       description:
         "Save the CLI model, fast ask model, reasoning effort or speed tier from the picker. " + appOnly +
         "Use for model and speed selection, not provider switching (codex_ui_set_provider); models use codex_set_model. " +
-        "Idempotently patches local state.json without editing CLI config. Reset to auto to undo overrides. Invalid serviceTier values or a registered external model as the CLI default return isError: true; use fastModel instead. " +
+        "Idempotently patches local state.json without editing CLI config. Reset to auto to undo overrides. Invalid serviceTier values or an Ask-only/disabled external model as the CLI default return isError: true; enable allowCodexCli or use fastModel instead. " +
         "Returns 'model_updated' and a structuredContent snapshot including settings, models and tasks.",
       inputSchema: {
         type: "object",
