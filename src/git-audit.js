@@ -71,7 +71,7 @@ function runGitCommand(cwd, args, execFileFn = execFile, timeoutMs = 8000) {
  */
 async function getGitRoot(cwd, execFileFn = execFile) {
   if (!cwd || !fs.existsSync(cwd)) return null;
-  const res = await runGitCommand(cwd, ["rev-parse", "--show-toplevel"], execFileFn, 4000);
+  const res = await runGitCommand(cwd, ["rev-parse", "--show-toplevel"], execFileFn, 10000);
   if (!res.ok) return null;
   const raw = res.stdout.replace(/[\r\n]+$/, "");
   return raw ? path.resolve(raw) : null;
@@ -182,9 +182,9 @@ async function snapshotGitWorkspace(cwd, execFileFn = execFile, opts = {}) {
   if (!root) return null;
 
   const [headRes, symRes, statusRes] = await Promise.all([
-    runGitCommand(root, ["rev-parse", "--verify", "HEAD"], execFileFn, 4000),
-    runGitCommand(root, ["symbolic-ref", "--quiet", "HEAD"], execFileFn, 4000),
-    runGitCommand(root, ["status", "--porcelain", "-uall", "-z", "--no-renames"], execFileFn, 6000),
+    runGitCommand(root, ["rev-parse", "--verify", "HEAD"], execFileFn, 10000),
+    runGitCommand(root, ["symbolic-ref", "--quiet", "HEAD"], execFileFn, 10000),
+    runGitCommand(root, ["status", "--porcelain", "-uall", "-z", "--no-renames"], execFileFn, 12000),
   ]);
   if (!statusRes.ok) return null;
 

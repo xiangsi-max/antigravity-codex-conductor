@@ -12,6 +12,7 @@
 [![npm version](https://img.shields.io/npm/v/antigravity-codex-conductor?color=cb3837&logo=npm)](https://www.npmjs.com/package/antigravity-codex-conductor)
 [![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.10.4-6366f1.svg)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xiangsi-max%2Fantigravity-codex-conductor/versions/latest)
 [![Glama MCP Server](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor/badges/score.svg)](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor)
+[![M8ven Score](https://m8ven.ai/badge/mcp/xiangsi-max-antigravity-codex-conductor-8dyczx?v=a2301bcbeeffa0ed59d13e766251eb0b)](https://m8ven.ai/mcp/xiangsi-max-antigravity-codex-conductor-8dyczx?s=readme)
 
 **Save combined Antigravity + Codex quota while running dual-agent orchestration** — enabled by default via **Quota-Saver Mode** (`warm-thread prompt cache reuse`, tiered `fastModel` routing for read-only `codex_ask`, `4 KB` compact handoffs capped at `4,000` chars, and `0-token` app-only UI polling across `14` `visibility: ["app"]` tools). Antigravity conducts and verifies; Codex executes in isolated `--worktree` sandboxes, closes acceptance loops via 1-click `codex_rework`, supports model-aware `service_tier` speed tiers (`Standard` / `Fast` / `Ultrafast`), and runs with **0 runtime dependencies** (`Node >= 20`, 22 or 24 recommended; 33 MCP tools, `codex app-server --stdio` + `codex exec`).
 
@@ -148,10 +149,10 @@ If you already run `codex exec --worktree` in a terminal and paste review prompt
 ```mermaid
 flowchart LR
   U[User] --> AGY[Antigravity Conductor]
-  AGY -->|MCP stdio · 33 Tools| MCP[Codex Conductor MCP Server]
+  AGY -->|MCP stdio · 35 Tools| MCP[Codex Conductor MCP Server]
   MCP <-->|Shared Brief + Multi-Instance Locks| SESS[TaskStore + SharedSessionStore]
   MCP <-->|Persistent JSON-RPC| APP[codex app-server --stdio]
-  APP -->|5h/7d Quota · Models · Speed Tiers| UI[Sidebar + 5-Tab Console]
+  APP -->|5h/7d Quota · Models · Speed Tiers| UI[Sidebar + 6-Tab Console]
   MCP -->|Repo Lock or --worktree + Rework| EXEC[codex exec --json Workers]
   MCP -->|Fast Ask / provider/model| EXT[DeepSeek / OpenRouter / Ollama]
   EXEC -->|Schema Review + Diff Snapshots| AUD[Coverage Gate + Separated KPIs]
@@ -212,14 +213,14 @@ Run these commands from the cloned repository root. Merge the JSON printed by `-
 
 ---
 
-## MCP Tools & UI Reference (33 Tools)
+## MCP Tools & UI Reference (35 Tools)
 
 ### Model-Visible Tools (19)
 | Tool | Purpose |
 | :--- | :--- |
 | `codex_doctor` | Inspect Codex binary resolution, dual-engine capabilities, `safetyAudit`, cached version update comparison, Git, auth, relay latency, collaboration mode & settings |
 | `codex_set_collab_mode` | Turn Antigravity × Codex Collaboration Mode `ON` or `OFF` (`OFF` = Antigravity Solo Mode) |
-| `codex_set_provider` | Switch persistent default Codex `model_provider` (`magpie`, `custom`, or `auto` for CC Switch / `config.toml`) |
+| `codex_set_provider` | Switch persistent default Codex `model_provider` (`magpie`, `custom`, or `auto` to use Codex CLI settings) |
 | `codex_set_model` | Set and persist default Codex `model`, `fastModel` (used by Quota-Saver `codex_ask`), `reasoningEffort`, and `serviceTier` |
 | `codex_sync_context` | Sync shared workspace `goal`, architectural `decisions`, and `constraints` between Antigravity and Codex |
 | `codex_list_models` | Discover merged Codex `app-server` models (with `serviceTiers`) + enabled external models (`deepseek/deepseek-reasoner`, etc.) |
@@ -235,12 +236,12 @@ Run these commands from the cloned repository root. Merge the JSON printed by `-
 | `codex_cancel` | Terminate a running Codex worker process tree |
 | `codex_manage_threads` | List `app-server` threads + local sessions, `archive` a thread, `clear_project` history, or `reset_app_server` |
 | `codex_open_status` | Open minimalist right-pane **Codex Status** sidebar (`ui://codex-conductor/sidebar.html`) |
-| `codex_open_console` | Open full 5-tab **Codex Conductor** Dashboard (`ui://codex-conductor/console.html`) |
+| `codex_open_console` | Open full 6-tab **Codex Conductor** Dashboard (`ui://codex-conductor/console.html`) |
 
-### App-Only UI Tools (14, `visibility: ["app"]`, 0 LLM Tokens)
-> Since `v0.9.0`, these 14 tools are listed only to clients that declare the `io.modelcontextprotocol/ui` extension. Non-UI clients receive the 19 core tools (`tools/list` 45,723 bytes vs `v0.8.0` baseline 76,774, −40.4%; UI clients receive all 33 at 71,389 bytes). Set `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` to list all 33 everywhere.
+### App-Only UI Tools (16, `visibility: ["app"]`, 0 LLM Tokens)
+> Since `v0.9.0`, these 16 tools are listed only to clients that declare the `io.modelcontextprotocol/ui` extension. Non-UI clients receive the 19 core tools (`tools/list` 45,723 bytes vs `v0.8.0` baseline 76,774, −40.4%; UI clients receive all 35 at 76,041 bytes). Set `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` to list all 35 everywhere.
 
-- `codex_ui_snapshot`, `codex_ui_cancel_task`, `codex_ui_clear_finished`, `codex_ui_set_provider`, `codex_ui_set_collab_mode`, `codex_ui_set_model`, `codex_ui_rework`, `codex_ui_session`, `codex_ui_update_settings`, `codex_ui_clear_telemetry`, `codex_ui_quota`, `codex_ui_models`, `codex_ui_providers`, `codex_ui_threads`
+- `codex_ui_snapshot`, `codex_ui_cancel_task`, `codex_ui_clear_finished`, `codex_ui_set_provider`, `codex_ui_set_collab_mode`, `codex_ui_set_model`, `codex_ui_rework`, `codex_ui_session`, `codex_ui_update_settings`, `codex_ui_check_updates`, `codex_ui_clear_telemetry`, `codex_ui_quota`, `codex_ui_models`, `codex_ui_providers`, `codex_ui_threads`, `codex_ui_dsh_setup`
 
 ---
 
@@ -253,9 +254,9 @@ Run these commands from the cloned repository root. Merge the JSON printed by `-
 | `CODEX_EPHEMERAL` | `0` | Set `1` to pass `--ephemeral` to `codex exec` by default |
 | `CODEX_TELEMETRY` | `1` | Set `0` to disable writing `<dataDir>/telemetry.jsonl` (`PLUGIN_DATA/telemetry.jsonl`) |
 | `CODEX_TELEMETRY_CONTENT` | `1` | Set `0` to scrub task titles from local telemetry records |
-| `CODEX_OPEN_WORLD_HINT` | `1` | Networked tools (11 tools) declare `openWorldHint: true` by default; set `0`, `false`, or `no` to force `false` across all tools for strict sandbox clients |
-| `CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK` | `0` | Set `1`, `true`, `yes`, or `on` to completely disable the 6-hour cached GitHub Releases update check |
-| `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS` | `0` | Set `1` (or `true`/`yes`) to list all 33 tools even to clients without the MCP Apps UI extension (for registries/inspectors such as Glama). By default non-UI clients get the 19 core tools |
+| `CODEX_OPEN_WORLD_HINT` | `1` | Networked tools (13 tools) declare `openWorldHint: true` by default; set `0`, `false`, or `no` to force `false` across all tools for strict sandbox clients |
+| `CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK` | `0` | Set `1`, `true`, `yes`, or `on` to completely disable automatic and manual GitHub Releases update checks (otherwise configurable `0–168` hours in Console Settings, default `6h`) |
+| `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS` | `0` | Set `1` (or `true`/`yes`) to list all 35 tools even to clients without the MCP Apps UI extension (for registries/inspectors such as Glama). By default non-UI clients get the 19 core tools |
 | `CODEX_CONDUCTOR_SAVE_DELAY_MS` | `400` | Fixed coalescing window (ms) for non-terminal `state.json` writes; terminal transitions always flush immediately. Set `0` to write synchronously on every `putTask` |
 | `CODEX_CONDUCTOR_LOG_MAX_BYTES` | `2097152` (2 MB) | Maximum byte size per task log (`events.jsonl` / `stderr.log`) before rotating to `.1` |
 | `CODEX_CONDUCTOR_SAVE_DIFF_SNAPSHOTS` | `0` | Opt-in (`1`/`true`/`yes`/`on`) to capture a 32 KiB completion diff snapshot (`tasks/<taskId>/diff-snapshot.json`) before releasing the task write lock; overrides `settings.saveDiffSnapshots` |
@@ -266,7 +267,7 @@ Run these commands from the cloned repository root. Merge the JSON printed by `-
 
 **How is this different from using Codex CLI directly?**
 
-Codex Conductor is a native Antigravity MCP plugin with 33 tools, a collaboration toggle in `hooks.json`, and an MCP App Sidebar plus a five-tab Console. It adds a shared per-workspace goal, decisions, and constraints brief through `SharedSessionStore` with warm-thread auto-resume, parallel `--worktree` workers with per-repository write locks for in-place writable tasks, pre/post Git Delta audits, structured cross-model `codex_review`, 1-click acceptance rework (`codex_rework` + `codex_ui_rework`), model-aware `service_tier` speed tiers, one-click UI model/provider switching, and Quota-Saver mode with `fastModel`, warm-cache reuse, 4,000-character compact handoffs, and zero-token `visibility: ["app"]` UI polling.
+Codex Conductor is a native Antigravity MCP plugin with 35 tools, a collaboration toggle in `hooks.json`, and an MCP App Sidebar plus a six-tab Console. It adds a shared per-workspace goal, decisions, and constraints brief through `SharedSessionStore` with warm-thread auto-resume, parallel `--worktree` workers with per-repository write locks for in-place writable tasks, pre/post Git Delta audits, structured cross-model `codex_review`, 1-click acceptance rework (`codex_rework` + `codex_ui_rework`), model-aware `service_tier` speed tiers, one-click UI model/provider switching, configurable periodic & manual GitHub Releases update checks, one-click DSH auto-setup, and Quota-Saver mode with `fastModel`, warm-cache reuse, 4,000-character compact handoffs, and zero-token `visibility: ["app"]` UI polling.
 
 **What account or subscription do I need?**
 
@@ -275,6 +276,8 @@ You can use any of these supported paths.
 - Official `codex login` with an OpenAI/ChatGPT Codex account. This supports the official five-hour and weekly quota readout through `codex app-server`.
 - `OPENAI_API_KEY` or `~/.codex/auth.json` with a direct OpenAI API key.
 - A third-party relay or custom `model_provider` in `~/.codex/config.toml`, such as Magpie, CC Switch, or another OpenAI-compatible relay. These do not require an official Codex account. Official quota gauges require official authentication. If a relay does not support `--output-schema`, use `codex_review(mode="uncommitted")` or `codex_dispatch(role="reviewer")`. Optional external OpenAI-compatible endpoints such as DeepSeek, OpenRouter, and Ollama can also be configured in the UI for `codex_ask`.
+
+The Console shows Auto as the provider Codex CLI actually resolves, for example `Auto → openai` when no custom `model_provider` is configured. If an older `config.toml` still selects a custom relay, choose **OpenAI (official)** in the Console or Sidebar to override it for Conductor launches without editing that file.
 
 **How well is Windows supported?**
 
@@ -293,6 +296,62 @@ Codex CLI config (`~/.codex/config.toml`) and auth files (`~/.codex/auth.json` /
 This is for developers using both Antigravity and OpenAI Codex CLI through an official account, an API key, or relays such as Magpie and CC Switch who want shared workspace context, multi-worker `--worktree` delegation, independent cross-model reviews, and an in-IDE status and console UI.
 
 Skip it if you only want Antigravity solo or prefer to keep Collaboration Mode `OFF`, if you prefer running standalone Codex CLI directly in a terminal without MCP orchestration, or if your environment cannot install Node.js `>= 20` or Codex CLI.
+
+---
+
+## Optional DSH integration
+
+This project is primarily designed for Antigravity, including its native Console, Sidebar, collaboration switch, and MCP App UI. DSH can also use the same Codex Conductor package through the official `@deepseek-ai/dsh-mcp-client`. DSH starts its own local MCP server process, sharing the Codex CLI installation and login under the same operating-system user.
+
+**One-Click Auto-Setup (Recommended):** Open the Antigravity Console's **Use with DSH** tab. Conductor automatically detects your local `dsh` CLI version and profiles (such as `desktop`, `tui`, `web`, `acp`), lets you select one or multiple profiles, defaults to launching the local installed plugin (`node <src/server.js>`, instant offline startup — with a toggle to switch to `npx -y antigravity-codex-conductor`), installs the version-matched `@deepseek-ai/dsh-mcp-client@<dsh-version>`, safely writes a delimited managed block into each selected `cordis.patch.yml` (preserving existing Magpie/provider config with a `.bak-codex-conductor` backup), verifies non-desktop profiles via `dsh --dump-config`, and supports one-click removal of only Conductor's managed block.
+
+**Manual Setup Fallback:** Install the MCP client in the DSH profile you use. DSH validates client compatibility against its runtime, so match the package version to `dsh --version`:
+
+```bash
+dsh --version
+dsh plugin --profile <profile> add @deepseek-ai/dsh-mcp-client@0.2.2-rc.5
+```
+
+Replace `0.2.2-rc.5` when your DSH runtime reports another version. That exact pairing is verified on Windows. An unpinned install resolves the npm `latest` tag, which may not match the installed DSH runtime.
+
+Add this entry to that profile's `cordis.patch.yml`. Without `DSH_HOME`, profiles live under `~/.dsh/profiles/<profile>`. With `DSH_HOME` set, use `$DSH_HOME/profiles/<profile>`:
+
+```yaml
+- insert:
+    - id: mcp-codex-conductor
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: codex_conductor
+        transport: stdio
+        command: npx
+        args: [-y, antigravity-codex-conductor]
+        cwd: .
+        toolCallTimeoutMs: 600000
+        startupTimeoutMs: 120000
+```
+
+The `cwd: .` setting uses the directory DSH was started from. Start DSH from the project workspace, or replace `.` with the absolute workspace path. This also sets the MCP server's default working directory for Codex tools.
+
+After restarting the DSH profile, tools use the `mcp__codex_conductor__` prefix. Call `mcp__codex_conductor__codex_set_collab_mode` with `enabled: true` once before using worker tools. Settings, collaboration mode, and task history are shared when both instances use the same data directory. The Console's DSH setup tab reads the current Conductor data directory and inserts it into the copied configuration automatically, quoting Windows paths and spaces as one YAML argument. If you configure DSH manually, add the actual Antigravity data path, for example `args: [-y, antigravity-codex-conductor, "--data-dir=C:/Users/name/App Data/codex-conductor-data"]`, and keep the whole `--data-dir=...` value as one argument. If you omit the argument, DSH uses the default `~/.gemini/codex-conductor-data` directory.
+
+DSH scrubs credential-like environment variables before spawning MCP servers, including `OPENAI_API_KEY` and custom provider `env_key` names. File-based Codex CLI login (`~/.codex/auth.json` and `~/.codex/config.toml`) remains shared between clients. If your Codex setup depends on an environment variable, forward only that variable explicitly in the MCP entry:
+
+```yaml
+        env:
+          OPENAI_API_KEY: !!js process.env.OPENAI_API_KEY
+```
+
+For a custom provider, replace `OPENAI_API_KEY` with its configured `env_key` name. The `startupTimeoutMs: 120000` field is supported by the verified `0.2.2-rc.5` client. Remove that field if you pair the profile with an older client whose schema rejects it.
+
+Codex CLI treats a custom provider's `env_key` as authoritative. If that variable is missing, Doctor reports the provider as unconfigured even when a global ChatGPT login exists, because Codex execution itself will reject the request.
+
+On Windows, keep `npx` on `PATH`. If DSH cannot resolve it, set `command` to the absolute path of `npx.cmd` instead.
+
+When testing from a checkout of this repository, launch DSH from your target project or configure `node` with the absolute path to this checkout's `src/server.js`. In the plugin repository root, npm can resolve the checkout's own package name instead of fetching the published CLI.
+
+DSH receives the core MCP tools. The Antigravity Console and Sidebar remain Antigravity-specific. Use Antigravity to access the visual dashboard, quota panels, model settings, and DSH setup guide.
+
+The DSH MCP client follows DSH's Cordis YAML integration documented in the [official DSH MCP client guide](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md).
 
 ---
 

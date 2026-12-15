@@ -13,6 +13,85 @@
       tabProviders: "Providers & Models",
       tabThreads: "Threads",
       tabHealth: "Settings & Health",
+      tabDsh: "Use with DSH",
+      dshTitle: "Use Codex Conductor from DeepSeek Harness",
+      dshOptional: "Optional integration",
+      dshIntro: "Antigravity remains the primary interface. DSH starts its own local MCP server instance for Codex dispatch and review, using the same Codex CLI installation and login.",
+      dshStepInstall: "Match the MCP client package version to dsh --version, then install it in the profile you use:",
+      dshStepConfig: "Add the configuration below to that profile's cordis.patch.yml. The default directory is ~/.dsh/profiles/<profile>, or $DSH_HOME/profiles/<profile> when DSH_HOME is set:",
+      dshStepEnable: "Restart the DSH profile, then call mcp__codex_conductor__codex_set_collab_mode with enabled=true once for this data directory.",
+      dshConfigTitle: "DSH MCP configuration",
+      dshCopyConfig: "Copy config",
+      dshCopyUnavailable: "Clipboard access is unavailable. Select and copy the configuration above manually.",
+      dshDataDirLoading: "Waiting for Conductor status to load the active data directory before copying…",
+      dshDataDirMissing: "Active data directory was not reported by the host; add --data-dir=... manually if you want shared settings.",
+      dshToolNames: "DSH prefixes server tools with mcp__codex_conductor__. For example",
+      dshSharedData: "File-based Codex CLI login (auth.json and config.toml) is available to both clients under the same operating-system user. DSH scrubs credential-like environment variables, so explicitly forward OPENAI_API_KEY or a custom provider's env_key in this entry when your Codex setup needs it. Settings, collaboration mode, and task history are shared only when both clients use the same data directory.",
+      dshEnvExample: "Forward only the required environment variable, replacing OPENAI_API_KEY for a custom provider:",
+      dshDataDir: "The copied configuration includes the active Conductor data directory, so settings, collaboration mode, and task history use the same store. If you copy the manual example, replace it with the host's actual data path and keep the whole --data-dir=... value as one argument, for example args: [-y, antigravity-codex-conductor, \"--data-dir=C:/Users/name/App Data/codex-conductor-data\"].",
+      dshWorkingDir: "The config uses cwd: . so the MCP server starts in DSH's current directory. Start DSH from the project workspace, or set cwd to the absolute workspace path. This is also the default working directory for Codex tools.",
+      dshLimits: "The DSH profile does not display Antigravity's sidebar or visual console. It can still use the core Codex tools, including codex_dispatch, codex_review, codex_status, and codex_rework.",
+      dshWindows: "On Windows, keep npx on PATH. If DSH cannot resolve it, set command to the absolute path of npx.cmd.",
+      dshStartupCompat: "startupTimeoutMs is supported by the verified DSH client. Remove it when using an older client whose schema rejects it.",
+      dshAutoTitle: "One-Click Automatic DSH Setup",
+      dshAutoBadge: "Recommended",
+      dshAutoDesc: "Automatically install matching @deepseek-ai/dsh-mcp-client and safely write a managed Codex Conductor block into selected DSH profiles without altering existing providers or Magpie settings.",
+      dshRescan: "Re-scan DSH",
+      dshScanning: "Detecting local DSH environment…",
+      dshCliReady: "DSH CLI v{ver}",
+      dshCliMissing: "dsh CLI not found on PATH",
+      dshHomeLabel: "DSH Home",
+      dshDataDirSynced: "Shared Antigravity dataDir",
+      dshProfilesTitle: "Target DSH Profiles (single or multi-select)",
+      dshSelectAll: "Select All",
+      dshSelectNone: "Clear",
+      dshNoProfilesHint: "No initialized profiles found yet under ~/.dsh/profiles — selecting tui will initialize it automatically on first setup.",
+      dshStatusConfigured: "Configured",
+      dshStatusNeedsUpdate: "Needs update",
+      dshStatusManual: "Manual entry",
+      dshStatusMalformed: "Invalid markers",
+      dshStatusBlocked: "Symlink blocked",
+      dshStatusUnconfigured: "Not configured",
+      dshDesktopTag: "Electron app",
+      dshClientInstalled: "mcp-client {ver}",
+      dshClientMismatch: "mcp-client {ver} (needs {want})",
+      dshClientMissing: "mcp-client not installed",
+      dshModeLabel: "MCP Server Launch Mode",
+      dshModeLocal: "Local plugin (node + server.js, instant & offline)",
+      dshModeNpx: "npm / npx package (npx -y antigravity-codex-conductor)",
+      dshModeLocalUnavailable: "Local mode unavailable (running from transient npx cache)",
+      dshEnvLabel: "Optional: Forward Env Keys (comma/space separated)",
+      dshEnvPlaceholder: "e.g. OPENAI_API_KEY (leave blank for file-based login)",
+      dshEnvHint: "Recommended from active Codex provider: {keys}",
+      dshEnableCollabLabel: "Automatically enable Collaboration Mode in shared dataDir",
+      dshCollabAlreadyOn: "Collaboration Mode is already ON and shared with DSH",
+      dshAutoInstallBtn: "Auto-Configure Selected ({n})",
+      dshAutoInstalling: "Installing dsh-mcp-client & patching profiles (may take 15–60s)…",
+      dshAutoUninstallBtn: "Remove Managed Config ({n})",
+      dshAutoUninstalling: "Removing managed DSH config…",
+      dshSelectAtLeastOne: "Select at least one DSH profile first.",
+      dshInvalidEnvKeys: "Invalid environment variable name (use letters, digits, underscores; cannot start with a digit).",
+      dshResultAllOk: "Auto-configuration succeeded! Restart the updated DSH profile(s) (e.g. DSH Desktop or `dsh tui`) to start using mcp__codex_conductor__* tools.",
+      dshResultPartial: "Auto-configuration finished with partial failures. Check the per-profile details below.",
+      dshResultFailed: "Auto-configuration failed. Check the error details below or use the manual configuration fallback.",
+      dshUninstallOk: "Removed Codex Conductor's managed block from selected profile(s). Other DSH entries were preserved.",
+      dshUninstallPartial: "Removal finished with errors on some profiles.",
+      dshPluginInstalled: "Installed @deepseek-ai/dsh-mcp-client",
+      dshPluginAlready: "Matching @deepseek-ai/dsh-mcp-client already installed",
+      dshPluginSkipped: "Skipped plugin install",
+      dshPluginFailed: "Plugin install failed",
+      dshPatchCreated: "Created cordis.patch.yml",
+      dshPatchUpdated: "Updated cordis.patch.yml (backup saved)",
+      dshPatchUnchanged: "cordis.patch.yml already up to date",
+      dshPatchRemoved: "Removed managed block (backup saved)",
+      dshPatchManualConflict: "Skipped: manual mcp-codex-conductor entry already exists",
+      dshPatchNone: "No managed block to remove",
+      dshPatchFailed: "Patch failed",
+      dshVerifyPassed: "Verified via dsh --dump-config",
+      dshVerifyDesktop: "Desktop profile managed by Electron (restart DSH Desktop to apply)",
+      dshVerifyFailed: "Config verification warning",
+      dshManualTitle: "Config Preview & Manual Fallback",
+      dshCollabEnabledNotice: "Collaboration Mode has been enabled automatically in the shared data directory.",
       collabOnTitle: "Collaboration ON",
       collabOffTitle: "Solo Mode (Antigravity Only)",
       collabOnHint: "Antigravity conducts, verifies & shares session goals; Codex executes in parallel",
@@ -51,10 +130,13 @@
       reworkHistoryTitle: "Rework History",
       reworkInheritTier: "Inherit Default",
       reworkSelectPlaceholder: "-- Select a target completed task --",
-      providerAuto: "Auto (CC Switch)",
+      providerAutoResolved: "Auto → {provider}",
+      providerOpenAI: "OpenAI (official)",
+      providerBuiltInLocal: "built-in local",
+      providerMissing: "missing from config.toml",
       localOnline: "local :{port} online",
       localOffline: "local :{port} offline",
-      authWarn: "No Codex auth detected — configure a custom model_provider (e.g. Magpie / CC Switch), set OPENAI_API_KEY, or add an external provider.",
+      authWarn: "No Codex CLI authentication detected — run codex login, set OPENAI_API_KEY, configure a model_provider, or add an external provider.",
       localOfflineBanner: "Local provider \"{provider}\" (127.0.0.1:{port}) is offline. Start that local relay (e.g. Magpie) or pick another provider above.",
       missingBin: "Codex CLI missing",
       okBin: "Codex Ready",
@@ -183,6 +265,24 @@
       privacyLabel: "Hide Prompt & Diff Titles (Metadata Only)",
       privacyDesc: "Scrub task titles/labels from local telemetry records.",
       clearTelemetry: "Clear Local Telemetry",
+      updatesTitle: "Version & Update Checks",
+      updateCheckNow: "Check for Updates",
+      updateChecking: "Checking…",
+      updateIntervalLabel: "Auto-Check Interval",
+      updateIntervalDesc: "Automatically check GitHub Releases in the background on this schedule while Conductor runs.",
+      updateIntervalManual: "Manual only (off)",
+      updateIntervalHourOne: "Every 1 hour",
+      updateIntervalHours: "Every {n} hours",
+      updateStatusAvailable: "Update available: v{latest}",
+      updateStatusUpToDate: "Up to date (v{current})",
+      updateStatusError: "Last check failed (network or GitHub API limit)",
+      updateStatusDisabled: "Disabled via CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK",
+      updateStatusIdle: "Not checked yet",
+      updateLastChecked: "Last checked",
+      updateNever: "Never",
+      updateCurrentLabel: "Current Version",
+      updateLatestLabel: "Latest Release",
+      storeErrorLabel: "State Store Error",
       healthSummary: "Runtime Environment & Dual-Engine Status",
       capabilitiesTitle: "CLI Capabilities Matrix",
       warningsTitle: "Environment Warnings",
@@ -207,6 +307,85 @@
       tabProviders: "模型与通道",
       tabThreads: "线程与会话",
       tabHealth: "设置与合规体检",
+      tabDsh: "接入 DSH",
+      dshTitle: "在 DeepSeek Harness 中使用 Codex Conductor",
+      dshOptional: "可选接入",
+      dshIntro: "Antigravity 仍是本插件的主要操作界面。DSH 会启动独立的本地 MCP 服务实例，使用同一 Codex CLI 安装和登录来派发任务及评审。",
+      dshStepInstall: "先让 MCP 客户端包版本与 dsh --version 一致，再安装到所使用的 DSH 配置：",
+      dshStepConfig: "把下面配置加入该配置对应的 cordis.patch.yml。默认目录为 ~/.dsh/profiles/<profile>，设置 DSH_HOME 时使用 $DSH_HOME/profiles/<profile>：",
+      dshStepEnable: "重启对应的 DSH 配置，然后调用一次 mcp__codex_conductor__codex_set_collab_mode，并设置 enabled=true，以开启此数据目录下的协作。",
+      dshConfigTitle: "DSH MCP 配置",
+      dshCopyConfig: "复制配置",
+      dshCopyUnavailable: "当前无法访问剪贴板，请手动选中并复制上方配置。",
+      dshDataDirLoading: "正在等待加载当前 Conductor 数据目录，就绪后即可复制配置…",
+      dshDataDirMissing: "当前快照未返回数据目录；如需与 Antigravity 共用设置与任务历史，请手动补充 --data-dir=... 参数。",
+      dshToolNames: "DSH 会给服务工具名添加 mcp__codex_conductor__ 前缀，例如",
+      dshSharedData: "两个客户端以同一操作系统用户运行时，可以共用文件型 Codex CLI 登录（auth.json 与 config.toml）。DSH 会清除名称类似凭证的环境变量，因此 Codex 配置依赖环境变量时，请在该条目中显式转发 OPENAI_API_KEY 或自定义 provider 的 env_key。只有两端使用相同的数据目录时，设置、协作模式和任务记录才会共用。",
+      dshEnvExample: "只转发所需的环境变量；使用自定义 provider 时，把 OPENAI_API_KEY 换成对应 env_key：",
+      dshDataDir: "复制出的配置会带入当前 Conductor 数据目录，使设置、协作模式和任务记录共用同一份数据。若手动照抄示例，请替换为宿主配置中的实际路径，并让整个 --data-dir=... 保持为一个参数，例如 args: [-y, antigravity-codex-conductor, \"--data-dir=C:/Users/name/App Data/codex-conductor-data\"]。",
+      dshWorkingDir: "配置中的 cwd: . 表示 MCP 服务使用启动 DSH 时所在的目录。请从项目工作区启动 DSH，或将 cwd 改为工作区绝对路径。该目录也是 Codex 工具默认使用的工作目录。",
+      dshLimits: "DSH 配置中不会显示 Antigravity 的侧栏和可视化控制台，但可以调用 codex_dispatch、codex_review、codex_status、codex_rework 等核心 Codex 工具。",
+      dshWindows: "在 Windows 上，请确保 npx 在 PATH 中。如果 DSH 无法找到它，请把 command 设为 npx.cmd 的绝对路径。",
+      dshStartupCompat: "startupTimeoutMs 已由实测的 DSH 客户端支持。改用不接受该字段的旧客户端时，请删除这一行。",
+      dshAutoTitle: "一键自动配置 DSH",
+      dshAutoBadge: "推荐",
+      dshAutoDesc: "自动安装与当前 dsh 版本匹配的 @deepseek-ai/dsh-mcp-client，并以受控标记块安全写入所选 DSH profile 的 cordis.patch.yml，完全保留现有模型通道与 Magpie 等配置。",
+      dshRescan: "重新检测",
+      dshScanning: "正在检测本机 DSH 环境…",
+      dshCliReady: "DSH CLI v{ver}",
+      dshCliMissing: "未在 PATH 中找到 dsh 命令",
+      dshHomeLabel: "DSH 目录",
+      dshDataDirSynced: "已同步 Antigravity 数据目录",
+      dshProfilesTitle: "目标 DSH Profile（支持单选或多选批量生效）",
+      dshSelectAll: "全选",
+      dshSelectNone: "清空",
+      dshNoProfilesHint: "当前 ~/.dsh/profiles 下暂无已初始化的配置，勾选 tui 将在首次自动配置时初始化。",
+      dshStatusConfigured: "已配置",
+      dshStatusNeedsUpdate: "需更新",
+      dshStatusManual: "已有手动配置",
+      dshStatusMalformed: "标记损坏",
+      dshStatusBlocked: "软链已拦截",
+      dshStatusUnconfigured: "未配置",
+      dshDesktopTag: "Electron 桌面端",
+      dshClientInstalled: "mcp-client {ver}",
+      dshClientMismatch: "mcp-client {ver}（需 {want}）",
+      dshClientMissing: "未安装 mcp-client",
+      dshModeLabel: "MCP 服务启动方式",
+      dshModeLocal: "本地已安装插件（node + server.js，秒开离线，推荐）",
+      dshModeNpx: "npm / npx 包（npx -y antigravity-codex-conductor）",
+      dshModeLocalUnavailable: "当前由临时 npx 缓存启动，仅支持 npx 模式",
+      dshEnvLabel: "可选：透传环境变量（多个用逗号或空格分隔）",
+      dshEnvPlaceholder: "例如 OPENAI_API_KEY（使用文件登录可留空）",
+      dshEnvHint: "根据当前 Codex 通道建议转发：{keys}",
+      dshEnableCollabLabel: "配置后自动开启共享数据目录下的协作模式",
+      dshCollabAlreadyOn: "协作模式已开启，DSH 共用该设置，重启后即可直接使用",
+      dshAutoInstallBtn: "一键自动配置所选 Profile ({n})",
+      dshAutoInstalling: "正在自动安装 dsh-mcp-client 并安全写入配置（约需 15–60 秒）…",
+      dshAutoUninstallBtn: "一键移除受控配置 ({n})",
+      dshAutoUninstalling: "正在移除 Codex Conductor 受控配置…",
+      dshSelectAtLeastOne: "请至少勾选一个 DSH profile。",
+      dshInvalidEnvKeys: "环境变量名格式无效（仅支持字母、数字和下划线，且不能以数字开头）。",
+      dshResultAllOk: "一键自动配置已完成！请重启对应的 DSH 客户端（如 DSH Desktop 或重新打开 `dsh tui`），即可直接调用 mcp__codex_conductor__* 工具。",
+      dshResultPartial: "自动配置部分完成，存在失败项，请查看下方各 profile 详情。",
+      dshResultFailed: "自动配置失败，请查看下方错误详情或使用下方手动配置兜底。",
+      dshUninstallOk: "已移除所选 profile 中的 Codex Conductor 受控配置块，其他 DSH 配置未受影响。",
+      dshUninstallPartial: "移除配置时部分 profile 出现错误。",
+      dshPluginInstalled: "已安装 @deepseek-ai/dsh-mcp-client",
+      dshPluginAlready: "已存在匹配版本的 @deepseek-ai/dsh-mcp-client",
+      dshPluginSkipped: "已跳过插件安装",
+      dshPluginFailed: "插件安装失败",
+      dshPatchCreated: "已创建 cordis.patch.yml",
+      dshPatchUpdated: "已更新 cordis.patch.yml（原文件已备份）",
+      dshPatchUnchanged: "cordis.patch.yml 已是最新",
+      dshPatchRemoved: "已移除受控块（原文件已备份）",
+      dshPatchManualConflict: "已跳过：检测到同名手动 mcp-codex-conductor 配置",
+      dshPatchNone: "未发现受控配置块",
+      dshPatchFailed: "配置写入失败",
+      dshVerifyPassed: "已通过 dsh --dump-config 校验",
+      dshVerifyDesktop: "desktop 由 DSH 桌面端管理，请重启 DSH Desktop 生效",
+      dshVerifyFailed: "配置校验存在告警",
+      dshManualTitle: "配置预览与手动兜底",
+      dshCollabEnabledNotice: "已自动开启共享数据目录下的双 Agent 协作模式。",
       collabOnTitle: "双 Agent 协作：已开启",
       collabOffTitle: "单兵模式：仅 Antigravity",
       collabOnHint: "二者自动共享需求目标与热线程上下文，省额高效协同",
@@ -245,10 +424,13 @@
       reworkHistoryTitle: "返工轮次记录",
       reworkInheritTier: "沿用全局默认",
       reworkSelectPlaceholder: "-- 请选择要返工的目标任务 --",
-      providerAuto: "跟随 CC Switch",
+      providerAutoResolved: "自动 → {provider}",
+      providerOpenAI: "OpenAI（官方内置）",
+      providerBuiltInLocal: "内置本地通道",
+      providerMissing: "配置中已缺失",
       localOnline: "本地 :{port} 在线",
       localOffline: "本地 :{port} 未启动",
-      authWarn: "未检测到 Codex 鉴权 — 请配置 Magpie / CC Switch、设置 OPENAI_API_KEY 或添加外部模型源。",
+      authWarn: "未检测到 Codex CLI 鉴权 — 请运行 codex login 登录，或设置 OPENAI_API_KEY、配置 model_provider、添加外部模型源。",
       localOfflineBanner: "本地通道 \"{provider}\" (127.0.0.1:{port}) 未启动。请开启本地中转（如 Magpie），或在上方切换其他通道。",
       missingBin: "未检测到 Codex CLI",
       okBin: "Codex 就绪",
@@ -377,6 +559,24 @@
       privacyLabel: "隐藏标题与摘要内容 (仅记录元数据)",
       privacyDesc: "在本地统计日志中彻底脱敏任务标题与摘要文本。",
       clearTelemetry: "清空本地统计记录",
+      updatesTitle: "版本检查与自动更新提醒",
+      updateCheckNow: "立即检查更新",
+      updateChecking: "正在检查…",
+      updateIntervalLabel: "自动检查更新频率",
+      updateIntervalDesc: "Conductor 运行期间按此间隔自动向 GitHub Releases 检查新版本（仅提醒，不自动改写本地文件）。",
+      updateIntervalManual: "仅手动检查（关闭自动）",
+      updateIntervalHourOne: "每 1 小时",
+      updateIntervalHours: "每 {n} 小时",
+      updateStatusAvailable: "发现新版本：v{latest}",
+      updateStatusUpToDate: "已是最新版本 (v{current})",
+      updateStatusError: "上次检查失败（网络异常或 GitHub API 限流）",
+      updateStatusDisabled: "已通过环境变量 CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK 禁用",
+      updateStatusIdle: "尚未检查",
+      updateLastChecked: "上次检查",
+      updateNever: "从未",
+      updateCurrentLabel: "当前版本",
+      updateLatestLabel: "仓库最新版本",
+      storeErrorLabel: "状态存储异常",
       healthSummary: "运行环境与双引擎体检",
       capabilitiesTitle: "CLI 能力矩阵",
       warningsTitle: "环境告警",
@@ -414,6 +614,8 @@
   let tierSaveError = "";
   let lastKnownProvider = null;
   const PERSISTABLE_SERVICE_TIERS = new Set(["standard", "priority", "ultrafast", "flex"]);
+  const BUILT_IN_LOCAL_PROVIDERS = new Set(["ollama", "lmstudio"]);
+  const UPDATE_INTERVAL_PRESETS = [0, 1, 3, 6, 12, 24, 72];
   const dismissedUpdateVersions = new Set();
   const defaultProviderDraft = { id: "deepseek", name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", apiKey: "", defaultModel: "deepseek-reasoner", allowCodexCli: false };
   let formDraft = { ...defaultProviderDraft };
@@ -421,6 +623,180 @@
   let savingProviderDraft = null;
   let providerSaveFailed = false;
   let providerActionError = "";
+  let dshConfigCopied = false;
+  let dshCopyUnavailable = false;
+  let lastDshDataDir = "";
+  let dshState = (previewCfg && previewCfg.dshState) || null;
+  let dshLoading = false;
+  let dshBusy = false;
+  let dshBusyAction = "";
+  let dshError = "";
+  let dshLastResult = null;
+  let didInitialDsh = Boolean(dshState);
+  /** @type {Set<string>} */
+  const dshSelectedProfiles = new Set();
+  let dshSelectionInitialized = false;
+  let dshSelectionUserTouched = false;
+  let dshLaunchMode = "";
+  let dshEnvKeysText = "";
+  let dshEnvKeysTouched = false;
+  let dshEnableCollab = true;
+  let checkingUpdates = false;
+  let updateActionError = "";
+
+  const DSH_SAFE_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+
+  function parseDshEnvKeys(raw) {
+    const tokens = String(raw || "")
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const out = [];
+    const seen = new Set();
+    for (const tok of tokens) {
+      if (!DSH_SAFE_ENV_KEY_RE.test(tok)) {
+        return { ok: false, keys: [], invalid: tok };
+      }
+      if (!seen.has(tok)) {
+        seen.add(tok);
+        out.push(tok);
+      }
+    }
+    return { ok: true, keys: out, invalid: "" };
+  }
+
+  function getDshDataDir() {
+    if (dshState && typeof dshState.dataDir === "string" && dshState.dataDir.trim()) {
+      return dshState.dataDir.trim();
+    }
+    const health = snapshot && snapshot.health;
+    const dataDir = health && health.store && health.store.dataDir;
+    return typeof dataDir === "string" ? dataDir.trim() : "";
+  }
+
+  function getEffectiveDshLaunchMode() {
+    const localOk = Boolean(dshState && dshState.localLaunchAvailable && dshState.localServerScript);
+    if (dshLaunchMode === "npx") return "npx";
+    if (dshLaunchMode === "local" && localOk) return "local";
+    if (dshState && dshState.defaultLaunchMode === "local" && localOk) return "local";
+    return "npx";
+  }
+
+  function formatDshYamlVal(val, isArg) {
+    if (!isArg && (val === "npx" || val === "node")) return val;
+    if (isArg && (val === "-y" || val === "antigravity-codex-conductor")) return val;
+    return JSON.stringify(val);
+  }
+
+  function buildDshCordisPatch(dataDir = getDshDataDir()) {
+    const mode = getEffectiveDshLaunchMode();
+    const parsedEnv = parseDshEnvKeys(dshEnvKeysText);
+    const envKeys = parsedEnv.ok ? parsedEnv.keys : [];
+
+    let command = "npx";
+    let args = ["-y", "antigravity-codex-conductor"];
+    if (mode === "local" && dshState && dshState.localServerScript) {
+      command = dshState.localCommand || "node";
+      args = [dshState.localServerScript];
+    }
+    if (dataDir) args.push("--data-dir=" + dataDir);
+
+    const formattedArgs = args.map((a) => formatDshYamlVal(a, true)).join(", ");
+    const lines = [
+      "- insert:",
+      "    - id: mcp-codex-conductor",
+      "      name: '@deepseek-ai/dsh-mcp-client'",
+      "      config:",
+      "        serverName: codex_conductor",
+      "        transport: stdio",
+      `        command: ${formatDshYamlVal(command, false)}`,
+      `        args: [${formattedArgs}]`,
+      "        cwd: .",
+      "        toolCallTimeoutMs: 600000",
+      "        startupTimeoutMs: 120000",
+    ];
+    if (envKeys.length > 0) {
+      lines.push("        env:");
+      for (const k of envKeys) {
+        lines.push(`          ${JSON.stringify(k)}: !!js process.env.${k}`);
+      }
+    }
+    return lines.join("\n");
+  }
+
+  function syncDshSelectionFromStatus(status) {
+    if (!status || typeof status !== "object") return;
+    const profiles = Array.isArray(status.profiles) ? status.profiles : [];
+    const availableNames = profiles.map((p) => p.name);
+    const availableSet = new Set(availableNames);
+
+    if (!dshEnvKeysTouched) {
+      dshEnvKeysText = Array.isArray(status.recommendedEnvKeys) && status.recommendedEnvKeys.length > 0
+        ? status.recommendedEnvKeys.join(", ")
+        : "";
+    }
+
+    if (!dshSelectionInitialized && !dshSelectionUserTouched) {
+      dshSelectionInitialized = true;
+      dshSelectedProfiles.clear();
+      if (profiles.length > 0) {
+        const preferred = profiles.filter(
+          (p) => (p.name === "desktop" || p.name === "tui") && p.status !== "blocked" && p.status !== "manual" && p.status !== "malformed"
+        );
+        const picks = preferred.length > 0
+          ? preferred
+          : profiles.filter((p) => p.status !== "blocked" && p.status !== "manual" && p.status !== "malformed");
+        for (const p of picks) dshSelectedProfiles.add(p.name);
+      } else {
+        const suggested = Array.isArray(status.suggestedProfiles) && status.suggestedProfiles.length > 0
+          ? status.suggestedProfiles[0]
+          : "tui";
+        dshSelectedProfiles.add(suggested);
+      }
+      return;
+    }
+
+    if (profiles.length > 0) {
+      for (const name of [...dshSelectedProfiles]) {
+        if (!availableSet.has(name)) dshSelectedProfiles.delete(name);
+      }
+    }
+  }
+
+  function renderDshAsyncUpdate() {
+    if (activeTab === "dsh") {
+      render();
+      return;
+    }
+    renderFromBridge();
+  }
+
+  async function triggerDshInspect(clearResults = false) {
+    if (typeof bridge.dshSetup !== "function" || dshLoading || dshBusy) return;
+    dshLoading = true;
+    dshError = "";
+    if (clearResults) dshLastResult = null;
+    renderDshAsyncUpdate();
+    try {
+      const res = await bridge.dshSetup({
+        action: "inspect",
+        ...(dshLaunchMode ? { launchMode: dshLaunchMode } : {}),
+      });
+      if (!res || res.isError) {
+        dshLastResult = null;
+        dshError = (res && Array.isArray(res.content) && res.content[0] && res.content[0].text) || "Failed to inspect DSH environment.";
+      } else if (res.status) {
+        dshState = res.status;
+        syncDshSelectionFromStatus(res.status);
+      }
+    } catch (err) {
+      dshLastResult = null;
+      dshError = (err && err.message) || String(err);
+    } finally {
+      dshLoading = false;
+      renderDshAsyncUpdate();
+    }
+  }
 
   function resetProviderForm() {
     formDraft.apiKey = "";
@@ -485,7 +861,7 @@
       active &&
       root.contains(active) &&
       active.matches("input, textarea, select") &&
-      active.closest("form, .cc-form-grid")
+      active.closest("form, .cc-form-grid, .cc-dsh-options")
     );
   }
 
@@ -608,7 +984,9 @@
 
     const custom = (health && health.auth && health.auth.customProvider) || {};
     const profiles = Array.isArray(custom.providers) ? custom.providers : [];
-    const activeProv = (settings && settings.preferredProvider) || custom.activeProvider || "auto";
+    const activeProv =
+      (settings && settings.preferredProvider) ||
+      t("providerAutoResolved").replace("{provider}", custom.activeProvider || "openai");
     const channelPills = profiles.map((p) => {
       const probe = localProbes[p.name];
       const lat = probe && typeof probe.latencyMs === "number" ? ` ${probe.latencyMs}ms` : "";
@@ -638,9 +1016,27 @@
     const preferred = (settings && settings.preferredProvider) || "";
     const custom = (health && health.auth && health.auth.customProvider) || {};
     const profiles = Array.isArray(custom.providers) ? custom.providers : [];
+    const autoLabel = t("providerAutoResolved").replace("{provider}", custom.activeProvider || "openai");
     const options = [
-      `<option value="" ${preferred === "" ? "selected" : ""}>${esc(t("providerAuto"))}</option>`,
+      `<option value="" ${preferred === "" ? "selected" : ""}>${esc(autoLabel)}</option>`,
     ];
+    if (
+      preferred &&
+      preferred !== "openai" &&
+      !profiles.some((p) => p && p.name === preferred)
+    ) {
+      const labelSuffix = BUILT_IN_LOCAL_PROVIDERS.has(preferred)
+        ? t("providerBuiltInLocal")
+        : t("providerMissing");
+      options.push(
+        `<option value="${esc(preferred)}" selected>${esc(preferred)} (${esc(labelSuffix)})</option>`
+      );
+    }
+    if (!profiles.some((p) => p && p.name === "openai")) {
+      options.push(
+        `<option value="openai" ${preferred === "openai" ? "selected" : ""}>${esc(t("providerOpenAI"))}</option>`
+      );
+    }
     for (const p of profiles) {
       let tag = p.endpointType === "remote" ? "remote" : (p.endpointType || "custom");
       if (p.endpointType === "local-loopback" && p.localPort) {
@@ -836,7 +1232,7 @@
 
   function renderUpdateBar() {
     const uc = snapshot && snapshot.updateCheck;
-    if (!uc || !uc.updateAvailable || !uc.latestVersion || dismissedUpdateVersions.has(uc.latestVersion)) return "";
+    if (!uc || uc.status === "error" || !uc.updateAvailable || !uc.latestVersion || dismissedUpdateVersions.has(uc.latestVersion)) return "";
     const safeUrl = typeof uc.releaseUrl === "string" && /^https:\/\//i.test(uc.releaseUrl) ? uc.releaseUrl : "";
     const text = t("updateBanner")
       .replace("{latest}", uc.latestVersion)
@@ -1478,6 +1874,7 @@
     const custom = (health && health.auth && health.auth.customProvider) || {};
     const profiles = Array.isArray(custom.providers) ? custom.providers : [];
     const preferred = (settings && settings.preferredProvider) || "";
+    const activeChannel = preferred || t("providerAutoResolved").replace("{provider}", custom.activeProvider || "openai");
     const activeModel = (settings && settings.preferredModel) || "";
     const fastModel = (settings && settings.fastModel) || "";
     const activeEffort = (settings && settings.preferredReasoningEffort) || "";
@@ -1501,7 +1898,7 @@
             <h3 class="cc-section-title">${esc(t("codexChannelsTitle"))}</h3>
             <div style="display:flex;align-items:center;gap:6px">
               <button class="cc-btn" id="cc-ping-local-btn">${esc(t("pingLocal"))}</button>
-              <span class="cc-pill">${esc(t("activeChannel"))}: <strong>${esc(preferred || custom.activeProvider || "auto")}</strong></span>
+              <span class="cc-pill">${esc(t("activeChannel"))}: <strong>${esc(activeChannel)}</strong></span>
             </div>
           </div>
           ${profiles.length === 0
@@ -1746,7 +2143,19 @@
 
   function renderHealthTab(health, settings) {
     const caps = (health && health.capabilities) || {};
-    const warnings = (health && Array.isArray(health.warnings) ? health.warnings : []);
+    const rawWarnings = (health && Array.isArray(health.warnings) ? health.warnings : []);
+    const storeErrors = [];
+    if (health && health.store && health.store.stateLoadError) {
+      const se = health.store.stateLoadError;
+      const detail = [se.code, se.message].filter(Boolean).join(": ");
+      storeErrors.push(`${t("storeErrorLabel")} (stateLoadError): ${detail || "unreadable state.json"}`);
+    }
+    if (health && health.store && health.store.lastSaveError) {
+      const se = health.store.lastSaveError;
+      const detail = [se.code, se.message].filter(Boolean).join(": ");
+      storeErrors.push(`${t("storeErrorLabel")} (lastSaveError): ${detail || "save failed"}`);
+    }
+    const warnings = [...storeErrors, ...rawWarnings];
     const capEntries = Object.entries(caps);
     const safety = snapshot && snapshot.safetyAudit ? snapshot.safetyAudit : null;
     const safetyPolicy = snapshot && snapshot.safetyPolicy;
@@ -1758,6 +2167,45 @@
     const badgeCls = safety && safety.officialCliOnly ? "safe" : "";
     const boolColor = (v) => (v === true ? "var(--cc-success)" : (v === false ? "var(--cc-warning)" : "var(--cc-text-dim)"));
     const boolStr = (v) => (v === true ? "true" : (v === false ? "false" : "unverified"));
+
+    const uc = (snapshot && snapshot.updateCheck) || {};
+    const curVer = uc.currentVersion || (snapshot && snapshot.version) || "dev";
+    const latestVer = uc.latestVersion || "";
+    const safeReleaseUrl = typeof uc.releaseUrl === "string" && /^https:\/\//i.test(uc.releaseUrl) ? uc.releaseUrl : "";
+    const intervalHours =
+      typeof settings.updateCheckIntervalHours === "number" && Number.isInteger(settings.updateCheckIntervalHours)
+        ? settings.updateCheckIntervalHours
+        : (typeof uc.intervalHours === "number" && Number.isInteger(uc.intervalHours) ? uc.intervalHours : 6);
+    const intervalOptions = Array.from(new Set([...UPDATE_INTERVAL_PRESETS, intervalHours]))
+      .filter((h) => Number.isInteger(h) && h >= 0 && h <= 168)
+      .sort((a, b) => a - b);
+    const formatInterval = (h) => {
+      if (h === 0) return t("updateIntervalManual");
+      if (h === 1) return t("updateIntervalHourOne");
+      return t("updateIntervalHours").replace("{n}", String(h));
+    };
+    const ucStatus = uc.disabled
+      ? "disabled"
+      : uc.status || (uc.updateAvailable ? "update-available" : (latestVer ? "up-to-date" : "idle"));
+    const updateStatusText = ucStatus === "disabled"
+      ? t("updateStatusDisabled")
+      : ucStatus === "update-available"
+        ? t("updateStatusAvailable").replace("{latest}", latestVer)
+        : ucStatus === "up-to-date"
+          ? t("updateStatusUpToDate").replace("{current}", curVer)
+          : ucStatus === "error"
+            ? t("updateStatusError")
+            : t("updateStatusIdle");
+    const updateDotCls = ucStatus === "up-to-date"
+      ? "ok"
+      : ucStatus === "update-available"
+        ? "pulse"
+        : ucStatus === "error"
+          ? "err"
+          : "";
+    const checkedAtLabel = uc.checkedAt
+      ? String(uc.checkedAt).replace("T", " ").replace(/\.\d+Z$/, " UTC")
+      : t("updateNever");
 
     const toggleRow = (id, label, desc, on) => `
       <div class="cc-setting-row">
@@ -1786,6 +2234,31 @@
             <div class="cc-cap-item"><span>Zero Key Exfiltration</span><span style="color:${boolColor(safetyPolicy && safetyPolicy.noCredentialExfiltration)}">${esc(boolStr(safetyPolicy && safetyPolicy.noCredentialExfiltration))}</span></div>
           </div>
           <div style="font-size:11.5px;color:var(--cc-text-muted)">${esc((safety && safety.note) || "Safety audit telemetry unavailable on this snapshot.")}</div>
+        </div>
+
+        <div class="cc-card">
+          <div class="cc-card-head">
+            <h3 class="cc-section-title">${esc(t("updatesTitle"))}</h3>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="cc-pill"><span class="cc-dot ${updateDotCls}"></span><span>${esc(updateStatusText)}</span></span>
+              <button class="cc-btn cc-btn-primary" id="cc-check-updates" ${checkingUpdates || uc.disabled ? "disabled" : ""}>${esc(checkingUpdates ? t("updateChecking") : t("updateCheckNow"))}</button>
+            </div>
+          </div>
+          <div class="cc-meta-grid" style="margin-bottom:10px">
+            <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("updateCurrentLabel"))}</span><span class="cc-meta-v">v${esc(curVer)}</span></div>
+            <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("updateLatestLabel"))}</span><span class="cc-meta-v">${latestVer ? `v${esc(latestVer)}` : "—"}${ucStatus !== "error" && uc.updateAvailable && safeReleaseUrl ? ` · <a id="cc-health-release-link" href="${esc(safeReleaseUrl)}" target="_blank" rel="noopener noreferrer">${esc(t("viewRelease"))}</a>` : ""}</span></div>
+            <div class="cc-meta-item"><span class="cc-meta-k">${esc(t("updateLastChecked"))}</span><span class="cc-meta-v">${esc(checkedAtLabel)}</span></div>
+          </div>
+          ${updateActionError ? `<div class="cc-error" role="alert" style="margin-bottom:8px">${esc(updateActionError)}</div>` : ""}
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-setting-label">${esc(t("updateIntervalLabel"))}</div>
+              <div class="cc-setting-desc">${esc(t("updateIntervalDesc"))}</div>
+            </div>
+            <select class="cc-select" id="cc-update-interval" ${uc.disabled ? "disabled" : ""}>
+              ${intervalOptions.map((h) => `<option value="${h}" ${intervalHours === h ? "selected" : ""}>${esc(formatInterval(h))}</option>`).join("")}
+            </select>
+          </div>
         </div>
 
         <div class="cc-card">
@@ -1835,6 +2308,248 @@
     `;
   }
 
+  function dshProfileStatusBadge(status) {
+    if (status === "configured") return `<span class="cc-pill safe">${esc(t("dshStatusConfigured"))}</span>`;
+    if (status === "needs_update") return `<span class="cc-pill warn">${esc(t("dshStatusNeedsUpdate"))}</span>`;
+    if (status === "manual") return `<span class="cc-pill active-soft">${esc(t("dshStatusManual"))}</span>`;
+    if (status === "malformed") return `<span class="cc-pill err">${esc(t("dshStatusMalformed"))}</span>`;
+    if (status === "blocked") return `<span class="cc-pill err">${esc(t("dshStatusBlocked"))}</span>`;
+    return `<span class="cc-pill">${esc(t("dshStatusUnconfigured"))}</span>`;
+  }
+
+  function dshPluginActionText(action) {
+    if (action === "installed") return t("dshPluginInstalled");
+    if (action === "already_installed") return t("dshPluginAlready");
+    if (action === "skipped") return t("dshPluginSkipped");
+    if (action === "failed") return t("dshPluginFailed");
+    return "";
+  }
+
+  function dshPatchActionText(action) {
+    if (action === "created") return t("dshPatchCreated");
+    if (action === "updated") return t("dshPatchUpdated");
+    if (action === "unchanged") return t("dshPatchUnchanged");
+    if (action === "removed") return t("dshPatchRemoved");
+    if (action === "manual_conflict") return t("dshPatchManualConflict");
+    if (action === "none") return t("dshPatchNone");
+    if (action === "failed") return t("dshPatchFailed");
+    return "";
+  }
+
+  function dshVerifyText(item) {
+    if (item.verified === "passed") return t("dshVerifyPassed");
+    if (item.verified === "skipped_desktop") return t("dshVerifyDesktop");
+    if (item.verified === "failed") return `${t("dshVerifyFailed")}${item.verifyDetail ? ": " + item.verifyDetail : ""}`;
+    return "";
+  }
+
+  function getDshDisplayProfiles() {
+    if (dshState && Array.isArray(dshState.profiles) && dshState.profiles.length > 0) {
+      return dshState.profiles;
+    }
+    const suggested = dshState && Array.isArray(dshState.suggestedProfiles) && dshState.suggestedProfiles.length > 0
+      ? dshState.suggestedProfiles
+      : ["tui"];
+    return suggested.map((name) => ({
+      name,
+      isDesktopProfile: name === "desktop",
+      mcpClientInstalled: false,
+      mcpClientVersion: null,
+      mcpClientVersionMatches: false,
+      hasManagedBlock: false,
+      hasManualEntry: false,
+      configuredMode: null,
+      status: "unconfigured",
+      virtual: true,
+    }));
+  }
+
+  function renderDshResultsBox() {
+    if (!dshLastResult || !Array.isArray(dshLastResult.results) || dshLastResult.results.length === 0) return "";
+    const isUninstall = dshLastResult.action === "uninstall";
+    const boxClass = dshLastResult.ok ? "is-ok" : (dshLastResult.partial ? "is-warn" : "is-err");
+    const summary = isUninstall
+      ? (dshLastResult.ok ? t("dshUninstallOk") : t("dshUninstallPartial"))
+      : (dshLastResult.ok ? t("dshResultAllOk") : (dshLastResult.partial ? t("dshResultPartial") : t("dshResultFailed")));
+
+    const rows = dshLastResult.results.map((r) => {
+      const parts = [];
+      const plugTxt = dshPluginActionText(r.pluginAction);
+      if (plugTxt) parts.push(plugTxt);
+      const patchTxt = dshPatchActionText(r.patchAction);
+      if (patchTxt) parts.push(patchTxt);
+      const verTxt = dshVerifyText(r);
+      if (verTxt) parts.push(verTxt);
+      return `
+        <div class="cc-dsh-result-row">
+          <div class="cc-dsh-result-head">
+            <span>${esc(r.profile)}</span>
+            <span class="cc-pill ${r.ok ? "safe" : "err"}">${r.ok ? "OK" : "ERR"}</span>
+          </div>
+          ${parts.length > 0 ? `<div class="cc-dsh-result-detail">${esc(parts.join(" · "))}</div>` : ""}
+          ${r.error ? `<div class="cc-error">${esc(r.error)}</div>` : ""}
+        </div>
+      `;
+    }).join("");
+
+    return `
+      <div class="cc-dsh-results ${boxClass}">
+        <div style="font-size:12px;font-weight:600">${esc(summary)}</div>
+        ${dshLastResult.collabUpdated ? `<div class="cc-dsh-result-detail" style="color:var(--cc-success)">${esc(t("dshCollabEnabledNotice"))}</div>` : ""}
+        ${dshLastResult.collabError ? `<div class="cc-error">${esc(dshLastResult.collabError)}</div>` : ""}
+        ${rows}
+      </div>
+    `;
+  }
+
+  function renderDshTab() {
+    const snapshotLoaded = Boolean(snapshot);
+    const dataDir = getDshDataDir();
+    const dshCordisPatch = buildDshCordisPatch(dataDir);
+    const dshStatusNotice = !snapshotLoaded
+      ? `<p class="cc-setting-desc">${esc(t("dshDataDirLoading"))}</p>`
+      : (!dataDir ? `<p class="cc-setting-desc">${esc(t("dshDataDirMissing"))}</p>` : "");
+
+    const collabEnabled = snapshot && snapshot.settings
+      ? Boolean(snapshot.settings.collaborationEnabled)
+      : Boolean(dshState && dshState.collabEnabled);
+    const displayProfiles = getDshDisplayProfiles();
+    const selectedList = displayProfiles.filter((p) => dshSelectedProfiles.has(p.name)).map((p) => p.name);
+    const removableCount = displayProfiles.filter((p) => dshSelectedProfiles.has(p.name) && p.hasManagedBlock).length;
+    const effectiveMode = getEffectiveDshLaunchMode();
+    const localAvailable = Boolean(dshState && dshState.localLaunchAvailable);
+    const dshReady = Boolean(dshState && dshState.dshInstalled && dshState.dshVersion);
+    const canInstall = !dshBusy && !dshLoading && dshReady && selectedList.length > 0;
+    const canUninstall = !dshBusy && !dshLoading && removableCount > 0;
+    const hasAutoBridge = typeof bridge.dshSetup === "function";
+
+    const envStrip = dshLoading && !dshState
+      ? `<div class="cc-dsh-env-strip"><span class="cc-setting-desc">${esc(t("dshScanning"))}</span></div>`
+      : `
+        <div class="cc-dsh-env-strip">
+          <div class="cc-dsh-env-pills">
+            ${dshState && dshState.dshInstalled && dshState.dshVersion
+              ? `<span class="cc-pill safe"><span class="cc-dot ok"></span>${esc(t("dshCliReady").replace("{ver}", dshState.dshVersion))}</span>`
+              : `<span class="cc-pill ${dshState ? "err" : ""}"><span class="cc-dot ${dshState ? "err" : ""}"></span>${esc(dshState ? (dshState.dshVersionError || t("dshCliMissing")) : t("dshScanning"))}</span>`}
+            ${dshState && dshState.dshHome ? `<span class="cc-pill" title="${esc(dshState.dshHome)}">${esc(t("dshHomeLabel"))}: ${esc(dshState.dshHome)}</span>` : ""}
+            ${dataDir ? `<span class="cc-pill active-soft">${esc(t("dshDataDirSynced"))}</span>` : ""}
+          </div>
+          ${hasAutoBridge ? `<button class="cc-btn" id="cc-dsh-rescan" ${dshBusy || dshLoading ? "disabled" : ""}>${esc(dshLoading ? t("dshScanning") : t("dshRescan"))}</button>` : ""}
+        </div>
+      `;
+
+    const profileCards = displayProfiles.map((p) => {
+      const checked = dshSelectedProfiles.has(p.name);
+      const clientText = p.mcpClientInstalled
+        ? (p.mcpClientVersionMatches || !dshState || !dshState.dshVersion
+          ? t("dshClientInstalled").replace("{ver}", p.mcpClientVersion || "")
+          : t("dshClientMismatch").replace("{ver}", p.mcpClientVersion || "").replace("{want}", dshState.dshVersion))
+        : t("dshClientMissing");
+      const modeInfo = p.configuredMode ? ` · ${p.configuredMode}` : "";
+      const desktopInfo = p.isDesktopProfile ? ` · ${t("dshDesktopTag")}` : "";
+      return `
+        <label class="cc-dsh-profile-item ${checked ? "is-selected" : ""}">
+          <div class="cc-dsh-profile-top">
+            <span class="cc-dsh-profile-check">
+              <input type="checkbox" id="cc-dsh-prof-${esc(p.name)}" data-dsh-profile="${esc(p.name)}" ${checked ? "checked" : ""} ${dshBusy || dshLoading ? "disabled" : ""}>
+              <span>${esc(p.name)}</span>
+            </span>
+            ${dshProfileStatusBadge(p.status)}
+          </div>
+          <div class="cc-dsh-profile-meta">${esc(clientText + modeInfo + desktopInfo)}</div>
+        </label>
+      `;
+    }).join("");
+
+    const recEnvKeys = dshState && Array.isArray(dshState.recommendedEnvKeys) ? dshState.recommendedEnvKeys : [];
+
+    return `
+      <div class="cc-page">
+        <div class="cc-card cc-dsh-auto-card">
+          <div class="cc-card-head">
+            <h2 class="cc-section-title">${esc(t("dshAutoTitle"))}</h2>
+            <span class="cc-pill safe">${esc(t("dshAutoBadge"))}</span>
+          </div>
+          <p class="cc-setting-desc">${esc(t("dshAutoDesc"))}</p>
+          ${envStrip}
+
+          <div class="cc-dsh-profiles-head">
+            <strong style="font-size:12px">${esc(t("dshProfilesTitle"))}</strong>
+            <div style="display:flex;gap:6px">
+              <button class="cc-btn" id="cc-dsh-select-all" ${dshBusy || dshLoading ? "disabled" : ""}>${esc(t("dshSelectAll"))}</button>
+              <button class="cc-btn" id="cc-dsh-select-none" ${dshBusy || dshLoading ? "disabled" : ""}>${esc(t("dshSelectNone"))}</button>
+            </div>
+          </div>
+          ${dshState && Array.isArray(dshState.profiles) && dshState.profiles.length === 0
+            ? `<p class="cc-setting-desc">${esc(t("dshNoProfilesHint"))}</p>`
+            : ""}
+          <div class="cc-dsh-profile-grid">${profileCards}</div>
+
+          <div class="cc-dsh-options">
+            <div class="cc-field">
+              <label>${esc(t("dshModeLabel"))}</label>
+              <div class="cc-dsh-mode-row">
+                <button class="cc-filter-pill ${effectiveMode === "local" ? "active" : ""}" id="cc-dsh-mode-local" ${dshBusy || (dshState && !localAvailable) ? "disabled" : ""}>${esc(t("dshModeLocal"))}</button>
+                <button class="cc-filter-pill ${effectiveMode === "npx" ? "active" : ""}" id="cc-dsh-mode-npx" ${dshBusy ? "disabled" : ""}>${esc(t("dshModeNpx"))}</button>
+              </div>
+              ${dshState && !localAvailable
+                ? `<span class="cc-setting-desc">${esc(t("dshModeLocalUnavailable"))}</span>`
+                : (effectiveMode === "local" && dshState && dshState.localServerScript
+                  ? `<span class="cc-dsh-profile-meta">${esc(dshState.localServerScript)}</span>`
+                  : "")}
+            </div>
+            <div class="cc-field">
+              <label for="cc-dsh-env-keys">${esc(t("dshEnvLabel"))}</label>
+              <input class="cc-input" id="cc-dsh-env-keys" type="text" value="${esc(dshEnvKeysText)}" placeholder="${esc(t("dshEnvPlaceholder"))}" ${dshBusy || dshLoading ? "disabled" : ""}>
+              ${recEnvKeys.length > 0 ? `<span class="cc-setting-desc">${esc(t("dshEnvHint").replace("{keys}", recEnvKeys.join(", ")))}</span>` : ""}
+            </div>
+          </div>
+
+          <div class="cc-dsh-actions">
+            <button class="cc-btn cc-btn-primary" id="cc-dsh-install" ${canInstall ? "" : "disabled"}>${esc(dshBusy && dshBusyAction === "install" ? t("dshAutoInstalling") : t("dshAutoInstallBtn").replace("{n}", String(selectedList.length)))}</button>
+            <button class="cc-btn cc-btn-danger" id="cc-dsh-uninstall" ${canUninstall ? "" : "disabled"}>${esc(dshBusy && dshBusyAction === "uninstall" ? t("dshAutoUninstalling") : t("dshAutoUninstallBtn").replace("{n}", String(removableCount)))}</button>
+            ${collabEnabled
+              ? `<span class="cc-setting-desc" style="color:var(--cc-success)">✓ ${esc(t("dshCollabAlreadyOn"))}</span>`
+              : `<label class="cc-dsh-checkbox-row"><input type="checkbox" id="cc-dsh-enable-collab" ${dshEnableCollab ? "checked" : ""} ${dshBusy ? "disabled" : ""}><span>${esc(t("dshEnableCollabLabel"))}</span></label>`}
+          </div>
+
+          ${dshError ? `<p class="cc-error" role="alert">${esc(dshError)}</p>` : ""}
+          ${renderDshResultsBox()}
+        </div>
+
+        <div class="cc-card">
+          <div class="cc-card-head">
+            <h2 class="cc-section-title">${esc(t("dshTitle"))}</h2>
+            <span class="cc-pill active-soft">${esc(t("dshOptional"))}</span>
+          </div>
+          <p class="cc-setting-desc">${esc(t("dshIntro"))}</p>
+          <div class="cc-dsh-config-head">
+            <strong>${esc(t("dshConfigTitle"))} (${esc(t("dshManualTitle"))})</strong>
+            <button class="cc-btn cc-btn-primary" id="cc-copy-dsh-config" ${!snapshotLoaded ? "disabled" : ""}>${esc(dshConfigCopied ? t("copied") : t("dshCopyConfig"))}</button>
+          </div>
+          ${dshStatusNotice}
+          <pre class="cc-pre cc-dsh-config"><code id="cc-dsh-preview-code">${esc(dshCordisPatch)}</code></pre>
+          ${dshCopyUnavailable ? "<p class=\"cc-error\">" + esc(t("dshCopyUnavailable")) + "</p>" : ""}
+          <ol class="cc-dsh-steps">
+            <li>${esc(t("dshStepInstall"))}<br><code>dsh --version</code><br><code>dsh plugin --profile &lt;profile&gt; add @deepseek-ai/dsh-mcp-client@&lt;dsh-version&gt;</code></li>
+            <li>${esc(t("dshStepConfig"))}</li>
+            <li>${esc(t("dshStepEnable"))}</li>
+          </ol>
+          <div class="cc-dsh-notes">
+            <p>${esc(t("dshToolNames"))}<br><code>mcp__codex_conductor__codex_dispatch</code> · <code>mcp__codex_conductor__codex_review</code></p>
+            <p>${esc(t("dshSharedData"))}</p>
+            <p>${esc(t("dshEnvExample"))}<br><code>env:</code><br><code>  OPENAI_API_KEY: !!js process.env.OPENAI_API_KEY</code></p>
+            <p>${esc(t("dshWorkingDir"))}</p>
+            <p>${esc(t("dshDataDir"))}</p>
+            <p>${esc(t("dshLimits"))}</p>
+            <p>${esc(t("dshWindows"))}</p>
+            <p>${esc(t("dshStartupCompat"))}</p>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function render() {
     const root = document.getElementById("app");
     if (!root) return;
@@ -1871,12 +2586,19 @@
       currentProvProfile && currentProvProfile.endpointType === "local-loopback" && currentProvProfile.localListening === false
         ? t("localOfflineBanner").replace("{provider}", currentProvProfile.name).replace("{port}", String(currentProvProfile.localPort || ""))
         : "";
+    const authMethod = (health && health.auth && health.auth.method) || "";
+    const healthWarnings = health && Array.isArray(health.warnings) ? health.warnings : [];
+    const specificAuthBanner =
+      !authOk && health && (authMethod === "missing-provider" || authMethod.startsWith("missing-env:"))
+        ? (healthWarnings.find((w) => /is not defined in ~\/\.codex\/config\.toml|requires environment variable/.test(w)) || t("authWarn"))
+        : (!authOk && health ? t("authWarn") : "");
 
     let pageHtml = "";
     if (activeTab === "overview") pageHtml = renderOverviewTab(health, settings);
     else if (activeTab === "workers") pageHtml = renderWorkersTab(selectedTask, selectedDiff);
     else if (activeTab === "providers") pageHtml = renderProvidersTab(health, settings);
     else if (activeTab === "threads") pageHtml = renderThreadsTab();
+    else if (activeTab === "dsh") pageHtml = renderDshTab();
     else pageHtml = renderHealthTab(health, settings);
 
     root.innerHTML = `
@@ -1930,7 +2652,7 @@
 
         ${renderUpdateBar()}
         ${tierSaveError ? `<div class="cc-banner" role="alert">${esc(tierSaveError)}</div>` : ""}
-        ${localOfflineMsg ? `<div class="cc-banner">${esc(localOfflineMsg)}</div>` : (!authOk && health ? `<div class="cc-banner">${esc(t("authWarn"))}</div>` : "")}
+        ${localOfflineMsg ? `<div class="cc-banner">${esc(localOfflineMsg)}</div>` : (specificAuthBanner ? `<div class="cc-banner">${esc(specificAuthBanner)}</div>` : "")}
 
         <nav class="cc-tabs">
           <button class="cc-tab ${activeTab === "overview" ? "active" : ""}" data-tab="overview">${esc(t("tabOverview"))}</button>
@@ -1938,6 +2660,7 @@
           <button class="cc-tab ${activeTab === "providers" ? "active" : ""}" data-tab="providers">${esc(t("tabProviders"))}</button>
           <button class="cc-tab ${activeTab === "threads" ? "active" : ""}" data-tab="threads">${esc(t("tabThreads"))}</button>
           <button class="cc-tab ${activeTab === "health" ? "active" : ""}" data-tab="health">${esc(t("tabHealth"))}</button>
+          <button class="cc-tab ${activeTab === "dsh" ? "active" : ""}" data-tab="dsh">${esc(t("tabDsh"))}</button>
         </nav>
 
         <main class="cc-main">${pageHtml}</main>
@@ -1957,6 +2680,204 @@
     };
 
     bind("cc-refresh", () => void bridge.refresh());
+    bind("cc-copy-dsh-config", async () => {
+      if (!snapshot) return;
+      const parsedEnv = parseDshEnvKeys(dshEnvKeysText);
+      if (!parsedEnv.ok) {
+        dshConfigCopied = false;
+        dshCopyUnavailable = false;
+        dshError = `${t("dshInvalidEnvKeys")} (${parsedEnv.invalid})`;
+        render();
+        return;
+      }
+      const dshCordisPatch = buildDshCordisPatch();
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+        dshConfigCopied = false;
+        dshCopyUnavailable = true;
+        render();
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(dshCordisPatch);
+        dshConfigCopied = true;
+        dshCopyUnavailable = false;
+        render();
+      } catch {
+        dshConfigCopied = false;
+        dshCopyUnavailable = true;
+        render();
+      }
+    });
+    if (activeTab === "dsh") {
+      const displayProfiles = getDshDisplayProfiles();
+      for (const prof of displayProfiles) {
+        const cb = /** @type {HTMLInputElement | null} */ (document.getElementById("cc-dsh-prof-" + prof.name));
+        if (cb) {
+          cb.onchange = () => {
+            dshSelectionUserTouched = true;
+            if (cb.checked) dshSelectedProfiles.add(prof.name);
+            else dshSelectedProfiles.delete(prof.name);
+            dshError = "";
+            render();
+          };
+        }
+      }
+      bind("cc-dsh-select-all", () => {
+        dshSelectionUserTouched = true;
+        for (const prof of displayProfiles) {
+          if (prof.status !== "blocked") dshSelectedProfiles.add(prof.name);
+        }
+        dshError = "";
+        render();
+      });
+      bind("cc-dsh-select-none", () => {
+        dshSelectionUserTouched = true;
+        dshSelectedProfiles.clear();
+        dshError = "";
+        render();
+      });
+      bind("cc-dsh-mode-local", () => {
+        if (dshState && !dshState.localLaunchAvailable) return;
+        dshLaunchMode = "local";
+        dshConfigCopied = false;
+        render();
+      });
+      bind("cc-dsh-mode-npx", () => {
+        dshLaunchMode = "npx";
+        dshConfigCopied = false;
+        render();
+      });
+      const envInput = /** @type {HTMLInputElement | null} */ (document.getElementById("cc-dsh-env-keys"));
+      if (envInput) {
+        const syncEnvPreviewInPlace = () => {
+          dshEnvKeysTouched = true;
+          dshEnvKeysText = envInput.value;
+          dshConfigCopied = false;
+          dshError = "";
+          const codeEl = document.getElementById("cc-dsh-preview-code");
+          if (codeEl) codeEl.textContent = buildDshCordisPatch();
+        };
+        envInput.oninput = syncEnvPreviewInPlace;
+        envInput.onchange = syncEnvPreviewInPlace;
+      }
+      const collabCb = /** @type {HTMLInputElement | null} */ (document.getElementById("cc-dsh-enable-collab"));
+      if (collabCb) {
+        collabCb.onchange = () => {
+          dshEnableCollab = Boolean(collabCb.checked);
+        };
+      }
+      bind("cc-dsh-rescan", () => void triggerDshInspect(true));
+      const runDshBatched = async (action, profileList, extraArgs) => {
+        const CHUNK_SIZE = 16;
+        const allResults = [];
+        let lastStatus = null;
+        let collabUpdatedAny = false;
+        let collabErrorAny = null;
+        for (let i = 0; i < profileList.length; i += CHUNK_SIZE) {
+          const batch = profileList.slice(i, i + CHUNK_SIZE);
+          const res = await bridge.dshSetup({
+            action,
+            profiles: batch,
+            ...(extraArgs || {}),
+          });
+          if (!res || res.isError) return res;
+          if (Array.isArray(res.results)) allResults.push(...res.results);
+          if (res.status) lastStatus = res.status;
+          if (res.collabUpdated) collabUpdatedAny = true;
+          if (res.collabError && !collabErrorAny) collabErrorAny = res.collabError;
+        }
+        const okCount = allResults.filter((r) => r && r.ok).length;
+        const allProfilesOk = okCount === allResults.length;
+        return {
+          action,
+          ok: allProfilesOk && !collabErrorAny,
+          partial: (okCount > 0 && !allProfilesOk) || (okCount > 0 && Boolean(collabErrorAny)),
+          collabUpdated: collabUpdatedAny,
+          collabError: collabErrorAny,
+          results: allResults,
+          status: lastStatus,
+        };
+      };
+      bind("cc-dsh-install", async () => {
+        if (dshBusy || dshLoading || typeof bridge.dshSetup !== "function") return;
+        const selected = displayProfiles.filter((p) => dshSelectedProfiles.has(p.name)).map((p) => p.name);
+        if (selected.length === 0) {
+          dshError = t("dshSelectAtLeastOne");
+          dshLastResult = null;
+          render();
+          return;
+        }
+        const parsedEnv = parseDshEnvKeys(dshEnvKeysText);
+        if (!parsedEnv.ok) {
+          dshError = `${t("dshInvalidEnvKeys")} (${parsedEnv.invalid})`;
+          dshLastResult = null;
+          render();
+          return;
+        }
+        dshBusy = true;
+        dshBusyAction = "install";
+        dshError = "";
+        dshLastResult = null;
+        render();
+        try {
+          const curCollab = snapshot && snapshot.settings
+            ? Boolean(snapshot.settings.collaborationEnabled)
+            : Boolean(dshState && dshState.collabEnabled);
+          const res = await runDshBatched("install", selected, {
+            launchMode: getEffectiveDshLaunchMode(),
+            envKeys: parsedEnv.keys,
+            enableCollabMode: !curCollab && Boolean(dshEnableCollab),
+          });
+          if (!res || res.isError) {
+            dshLastResult = null;
+            dshError = (res && Array.isArray(res.content) && res.content[0] && res.content[0].text) || t("dshResultFailed");
+          } else {
+            dshLastResult = res;
+            if (res.status) {
+              dshState = res.status;
+              syncDshSelectionFromStatus(res.status);
+            }
+          }
+        } catch (err) {
+          dshLastResult = null;
+          dshError = (err && err.message) || t("dshResultFailed");
+        } finally {
+          dshBusy = false;
+          dshBusyAction = "";
+          renderDshAsyncUpdate();
+        }
+      });
+      bind("cc-dsh-uninstall", async () => {
+        if (dshBusy || dshLoading || typeof bridge.dshSetup !== "function") return;
+        const removable = displayProfiles.filter((p) => dshSelectedProfiles.has(p.name) && p.hasManagedBlock).map((p) => p.name);
+        if (removable.length === 0) return;
+        dshBusy = true;
+        dshBusyAction = "uninstall";
+        dshError = "";
+        dshLastResult = null;
+        render();
+        try {
+          const res = await runDshBatched("uninstall", removable, null);
+          if (!res || res.isError) {
+            dshLastResult = null;
+            dshError = (res && Array.isArray(res.content) && res.content[0] && res.content[0].text) || t("dshUninstallPartial");
+          } else {
+            dshLastResult = res;
+            if (res.status) {
+              dshState = res.status;
+              syncDshSelectionFromStatus(res.status);
+            }
+          }
+        } catch (err) {
+          dshLastResult = null;
+          dshError = (err && err.message) || t("dshUninstallPartial");
+        } finally {
+          dshBusy = false;
+          dshBusyAction = "";
+          renderDshAsyncUpdate();
+        }
+      });
+    }
     bind("cc-clear", () => void bridge.clearFinished());
     bind("cc-lang", () => { lang = lang === "zh" ? "en" : "zh"; render(); });
     bind("cc-collab-toggle", () => void bridge.setCollabMode(!collabEnabled));
@@ -1969,18 +2890,20 @@
         render();
       }
     });
-    const updateLink = document.getElementById("cc-update-link");
-    if (updateLink) {
-      updateLink.onclick = (ev) => {
+    const bindExternalLink = (linkEl) => {
+      if (!linkEl) return;
+      linkEl.onclick = (ev) => {
         const bridgeCaps = bridge.getCapabilities ? bridge.getCapabilities() : null;
         const canOpenLinks = Boolean((bridgeCaps && bridgeCaps.openLinks) || (capabilities && capabilities.openLinks));
-        const href = updateLink.getAttribute ? updateLink.getAttribute("href") : updateLink.href;
+        const href = linkEl.getAttribute ? linkEl.getAttribute("href") : linkEl.href;
         if (canOpenLinks && typeof bridge.openExternalLink === "function" && href) {
           if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
           void bridge.openExternalLink(href);
         }
       };
-    }
+    };
+    bindExternalLink(document.getElementById("cc-update-link"));
+    bindExternalLink(document.getElementById("cc-health-release-link"));
     bind("cc-refresh-threads", () => void bridge.manageThreads({ action: "list" }));
     bind("cc-reset-app-server", () => void bridge.manageThreads({ action: "reset_app_server" }));
 
@@ -2086,13 +3009,21 @@
 
     root.querySelectorAll("[data-tab]").forEach((el) => {
       el.addEventListener("click", () => {
-        activeTab = el.getAttribute("data-tab") || "overview";
+        const nextTab = el.getAttribute("data-tab") || "overview";
+        if (nextTab !== activeTab) {
+          dshConfigCopied = false;
+          dshCopyUnavailable = false;
+        }
+        activeTab = nextTab;
         if (activeTab === "providers" && !didInitialModels) {
           didInitialModels = true;
           void bridge.getModels(false);
         } else if (activeTab === "threads" && !didInitialThreads) {
           didInitialThreads = true;
           void bridge.manageThreads({ action: "list" });
+        } else if (activeTab === "dsh" && !didInitialDsh && typeof bridge.dshSetup === "function") {
+          didInitialDsh = true;
+          void triggerDshInspect();
         }
         render();
       });
@@ -2492,6 +3423,50 @@
     bind("cc-set-telemetry", () => void bridge.updateSettings({ telemetryEnabled: settings.telemetryEnabled === false }));
     bind("cc-set-privacy", () => void bridge.updateSettings({ hideTelemetryContent: !settings.hideTelemetryContent }));
     bind("cc-clear-telemetry", () => void bridge.clearTelemetry());
+    const updateIntervalEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("cc-update-interval"));
+    if (updateIntervalEl) {
+      updateIntervalEl.onchange = async () => {
+        const hours = Number(updateIntervalEl.value);
+        if (!Number.isInteger(hours) || hours < 0 || hours > 168) return;
+        try {
+          const res = await bridge.updateSettings({ updateCheckIntervalHours: hours });
+          if (!res || res.isError) {
+            updateActionError = (res && Array.isArray(res.content) && res.content[0] && res.content[0].text) || t("updateStatusError");
+            render();
+            return;
+          }
+          if (updateActionError) {
+            updateActionError = "";
+            render();
+          }
+        } catch (err) {
+          updateActionError = (err && err.message) || t("updateStatusError");
+          render();
+        }
+      };
+    }
+    bind("cc-check-updates", async () => {
+      if (checkingUpdates || typeof bridge.checkUpdates !== "function") return;
+      checkingUpdates = true;
+      updateActionError = "";
+      render();
+      try {
+        const res = await bridge.checkUpdates(true);
+        const uc = res && res.updateCheck ? res.updateCheck : (snapshot && snapshot.updateCheck);
+        if (!res || res.isError) {
+          updateActionError = (res && Array.isArray(res.content) && res.content[0] && res.content[0].text) || t("updateStatusError");
+        } else if (uc && uc.status === "error") {
+          updateActionError = t("updateStatusError");
+        } else if (uc && uc.updateAvailable && uc.latestVersion) {
+          dismissedUpdateVersions.delete(uc.latestVersion);
+        }
+      } catch (err) {
+        updateActionError = (err && err.message) || t("updateStatusError");
+      } finally {
+        checkingUpdates = false;
+        render();
+      }
+    });
   }
 
   bridge.onEvent((evt) => {
@@ -2509,6 +3484,15 @@
       const providerChanged = lastKnownProvider !== null && nextProv !== lastKnownProvider;
       lastKnownProvider = nextProv;
       snapshot = evt.data;
+      if (dshState && snapshot && snapshot.settings) {
+        dshState.collabEnabled = Boolean(snapshot.settings.collaborationEnabled);
+      }
+      const nextDshDataDir = getDshDataDir();
+      if (nextDshDataDir !== lastDshDataDir) {
+        dshConfigCopied = false;
+        dshCopyUnavailable = false;
+        lastDshDataDir = nextDshDataDir;
+      }
       if (providerChanged) {
         modelsState = evt.data && evt.data.models ? evt.data.models : null;
         if (!modelsState) void bridge.getModels(true);
@@ -2525,6 +3509,9 @@
         void bridge.getModels(false);
       }
       renderFromBridge();
+    } else if (evt.type === "updateCheck" && snapshot && evt.data) {
+      snapshot = { ...snapshot, updateCheck: evt.data };
+      renderFromBridge();
     } else if (evt.type === "quota") {
       quotaState = evt.data;
       renderFromBridge();
@@ -2536,6 +3523,15 @@
       renderFromBridge();
     } else if (evt.type === "providers" && snapshot && evt.data && Array.isArray(evt.data.providers)) {
       snapshot.externalProviders = evt.data.providers;
+      renderFromBridge();
+    } else if (evt.type === "dsh" && evt.data) {
+      if (evt.data.status) {
+        dshState = evt.data.status;
+        syncDshSelectionFromStatus(evt.data.status);
+      }
+      if (evt.data.action === "install" || evt.data.action === "uninstall") {
+        dshLastResult = evt.data;
+      }
       renderFromBridge();
     }
   });

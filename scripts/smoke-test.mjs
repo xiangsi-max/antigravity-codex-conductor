@@ -134,7 +134,7 @@ async function main() {
     client.notify("notifications/initialized", {});
 
     const toolList = await client.request("tools/list");
-    assert.equal(toolList.tools.length, 33);
+    assert.equal(toolList.tools.length, 35);
 
     const resList = await client.request("resources/list");
     const uris = resList.resources.map((r) => r.uri);
@@ -360,7 +360,7 @@ async function main() {
     });
     assert.equal(collabOff.structuredContent.settings.collaborationEnabled, false);
 
-    console.log("Smoke test passed: all 33 tools, rework loop, service_tier routing, shared session sync, 1-click model switch, dual-engine app-server + exec, dual UI resources, codex_ask, collaboration toggle, and Codex lifecycle verified.");
+    console.log("Smoke test passed: all 35 tools, rework loop, service_tier routing, shared session sync, 1-click model switch, dual-engine app-server + exec, dual UI resources, codex_ask, collaboration toggle, and Codex lifecycle verified.");
   } finally {
     try { proc.stdin.end(); } catch {}
     await new Promise((r) => setTimeout(r, 150));

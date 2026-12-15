@@ -112,14 +112,41 @@ test("isAppOnlyTool / isExposeAllEnabled helpers", () => {
   assert.equal(filterToolsForClient(sample, { exposeAll: true }).length, 2);
 });
 
+test("codex_doctor honors explicit auth.configured=false over global login flags", async () => {
+  await withToolFixture(
+    {
+      healthInspector: async () => ({
+        ok: true,
+        version: "codex-cli mock",
+        binary: { ok: true, executable: "/usr/bin/codex", source: "PATH", needsShellFallback: false },
+        auth: {
+          configured: false,
+          method: "missing-env:CUSTOM_API_KEY",
+          cliLoggedIn: true,
+          hasOpenAiApiKey: true,
+        },
+        git: { available: true, version: "git 2.x" },
+        capabilities: { exec: true, appServer: true },
+        warnings: ['Provider "custom" requires environment variable "CUSTOM_API_KEY", but it is not set.'],
+      }),
+    },
+    async ({ call }) => {
+      const doctor = await call("codex_doctor", {});
+      assert.match(doctor.content[0].text, /Auth: Not configured/);
+      assert.doesNotMatch(doctor.content[0].text, /Auth: Configured/);
+      assert.match(doctor.content[0].text, /CUSTOM_API_KEY/);
+    }
+  );
+});
+
 test("tools/list filters app-only tools by client capability", async () => {
   const uiInit = { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } } };
   const plainInit = { protocolVersion: "2025-11-25", capabilities: {} };
-  // UI client -> 33
+  // UI client -> 35
   await withToolFixture(async ({ server }) => {
     await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: uiInit });
     const { result } = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(result.tools.length, 33);
+    assert.equal(result.tools.length, 35);
   });
   // Non-UI client -> 19, filtered set == app-only set
   await withToolFixture(async ({ server }) => {
@@ -132,16 +159,16 @@ test("tools/list filters app-only tools by client capability", async () => {
     const listedNames = new Set(listed.map((t) => t.name));
     const hidden = all.filter((t) => !listedNames.has(t.name)).map((t) => t.name).sort();
     assert.deepEqual(hidden, all.filter(isAppOnlyTool).map((t) => t.name).sort());
-    assert.equal(hidden.length, 14);
+    assert.equal(hidden.length, 16);
     // tools/call is not filtered
     const call = await server.handleMessage({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "codex_ui_snapshot", arguments: {} } });
     assert.ok(!(call.error && /Unknown tool/.test(call.error.message)));
   });
-  // Non-UI + exposeAll env -> 33
+  // Non-UI + exposeAll env -> 35
   await withToolFixture({ env: { CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS: "1" } }, async ({ server }) => {
     await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: plainInit });
     const { result } = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(result.tools.length, 33);
+    assert.equal(result.tools.length, 35);
   });
   // No initialize -> treated as non-UI -> 19
   await withToolFixture({ env: {} }, async ({ server }) => {
@@ -150,30 +177,47 @@ test("tools/list filters app-only tools by client capability", async () => {
   });
 });
 
-test("tools/list preserves invariants (33 tools, 191 params, exact openWorld/destructive sets, TDQS sections) and matches readable tool-schema snapshot", async () => {
+test("DSH current MCP protocol request negotiates the supported fallback and core tool list", async () => {
+  await withToolFixture(async ({ server }) => {
+    const init = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2026-07-28", capabilities: {} },
+    });
+    assert.equal(init.result.protocolVersion, "2025-03-26");
+    const tools = (await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" })).result.tools;
+    assert.equal(tools.length, 19);
+    assert.ok(tools.some((tool) => tool.name === "codex_dispatch"));
+    assert.ok(tools.some((tool) => tool.name === "codex_set_collab_mode"));
+    assert.ok(tools.every((tool) => !isAppOnlyTool(tool)));
+  });
+});
+
+test("tools/list preserves invariants (35 tools, 199 params, exact openWorld/destructive sets, TDQS sections) and matches readable tool-schema snapshot", async () => {
   await withToolFixture(async ({ server }) => {
     await server.handleMessage({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } } } });
     const { result: { tools } } = await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const structuredTargets = new Set([
       "codex_cancel", "codex_fork", "codex_list_models", "codex_sync_context", "codex_list_tasks",
-      "codex_open_status", "codex_review", "codex_rework", "codex_ui_providers", "codex_ui_rework",
+      "codex_open_status", "codex_review", "codex_rework", "codex_ui_dsh_setup", "codex_ui_providers", "codex_ui_rework",
       "codex_ui_session", "codex_ui_set_provider", "codex_wait",
     ]);
     const expectedOpenWorld = [
       "codex_ask", "codex_dispatch", "codex_fork", "codex_list_models", "codex_resume",
-      "codex_review", "codex_rework", "codex_ui_models", "codex_ui_providers", "codex_ui_quota", "codex_ui_rework",
+      "codex_review", "codex_rework", "codex_ui_check_updates", "codex_ui_dsh_setup", "codex_ui_models", "codex_ui_providers", "codex_ui_quota", "codex_ui_rework",
     ];
     const expectedDestructive = [
       "codex_cancel", "codex_dispatch", "codex_fork", "codex_manage_threads", "codex_resume",
       "codex_rework", "codex_sync_context", "codex_ui_cancel_task", "codex_ui_clear_finished",
-      "codex_ui_clear_telemetry", "codex_ui_providers", "codex_ui_rework", "codex_ui_session", "codex_ui_threads",
+      "codex_ui_clear_telemetry", "codex_ui_dsh_setup", "codex_ui_providers", "codex_ui_rework", "codex_ui_session", "codex_ui_threads",
     ];
 
-    assert.equal(tools.length, 33);
-    assert.equal(tools.flatMap((tool) => Object.keys(tool.inputSchema.properties)).length, 191);
+    assert.equal(tools.length, 35);
+    assert.equal(tools.flatMap((tool) => Object.keys(tool.inputSchema.properties)).length, 199);
     assert.deepEqual(tools.filter((tool) => tool.annotations.openWorldHint).map((t) => t.name).sort(), expectedOpenWorld);
     assert.deepEqual(tools.filter((tool) => tool.annotations.destructiveHint).map((t) => t.name).sort(), expectedDestructive);
-    assert.equal(tools.filter((tool) => tool.annotations.title).length, 33);
+    assert.equal(tools.filter((tool) => tool.annotations.title).length, 35);
 
     /** @type {Record<string, Record<string, any>>} */
     const actualSnapshot = {};
@@ -331,6 +375,61 @@ test("MCP server supports codex_rework, codex_ui_rework, serviceTier validation/
     assert.equal(res.content[0].text, "rework_dispatched");
     assert.ok(res.structuredContent.selectedTaskId);
     assert.match(res.structuredContent.snapshotWarning, /snapshot health failure/);
+  });
+});
+
+test("codex_ui_update_settings controls periodic checks and codex_ui_check_updates forces a refresh", async () => {
+  let fetchCalls = 0;
+  await withToolFixture({
+    updateFetchFn: async () => {
+      fetchCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          tag_name: "v9.8.7",
+          html_url: "https://github.com/xiangsi-max/antigravity-codex-conductor/releases/tag/v9.8.7",
+          name: "v9.8.7",
+          published_at: "2026-12-15T00:00:00Z",
+        }),
+      };
+    },
+  }, async ({ call, server }) => {
+    assert.equal(server.store.getSettings().updateCheckIntervalHours, 6);
+
+    const disabled = await call("codex_ui_update_settings", { updateCheckIntervalHours: 0 });
+    assert.equal(disabled.isError, undefined);
+    assert.equal(disabled.structuredContent.settings.updateCheckIntervalHours, 0);
+    assert.equal(disabled.structuredContent.updateCheck.intervalHours, 0);
+    assert.equal(disabled.structuredContent.updateCheck.autoCheckEnabled, false);
+    assert.equal(server.updateChecker.getCacheTtlMs(), Infinity);
+    assert.equal(fetchCalls, 0);
+
+    assert.equal(server.updateChecker.startAutoRefresh(), null);
+    assert.equal(server.updateChecker.autoRefreshTimer, null);
+    assert.equal(fetchCalls, 0);
+
+    const manual = await call("codex_ui_check_updates", { force: true });
+    assert.equal(manual.isError, undefined);
+    assert.equal(manual.content[0].text, "update_checked");
+    assert.equal(manual.structuredContent.updateCheck.latestVersion, "9.8.7");
+    assert.equal(manual.structuredContent.updateCheck.updateAvailable, true);
+    assert.equal(manual.structuredContent.updateCheck.fromCache, false);
+    assert.equal(manual.structuredContent.settings.updateCheckIntervalHours, 0);
+    assert.equal(fetchCalls, 1);
+
+    const manualDefaultForce = await call("codex_ui_check_updates", {});
+    assert.equal(manualDefaultForce.structuredContent.updateCheck.latestVersion, "9.8.7");
+    assert.equal(fetchCalls, 2);
+
+    const enabled = await call("codex_ui_update_settings", { updateCheckIntervalHours: 2 });
+    assert.equal(enabled.isError, undefined);
+    assert.equal(enabled.structuredContent.settings.updateCheckIntervalHours, 2);
+    assert.equal(enabled.structuredContent.updateCheck.intervalHours, 2);
+    assert.equal(enabled.structuredContent.updateCheck.autoCheckEnabled, true);
+    assert.equal(server.updateChecker.getCacheTtlMs(), 2 * 60 * 60 * 1000);
+    assert.ok(server.updateChecker.autoRefreshTimer);
+    assert.equal(fetchCalls, 2);
   });
 });
 
@@ -666,26 +765,26 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       "codex_set_collab_mode", "codex_list_models", "codex_manage_threads", "codex_set_model",
       "codex_sync_context", "codex_open_status", "codex_open_console", "codex_ui_snapshot",
       "codex_ui_cancel_task", "codex_ui_clear_finished", "codex_ui_set_provider", "codex_ui_set_collab_mode",
-      "codex_ui_update_settings", "codex_ui_clear_telemetry", "codex_ui_quota", "codex_ui_models",
-      "codex_ui_providers", "codex_ui_threads", "codex_ui_set_model", "codex_ui_rework", "codex_ui_session",
+      "codex_ui_update_settings", "codex_ui_check_updates", "codex_ui_clear_telemetry", "codex_ui_quota", "codex_ui_models",
+      "codex_ui_providers", "codex_ui_threads", "codex_ui_set_model", "codex_ui_rework", "codex_ui_session", "codex_ui_dsh_setup",
     ];
     const networked = new Set([
       "codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review", "codex_rework",
-      "codex_list_models", "codex_ui_models", "codex_ui_quota", "codex_ui_providers", "codex_ui_rework",
+      "codex_list_models", "codex_ui_check_updates", "codex_ui_dsh_setup", "codex_ui_models", "codex_ui_quota", "codex_ui_providers", "codex_ui_rework",
     ]);
     const destructive = new Set([
       "codex_dispatch", "codex_resume", "codex_fork", "codex_rework", "codex_cancel", "codex_manage_threads",
       "codex_sync_context", "codex_ui_cancel_task", "codex_ui_clear_finished", "codex_ui_clear_telemetry",
-      "codex_ui_providers", "codex_ui_threads", "codex_ui_rework", "codex_ui_session",
+      "codex_ui_dsh_setup", "codex_ui_providers", "codex_ui_threads", "codex_ui_rework", "codex_ui_session",
     ]);
     const readOnly = new Set([
       "codex_doctor", "codex_ask", "codex_wait", "codex_review", "codex_status", "codex_list_tasks",
       "codex_list_models", "codex_open_status", "codex_open_console", "codex_ui_snapshot",
-      "codex_ui_quota", "codex_ui_models",
+      "codex_ui_check_updates", "codex_ui_quota", "codex_ui_models",
     ]);
     const nonIdempotent = new Set([
       "codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review", "codex_rework",
-      "codex_manage_threads", "codex_sync_context", "codex_ui_providers", "codex_ui_threads",
+      "codex_manage_threads", "codex_sync_context", "codex_ui_dsh_setup", "codex_ui_providers", "codex_ui_threads",
       "codex_ui_rework", "codex_ui_session",
     ]);
     assert.deepEqual(tools.map((tool) => tool.name).sort(), expectedNames.sort());
@@ -708,7 +807,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
         parameterCount++;
       }
     }
-    assert.equal(parameterCount, 191);
+    assert.equal(parameterCount, 199);
     const properties = (name) => tools.find((tool) => tool.name === name).inputSchema.properties;
     for (const name of ["codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review", "codex_rework"]) {
       assert.equal(properties(name).reasoningEffort.type, "string", name);
@@ -721,6 +820,10 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
     assert.equal(properties("codex_ui_set_model").reasoningEffort.enum, undefined);
     assert.equal(properties("codex_ui_update_settings").preferredReasoningEffort.type, "string");
     assert.equal(properties("codex_ui_update_settings").preferredReasoningEffort.enum, undefined);
+    assert.equal(properties("codex_ui_update_settings").updateCheckIntervalHours.type, "integer");
+    assert.equal(properties("codex_ui_update_settings").updateCheckIntervalHours.minimum, 0);
+    assert.equal(properties("codex_ui_update_settings").updateCheckIntervalHours.maximum, 168);
+    assert.equal(properties("codex_ui_check_updates").force.type, "boolean");
     assert.equal(isOpenWorldHintEnabled({}), true);
     for (const value of ["0", "false", "no", " NO ", " False "]) {
       assert.equal(isOpenWorldHintEnabled({ CODEX_OPEN_WORLD_HINT: value }), false);
@@ -732,7 +835,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
     try {
       await localServer.handleMessage({ jsonrpc: "2.0", id: 3, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } } } });
       const localList = await localServer.handleMessage({ jsonrpc: "2.0", id: 4, method: "tools/list" });
-      assert.equal(localList.result.tools.length, 33);
+      assert.equal(localList.result.tools.length, 35);
       for (const tool of localList.result.tools) {
         assert.equal(tool.annotations.openWorldHint, false, tool.name);
       }
@@ -1139,6 +1242,32 @@ test("Stdio server supports Content-Length LSP framing", async () => {
   }
 });
 
+test("Stdio server rejects oversized Content-Length frames without waiting for the declared body", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-lsp-limit-"));
+  const proc = spawn(process.execPath, [SERVER_PATH, "--data-dir=" + tmpDir], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK: "1" },
+    windowsHide: true,
+  });
+  let stderr = "";
+  proc.stderr.setEncoding("utf8");
+  proc.stderr.on("data", (chunk) => { stderr += chunk; });
+
+  try {
+    const exitCode = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("oversized frame was not rejected")), 5000);
+      proc.once("error", (err) => { clearTimeout(timer); reject(err); });
+      proc.once("exit", (code) => { clearTimeout(timer); resolve(code); });
+      proc.stdin.end("Content-Length: 16777217\r\n\r\n");
+    });
+    assert.equal(exitCode, 0);
+    assert.match(stderr, /input rejected.*Content-Length exceeds/i);
+  } finally {
+    if (!proc.killed && proc.exitCode === null) proc.kill();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("CLI --doctor --json exits cleanly and reports package version diagnostics with safetyAudit and updateCheck", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-cli-doc-"));
   const shimPath =
@@ -1182,6 +1311,12 @@ test("CLI --doctor --json exits cleanly and reports package version diagnostics 
     assert.equal("localOnlyStorage" in parsed.safetyAudit, false);
     assert.equal(parsed.pluginChecks.uiBuildOk, true);
     assert.equal(parsed.pluginChecks.dualEngineReady, true);
+    fs.writeFileSync(path.join(tmpDir, "data", "state.json"), "[]", "utf8");
+    const text = execFileSync(process.execPath, [SERVER_PATH, "--doctor", `--data-dir=${path.join(tmpDir, "data")}`], {
+      encoding: "utf8", windowsHide: true,
+      env: { ...process.env, CODEX_PATH: shimPath, CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK: "1" },
+    });
+    assert.match(text, /State file could not be loaded: EINVALIDSTATE: state\.json must contain a JSON object\./);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -1552,5 +1687,146 @@ test("MCP external provider CLI opt-in gates model defaults, model metadata and 
     assert.equal(store.getSettings().preferredModelExternal, false);
     assert.equal(store.getSettings().fastModel, null);
     assert.equal(store.getSettings().fastModelExternal, false);
+  });
+});
+
+for (const [label, header] of [
+  ["malformed", "Content-Length: 42garbage\r\n\r\n"],
+  ["duplicate", "Content-Length: 42\r\nContent-Length: 42\r\n\r\n"],
+]) {
+  test(`Stdio server rejects ${label} Content-Length immediately without a body or EOF`, async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-lsp-invalid-"));
+    const proc = spawn(process.execPath, [SERVER_PATH, "--data-dir=" + tmpDir], {
+      stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+      env: { ...process.env, CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK: "1" },
+    });
+    let stderr = "";
+    proc.stderr.setEncoding("utf8");
+    proc.stderr.on("data", (chunk) => { stderr += chunk; });
+    try {
+      const exit = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("invalid frame was not rejected immediately")), 5000);
+        proc.once("error", (err) => { clearTimeout(timer); reject(err); });
+        proc.once("exit", (code) => { clearTimeout(timer); resolve(code); });
+      });
+      proc.stdin.write(header);
+      assert.equal(await exit, 0);
+      assert.match(stderr, /input rejected.*Content-Length/i);
+    } finally {
+      if (proc.exitCode === null) proc.kill();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+}
+
+test("Stdio server accepts leading blank lines and LF headers before a body containing CRLF separators", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-lsp-lf-"));
+  const proc = spawn(process.execPath, [SERVER_PATH, "--data-dir=" + tmpDir], {
+    stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+    env: { ...process.env, CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK: "1" },
+  });
+  try {
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 177, method: "initialize", params: { protocolVersion: "2025-03-26" } }) + "\r\n\r\n";
+    const response = new Promise((resolve, reject) => {
+      let buffer = Buffer.alloc(0);
+      const timer = setTimeout(() => reject(new Error("LF header framing timeout")), 5000);
+      proc.once("error", (err) => { clearTimeout(timer); reject(err); });
+      proc.stdout.on("data", (chunk) => {
+        buffer = Buffer.concat([buffer, chunk]);
+        const end = buffer.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        const length = Number(buffer.subarray(0, end).toString().match(/Content-Length: (\d+)/i)?.[1]);
+        if (buffer.length < end + 4 + length) return;
+        clearTimeout(timer);
+        resolve(JSON.parse(buffer.subarray(end + 4, end + 4 + length)));
+      });
+    });
+    proc.stdin.write("\r\n\nContent-Length: " + Buffer.byteLength(body) + "\n\n" + body);
+    const result = await response;
+    assert.equal(result.id, 177);
+    assert.equal(result.result.serverInfo.name, "codex-conductor");
+  } finally {
+    const exited = new Promise((resolve) => proc.once("exit", resolve));
+    proc.kill();
+    await exited;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("codex_ui_dsh_setup validates arguments and delegates inspect/install/uninstall cleanly", async () => {
+  const calls = [];
+  const mockStatus = {
+    dshInstalled: true,
+    dshVersion: "0.3.0-rc.2",
+    dshHome: "/tmp/mock-dsh",
+    profiles: [{ name: "tui", status: "unconfigured", hasManagedBlock: false }],
+    defaultLaunchMode: "local",
+    localLaunchAvailable: true,
+  };
+  const mockDshSetup = {
+    async inspect(args) {
+      calls.push(["inspect", args]);
+      return mockStatus;
+    },
+    async install(args) {
+      calls.push(["install", args]);
+      return {
+        ok: true,
+        partial: false,
+        collabEnabled: true,
+        collabUpdated: Boolean(args.enableCollabMode),
+        results: args.profiles.map((p) => ({ profile: p, ok: true, pluginAction: "installed", patchAction: "updated", verified: "passed" })),
+        status: { ...mockStatus, profiles: [{ name: "tui", status: "configured", hasManagedBlock: true }] },
+      };
+    },
+    async uninstall(args) {
+      calls.push(["uninstall", args]);
+      return {
+        ok: true,
+        partial: false,
+        results: args.profiles.map((p) => ({ profile: p, ok: true, patchAction: "removed" })),
+        status: mockStatus,
+      };
+    },
+  };
+
+  await withToolFixture({ dshSetup: mockDshSetup, env: { CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS: "1" } }, async ({ server, call }) => {
+    // Non-UI client must be blocked from invoking codex_ui_dsh_setup directly even when EXPOSE_ALL_TOOLS=1
+    await server.handleMessage({ jsonrpc: "2.0", id: 100, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {} } });
+    const blocked = await call("codex_ui_dsh_setup", { action: "inspect" });
+    assert.equal(blocked.isError, true);
+    assert.match(blocked.content[0].text, /app-only UI tool/i);
+
+    // UI client declaring io.modelcontextprotocol/ui is authorized
+    await server.handleMessage({ jsonrpc: "2.0", id: 101, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } } } });
+
+    const inspected = await call("codex_ui_dsh_setup", { action: "inspect", launchMode: "local" });
+    assert.equal(inspected.isError, undefined);
+    assert.equal(inspected.structuredContent.action, "inspect");
+    assert.equal(inspected.structuredContent.status.dshVersion, "0.3.0-rc.2");
+
+    const missingProfiles = await call("codex_ui_dsh_setup", { action: "install" });
+    assert.equal(missingProfiles.isError, true);
+    assert.match(missingProfiles.content[0].text, /profiles/);
+
+    const emptyUninstall = await call("codex_ui_dsh_setup", { action: "uninstall", profiles: [] });
+    assert.equal(emptyUninstall.isError, true);
+
+    const installed = await call("codex_ui_dsh_setup", {
+      action: "install",
+      profiles: ["desktop", "tui"],
+      launchMode: "local",
+      envKeys: ["OPENAI_API_KEY"],
+      enableCollabMode: true,
+    });
+    assert.equal(installed.isError, undefined);
+    assert.equal(installed.structuredContent.ok, true);
+    assert.equal(installed.structuredContent.collabUpdated, true);
+    assert.equal(installed.structuredContent.results.length, 2);
+
+    const removed = await call("codex_ui_dsh_setup", { action: "uninstall", profiles: ["tui"] });
+    assert.equal(removed.isError, undefined);
+    assert.equal(removed.structuredContent.results[0].patchAction, "removed");
+    assert.equal(calls.length, 3);
   });
 });

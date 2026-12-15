@@ -396,6 +396,11 @@ function createSnapshotHelpers(deps) {
   function formatUpdateVersionLine(uc) {
     if (!uc) return `v${version}`;
     if (uc.disabled) return `v${uc.currentVersion} (update check disabled)`;
+    if (uc.status === "error") {
+      return uc.latestVersion
+        ? `v${uc.currentVersion} (update check failed; cached latest: v${uc.latestVersion})`
+        : `v${uc.currentVersion} (update check failed)`;
+    }
     if (uc.updateAvailable && uc.latestVersion) {
       return `v${uc.currentVersion} -> v${uc.latestVersion} available (${uc.releaseUrl || ""})`;
     }

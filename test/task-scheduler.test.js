@@ -143,6 +143,34 @@ test("TaskScheduler serializes same-repo writers FIFO without consuming global s
   assert.equal(scheduler.activeSlotCount(), 0);
 });
 
+test("TaskScheduler removes a queued entry when its creation callback throws", async () => {
+  const scheduler = new TaskScheduler({ maxConcurrent: 1 });
+  const gate = deferred();
+  let promoted = false;
+  const firstTask = { taskId: "create-failure-holder", status: "running" };
+  await scheduler.schedule({
+    taskId: firstTask.taskId,
+    lockKey: "repo-create-failure",
+    onCreate: () => firstTask,
+    getTask: () => firstTask,
+    launch: () => ({ child: new EventEmitter(), run: () => gate.promise }),
+  });
+
+  await assert.rejects(scheduler.schedule({
+    taskId: "create-failure-queued",
+    lockKey: "repo-create-failure",
+    onCreate: () => { throw new Error("persist failed"); },
+    getTask: () => null,
+    launch: () => { promoted = true; return { child: new EventEmitter(), run: async () => {} }; },
+  }), /persist failed/);
+
+  gate.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(promoted, false);
+  assert.equal(scheduler.activeSlotCount(), 0);
+  assert.equal(scheduler._entries.has("create-failure-queued"), false);
+});
+
 test("TaskScheduler cancel during prepare or queue guarantees 0 launches, single finish event, and clean slot release (R03-A, R03-B)", async () => {
   const scheduler = new TaskScheduler({ maxConcurrent: 1 });
   const prepGate = deferred();

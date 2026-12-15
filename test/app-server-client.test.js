@@ -53,6 +53,319 @@ test("normalizeRateLimitsResponse normalizes 5h and 7d quota windows", () => {
   assert.equal(norm.resetCreditsAvailable, 3);
 });
 
+test("AppServerClient preserves UTF-8 characters split across stdout chunks", async () => {
+  const client = new AppServerClient();
+  let timer;
+  const response = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("fragmented response timed out")), 1000);
+    client.pending.set(1, { resolve, reject, timer });
+  });
+  const frame = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { label: "Codex 🚀 雪" } }) + "\n");
+  const emojiStart = frame.indexOf(Buffer.from("🚀"));
+  const splitAt = emojiStart + 1;
+
+  client._handleStdoutChunk(frame.subarray(0, splitAt));
+  client._handleStdoutChunk(frame.subarray(splitAt));
+
+  try {
+    assert.deepEqual(await response, { label: "Codex 🚀 雪" });
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+test("AppServerClient serializes a provider switch behind in-flight initialization", async () => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const initializationDeferreds = [];
+  const children = [];
+  const client = new AppServerClient({
+    resolver: () => ({
+      ok: true,
+      executable: "/fake/codex",
+      spawnCommand: "/fake/codex",
+      spawnPrefixArgs: [],
+      needsShellFallback: false,
+      source: "test-fake",
+    }),
+    spawnFn: () => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: null,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        kill() { this.killed = true; this.exitCode = 0; return true; },
+      });
+      children.push(child);
+      return child;
+    },
+  });
+  client._rpc = (method) => {
+    if (method !== "initialize") return Promise.resolve({});
+    return new Promise((resolve, reject) => initializationDeferreds.push({ resolve, reject }));
+  };
+
+  const staleStart = client._ensureStarted("provider-one");
+  const providerSwitchStart = client._ensureStarted("provider-two");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(children.length, 1, "only the first provider may initialize while its request is in flight");
+  const staleFailure = assert.rejects(staleStart, /stale provider initialization failed/);
+  initializationDeferreds[0].reject(new Error("stale provider initialization failed"));
+  await staleFailure;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(children.length, 2, "provider switch should start after the stale initialization settles");
+  const replacementChild = children[1];
+  client.stdoutBuf = "replacement-output";
+  children[0].stdout.write("stale-output\n");
+  assert.equal(client.stdoutBuf, "replacement-output", "stale stdout must not corrupt the replacement process parser");
+  initializationDeferreds[1].resolve({});
+
+  await providerSwitchStart;
+  assert.equal(client.proc, replacementChild);
+  assert.equal(client.activeProvider, "provider-two");
+  assert.equal(client.isRunning(), true);
+  assert.equal(replacementChild.killed, false);
+  await client.close();
+});
+
+test("AppServerClient keeps concurrent provider-sensitive model requests on their own connections", async () => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const spawnedProviders = [];
+  const modelRequests = [];
+  const client = new AppServerClient({
+    resolver: () => ({
+      ok: true,
+      executable: "/fake/codex",
+      spawnCommand: "/fake/codex",
+      spawnPrefixArgs: [],
+      needsShellFallback: false,
+      source: "test-fake",
+    }),
+    spawnFn: (_command, args) => {
+      const providerArg = args.find((arg) => arg.startsWith("model_provider="));
+      spawnedProviders.push(providerArg || null);
+      return Object.assign(new EventEmitter(), {
+        pid: null,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        kill() { this.killed = true; this.exitCode = 0; return true; },
+      });
+    },
+  });
+  client._rpc = async (method) => {
+    if (method === "initialize") return {};
+    modelRequests.push({ method, provider: client.activeProvider });
+    return { data: [{ id: `model-${client.activeProvider}`, isDefault: true }] };
+  };
+
+  const results = await Promise.all([
+    client.listModels({ provider: "provider-b", forceRefresh: true }),
+    client.listModels({ provider: "provider-c", forceRefresh: true }),
+    client.listModels({ provider: "provider-d", forceRefresh: true }),
+  ]);
+
+  assert.deepEqual(
+    results.map((result) => [result.ok, result.provider, result.models[0].id]),
+    [
+      [true, "provider-b", "model-provider-b"],
+      [true, "provider-c", "model-provider-c"],
+      [true, "provider-d", "model-provider-d"],
+    ]
+  );
+  assert.deepEqual(modelRequests, [
+    { method: "model/list", provider: "provider-b" },
+    { method: "model/list", provider: "provider-c" },
+    { method: "model/list", provider: "provider-d" },
+  ]);
+  assert.deepEqual(spawnedProviders, [
+    'model_provider="provider-b"',
+    'model_provider="provider-c"',
+    'model_provider="provider-d"',
+  ]);
+  assert.equal(client.activeProvider, "provider-d");
+  await client.close();
+});
+
+test("AppServerClient close prevents already queued operations from spawning a replacement process", async () => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const children = [];
+  const client = new AppServerClient({
+    resolver: () => ({
+      ok: true,
+      executable: "/fake/codex",
+      spawnCommand: "/fake/codex",
+      spawnPrefixArgs: [],
+      needsShellFallback: false,
+      source: "test-fake",
+    }),
+    spawnFn: () => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: null,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        kill() { this.killed = true; this.exitCode = 0; return true; },
+      });
+      children.push(child);
+      return child;
+    },
+  });
+
+  const first = client.listModels({ provider: "provider-a", forceRefresh: true });
+  const second = client.listModels({ provider: "provider-b", forceRefresh: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(children.length, 1);
+
+  await client.close();
+  const [firstResult, secondResult] = await Promise.all([first, second]);
+  assert.equal(firstResult.ok, false);
+  assert.match(firstResult.error, /closed/i);
+  assert.equal(secondResult.ok, false);
+  assert.match(secondResult.error, /closed before this queued operation started/i);
+  assert.equal(children.length, 1, "close must invalidate queued provider operations instead of spawning later");
+});
+
+function createFakeAppClient() {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const children = [];
+  const client = new AppServerClient({
+    resolver: () => ({ ok: true, spawnCommand: "/fake/codex", spawnPrefixArgs: [] }),
+    spawnFn: () => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+        exitCode: null, signalCode: null,
+        kill() { this.exitCode = 0; return true; },
+      });
+      children.push(child);
+      return child;
+    },
+  });
+  client._rpc = async () => ({});
+  return { client, children };
+}
+
+test("AppServerClient close during provider reset never spawns the replacement", async () => {
+  const { client, children } = createFakeAppClient();
+  await client._ensureStarted("provider-a");
+  let releaseReset;
+  let resetEntered;
+  const entered = new Promise((resolve) => { resetEntered = resolve; });
+  const held = new Promise((resolve) => { releaseReset = resolve; });
+  const closeNow = client._closeNow.bind(client);
+  client._closeNow = async (...args) => {
+    await closeNow(...args);
+    resetEntered();
+    await held;
+  };
+  const switching = client._ensureStarted("provider-b");
+  const rejected = assert.rejects(switching, /closed before this operation started/);
+  await entered;
+  client._closeNow = closeNow;
+  await client.close();
+  releaseReset();
+  await rejected;
+  assert.equal(children.length, 1, "provider B must never spawn after close during reset");
+  assert.equal(client.proc, null);
+});
+
+test("AppServerClient close during initialization rejects a late successful handshake", async () => {
+  const { client, children } = createFakeAppClient();
+  let releaseInitialization;
+  const held = new Promise((resolve) => { releaseInitialization = resolve; });
+  client._rpc = () => held;
+  client._sendLine = () => {};
+  const starting = client._ensureStarted("provider-a");
+  const rejected = assert.rejects(starting, /closed before this operation started/);
+  await new Promise((resolve) => setImmediate(resolve));
+  await client.close();
+  releaseInitialization({});
+  await rejected;
+  assert.equal(children.length, 1);
+  assert.equal(children[0].exitCode, 0);
+  assert.equal(client.proc, null);
+});
+
+for (const [method, rpcMethod] of [["listModels", "model/list"], ["readRateLimits", "account/rateLimits/read"]]) {
+  test(`AppServerClient concurrent cold ${method} calls share one RPC and timestamp its completion`, async () => {
+    const { client } = createFakeAppClient();
+    let clock = 1000;
+    client.now = () => clock;
+    let calls = 0;
+    client._rpc = async (name) => {
+      if (name === "initialize") return {};
+      assert.equal(name, rpcMethod);
+      calls += 1;
+      await new Promise((resolve) => setImmediate(resolve));
+      clock = 3000;
+      return { data: [{ id: "test-model" }] };
+    };
+    try {
+      const results = await Promise.all(Array.from({ length: 3 }, () => client[method]({ provider: "p" })));
+      assert.equal(calls, 1);
+      assert.equal(results[0].ok, true);
+      assert.strictEqual(results[0], results[1]);
+      assert.strictEqual(results[1], results[2]);
+      assert.equal(results[0].cachedAt, new Date(3000).toISOString());
+    } finally {
+      await client.close();
+    }
+  });
+}
+
+test("AppServerClient archiveThread keeps the provider selected when it was queued", async () => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  let configuredProvider = "provider-a";
+  const client = new AppServerClient({
+    getProvider: () => configuredProvider,
+    resolver: () => ({
+      ok: true,
+      executable: "/fake/codex",
+      spawnCommand: "/fake/codex",
+      spawnPrefixArgs: [],
+      needsShellFallback: false,
+      source: "test-fake",
+    }),
+    spawnFn: () =>
+      Object.assign(new EventEmitter(), {
+        pid: null,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        kill() { this.killed = true; this.exitCode = 0; return true; },
+      }),
+  });
+  const archiveProviders = [];
+  client._rpc = async (method) => {
+    if (method === "initialize") return {};
+    if (method === "thread/archive") archiveProviders.push(client.activeProvider);
+    return {};
+  };
+
+  const archivePromise = client.archiveThread("thread-1");
+  configuredProvider = "provider-b";
+  await archivePromise;
+  assert.deepEqual(archiveProviders, ["provider-a"]);
+  assert.equal(client.activeProvider, "provider-a");
+  await client.close();
+});
+
 test("AppServerClient performs handshake, caches model/list, reads quota, manages threads, and resets", async () => {
   const { client, setProvider } = createMockAppClient();
   try {
@@ -351,4 +664,65 @@ test("AppServerClient.close falls back to direct child.kill and logs diagnostic 
   await client.close();
   assert.equal(killSignal, "SIGKILL", "must fall back to direct child.kill when taskkill fails");
   assert.match(client.getStderrTail(2000), /taskkill failed for pid 77777.*Access is denied/i);
+});
+
+test("AppServerClient keys _modelsCache by provider and rejects invalid readRateLimits provider names", async () => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const children = [];
+  const client = new AppServerClient({
+    resolver: () => ({
+      ok: true,
+      executable: "/fake/codex",
+      spawnCommand: "/fake/codex",
+      spawnPrefixArgs: [],
+      needsShellFallback: false,
+      source: "test-fake",
+    }),
+    spawnFn: () => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: null,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        kill() { this.killed = true; this.exitCode = 0; return true; },
+      });
+      children.push(child);
+      return child;
+    },
+  });
+  let failProviderB = true;
+  client._rpc = async (method) => {
+    if (method === "initialize") return {};
+    if (method === "model/list") {
+      if (client.activeProvider === "provider-b" && failProviderB) {
+        throw new Error("provider-b model/list failed");
+      }
+      return { data: [{ id: `model-${client.activeProvider}`, isDefault: true }] };
+    }
+    return {};
+  };
+
+  const resA = await client.listModels({ provider: "provider-a" });
+  assert.equal(resA.ok, true);
+  assert.equal(resA.models[0].id, "model-provider-a");
+
+  // Simulate provider-a exiting unexpectedly (leaving _modelsCache populated for provider-a)
+  children[0].emit("exit", 1);
+  // Late stderr arriving right after exit (before close/replacement) is still captured
+  children[0].stderr.write("late-stderr-after-exit\n");
+  assert.match(client.getStderrTail(200), /late-stderr-after-exit/);
+
+  const resBFail = await client.listModels({ provider: "provider-b" });
+  assert.equal(resBFail.ok, false);
+  const resBSecond = await client.listModels({ provider: "provider-b" });
+  assert.equal(resBSecond.ok, false, "provider-b must never inherit provider-a cached models");
+
+  const badRate = await client.readRateLimits({ provider: "bad auth" });
+  assert.equal(badRate.ok, false, "invalid provider name containing 'auth' must not degrade as ok:true");
+  assert.equal(client._quotaCache, null);
+  await client.close();
 });

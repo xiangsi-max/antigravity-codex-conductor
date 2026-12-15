@@ -148,10 +148,10 @@
 ```mermaid
 flowchart LR
   U[用户] --> AGY[Antigravity 总控]
-  AGY -->|MCP stdio · 33 个工具| MCP[Codex Conductor MCP Server]
+  AGY -->|MCP stdio · 35 个工具| MCP[Codex Conductor MCP Server]
   MCP <-->|共享简报 + 多实例文件锁| SESS[TaskStore + SharedSessionStore]
   MCP <-->|常驻 JSON-RPC| APP[codex app-server --stdio]
-  APP -->|5h/周额度 · 模型矩阵 · 速度档位| UI[状态侧边栏 + 5 标签控制台]
+  APP -->|5h/周额度 · 模型矩阵 · 速度档位| UI[状态侧边栏 + 6 标签控制台]
   MCP -->|同仓写锁 或 --worktree + 返工| EXEC[codex exec --json Worker]
   MCP -->|快问分层路由 / provider/model| EXT[DeepSeek / OpenRouter / Ollama]
   EXEC -->|严格结构化评审 + Diff 快照| AUD[覆盖率门禁 + 分离口径统计]
@@ -212,14 +212,14 @@ node src/server.js --doctor
 
 ---
 
-## MCP 工具与界面一览（共 33 个工具）
+## MCP 工具与界面一览（共 35 个工具）
 
 ### 模型可调用工具（19 个）
 | 工具名 | 作用 |
 | :--- | :--- |
 | `codex_doctor` | 全面体检 Codex 二进制、双引擎能力、`safetyAudit` 合规核验、缓存版本更新对比、Git、鉴权、中转延迟与设置 |
 | `codex_set_collab_mode` | 开启或关闭「双 Agent 协作模式」（关闭即 Antigravity 单兵模式） |
-| `codex_set_provider` | 切换持久化的默认 Codex `model_provider`（如 `magpie`、`custom` 或 `auto` 跟随 CC Switch） |
+| `codex_set_provider` | 切换持久化的默认 Codex `model_provider`（如 `magpie`、`custom` 或 `auto` 沿用 Codex CLI 配置） |
 | `codex_set_model` | 一键切换并持久化默认 Codex `model`、省额 `fastModel`、`reasoningEffort` 与 `serviceTier` 速度档位 |
 | `codex_sync_context` | 在 Antigravity 与 Codex 间同步共享 `goal`、决策 `decisions` 与约束 `constraints` |
 | `codex_list_models` | 合并枚举 Codex `app-server` 模型（含可用 `serviceTiers`）与已启用的外部模型（如 `deepseek/deepseek-reasoner`） |
@@ -235,12 +235,12 @@ node src/server.js --doctor
 | `codex_cancel` | 终止运行中的 Codex 进程树 |
 | `codex_manage_threads` | 列出 `app-server` 持久化线程与本地会话、归档线程、清理指定项目历史或重启 `app-server` |
 | `codex_open_status` | 打开极简右侧实时 **Codex 状态栏**（`ui://codex-conductor/sidebar.html`） |
-| `codex_open_console` | 打开 5 标签页 **Codex Conductor 全局控制台**（`ui://codex-conductor/console.html`） |
+| `codex_open_console` | 打开 6 标签页 **Codex Conductor 全局控制台**（`ui://codex-conductor/console.html`） |
 
-### 控制台专用工具（14 个，`visibility: ["app"]`，零 Token 消耗）
-> 从 `v0.9.0` 起，这 14 个工具只对声明了 `io.modelcontextprotocol/ui` 扩展的客户端列出。不支持 UI 的客户端只拿到 19 个核心工具（`tools/list` 为 45,723 字节，对比 `v0.8.0` 基线 76,774 字节减少 40.4%；UI 客户端为 71,389 字节 / 33 工具）。设置 `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` 可对所有客户端列出全部 33 个。
+### 控制台专用工具（16 个，`visibility: ["app"]`，零 Token 消耗）
+> 从 `v0.9.0` 起，这 16 个工具只对声明了 `io.modelcontextprotocol/ui` 扩展的客户端列出。不支持 UI 的客户端只拿到 19 个核心工具（`tools/list` 为 45,723 字节，对比 `v0.8.0` 基线 76,774 字节减少 40.4%；UI 客户端为 76,041 字节 / 35 工具）。设置 `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` 可对所有客户端列出全部 35 个。
 
-- `codex_ui_snapshot`、`codex_ui_cancel_task`、`codex_ui_clear_finished`、`codex_ui_set_provider`、`codex_ui_set_collab_mode`、`codex_ui_set_model`、`codex_ui_rework`、`codex_ui_session`、`codex_ui_update_settings`、`codex_ui_clear_telemetry`、`codex_ui_quota`、`codex_ui_models`、`codex_ui_providers`、`codex_ui_threads`
+- `codex_ui_snapshot`、`codex_ui_cancel_task`、`codex_ui_clear_finished`、`codex_ui_set_provider`、`codex_ui_set_collab_mode`、`codex_ui_set_model`、`codex_ui_rework`、`codex_ui_session`、`codex_ui_update_settings`、`codex_ui_check_updates`、`codex_ui_clear_telemetry`、`codex_ui_quota`、`codex_ui_models`、`codex_ui_providers`、`codex_ui_threads`、`codex_ui_dsh_setup`
 
 ---
 
@@ -253,9 +253,9 @@ node src/server.js --doctor
 | `CODEX_EPHEMERAL` | `0` | 设为 `1` 时默认传递 `--ephemeral` |
 | `CODEX_TELEMETRY` | `1` | 设为 `0` 时关闭 `<dataDir>/telemetry.jsonl`（`PLUGIN_DATA/telemetry.jsonl`）本地统计 |
 | `CODEX_TELEMETRY_CONTENT` | `1` | 设为 `0` 时从本地统计日志中脱敏任务标题 |
-| `CODEX_OPEN_WORLD_HINT` | `1` | 11 个联网/外部调用工具默认声明 `openWorldHint: true`；设为 `0` / `false` / `no` 可在严格沙箱客户端下强制全部声明为 `false` |
-| `CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK` | `0` | 设为 `1`、`true`、`yes` 或 `on` 可彻底关闭 6 小时缓存的 GitHub Releases 静默更新检查 |
-| `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS` | `0` | 设为 `1`（或 `true` / `yes`）时，对未声明 MCP Apps UI 扩展的客户端也列出全部 33 个工具（供 Glama 等目录/检查器使用）；默认非 UI 客户端只拿到 19 个核心工具 |
+| `CODEX_OPEN_WORLD_HINT` | `1` | 13 个联网/外部调用工具默认声明 `openWorldHint: true`；设为 `0` / `false` / `no` 可在严格沙箱客户端下强制全部声明为 `false` |
+| `CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK` | `0` | 设为 `1`、`true`、`yes` 或 `on` 可彻底关闭自动与手动 GitHub Releases 更新检查（默认可在控制台设置 `0–168` 小时定时检查，默认 `6` 小时） |
+| `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS` | `0` | 设为 `1`（或 `true` / `yes`）时，对未声明 MCP Apps UI 扩展的客户端也列出全部 35 个工具（供 Glama 等目录/检查器使用）；默认非 UI 客户端只拿到 19 个核心工具 |
 | `CODEX_CONDUCTOR_SAVE_DELAY_MS` | `400` | 非终态 `state.json` 写合并定长窗口（毫秒）；终态立即落盘；设为 `0` 回滚为每次 `putTask` 同步写 |
 | `CODEX_CONDUCTOR_LOG_MAX_BYTES` | `2097152` (2 MB) | 单任务日志（`events.jsonl` / `stderr.log`）轮转至 `.1` 前的字节上限 |
 | `CODEX_CONDUCTOR_SAVE_DIFF_SNAPSHOTS` | `0` | 设为 `1`/`true`/`yes`/`on` 时，在任务完成释放写锁前落盘 32 KiB 上限的 Diff 快照（`tasks/<taskId>/diff-snapshot.json`）；优先级高于 `settings.saveDiffSnapshots` |
@@ -266,7 +266,7 @@ node src/server.js --doctor
 
 **和直接用 Codex CLI 有什么区别？**
 
-Codex Conductor 是原生 Antigravity MCP 插件，提供 33 个工具、`hooks.json` 中的协作开关，以及 MCP App 侧栏和五标签页控制台。在此基础上，它通过 `SharedSessionStore` 和热线程自动恢复提供按工作区共享的目标、决策与约束简报，支持并行 `--worktree` worker 与同仓原地写任务的写锁串行化，执行 Git Delta 前后审计，提供结构化跨模型 `codex_review`、一键验收返工（`codex_rework` + `codex_ui_rework`）、模型感知 `service_tier` 速度档位、界面一键切换模型与 provider，以及省额模式（Quota-Saver），包括 `fastModel`、热缓存复用、4,000 字符精简交接和零 Token 的 `visibility: ["app"]` 界面轮询。
+Codex Conductor 是原生 Antigravity MCP 插件，提供 35 个工具、`hooks.json` 中的协作开关，以及 MCP App 侧栏和六标签页控制台。在此基础上，它通过 `SharedSessionStore` 和热线程自动恢复提供按工作区共享的目标、决策与约束简报，支持并行 `--worktree` worker 与同仓原地写任务的写锁串行化，执行 Git Delta 前后审计，提供结构化跨模型 `codex_review`、一键验收返工（`codex_rework` + `codex_ui_rework`）、模型感知 `service_tier` 速度档位、界面一键切换模型与 provider、可配置定时间隔与手动触发的 GitHub Releases 更新检查、一键自动配置 DSH 接入，以及省额模式（Quota-Saver），包括 `fastModel`、热缓存复用、4,000 字符精简交接和零 Token 的 `visibility: ["app"]` 界面轮询。
 
 **需要什么账号或订阅？**
 
@@ -275,6 +275,8 @@ Codex Conductor 是原生 Antigravity MCP 插件，提供 33 个工具、`hooks.
 - 使用官方 `codex login` 登录 OpenAI/ChatGPT Codex 账号。通过 `codex app-server` 可读取官方 5 小时与每周额度。
 - 使用 `OPENAI_API_KEY` 或 `~/.codex/auth.json` 中的 OpenAI API Key 直接调用。
 - 在 `~/.codex/config.toml` 中配置第三方 relay 或自定义 `model_provider`，例如 Magpie、CC Switch 或其他 OpenAI 兼容 relay。这条路径不需要官方 Codex 账号。官方额度仪表盘需要官方认证。如果 relay 不支持 `--output-schema`，请使用 `codex_review(mode="uncommitted")` 或 `codex_dispatch(role="reviewer")`。此外，也可以在界面中为 `codex_ask` 配置 DeepSeek、OpenRouter、Ollama 等可选的 OpenAI 兼容外部端点。
+
+控制台会把「自动」显示为 Codex CLI 实际解析到的通道，例如未配置自定义 `model_provider` 时显示 `自动 → openai`。如果旧的 `config.toml` 仍选中某个自定义中转，可直接在控制台或侧栏选择 **OpenAI（官方内置）**，无需修改该文件，Conductor 后续启动 Codex 时会显式改用官方通道。
 
 **Windows 支持情况如何？**
 
@@ -293,6 +295,62 @@ Windows 是一等 CI 测试目标，与 `ubuntu-latest`、`macos-latest` 一起�
 适合同时使用 Antigravity 和 OpenAI Codex CLI 的开发者，无论使用官方账号、API Key，还是 Magpie、CC Switch 等 relay，并且需要共享工作区上下文、多 worker `--worktree` 委派、独立的跨模型审查和 IDE 内状态与控制台界面。
 
 如果你只想单独使用 Antigravity 或保持协作模式为 `OFF`，偏好在终端直接运行独立 Codex CLI 而不使用 MCP 编排，或者环境无法安装 Node.js `>= 20` 或 Codex CLI，就不适合使用本插件。
+
+---
+
+## 可选接入 DeepSeek Harness (DSH)
+
+本项目主要面向 Antigravity 用户，提供原生控制台、侧栏、协作开关和 MCP App 界面。也可以在 DSH 中通过官方 `@deepseek-ai/dsh-mcp-client` 使用同一 Codex Conductor 包。DSH 会启动独立的本地 MCP 服务进程，同一操作系统用户下可以共用 Codex CLI 安装和登录。
+
+**一键自动配置（推荐）：** 打开 Antigravity 控制台的 **「接入 DSH」** 标签页。Conductor 会自动检测本机 `dsh` 版本及已有 profile（如 `desktop`、`tui`、`web`、`acp`），支持单选或多选批量配置，默认像 Antigravity 一样直连本地已安装的 `node` + `src/server.js`（秒开、离线可用，也可在界面一键切换为 `npx -y antigravity-codex-conductor`），自动安装匹配版本的 `@deepseek-ai/dsh-mcp-client@<dsh-version>`，以受控标记块安全写入 `cordis.patch.yml`（写入前自动生成 `.bak-codex-conductor` 备份，完全保留现有 Magpie/通道配置），对非桌面端 profile 自动执行 `dsh --dump-config` 校验，并支持一键仅移除本插件受控配置块。
+
+**手动配置兜底：** 先在 DSH 使用的 profile 中安装 MCP 客户端。DSH 会校验客户端与运行时的兼容性，请将包版本与 `dsh --version` 的输出保持一致：
+
+```bash
+dsh --version
+dsh plugin --profile <profile> add @deepseek-ai/dsh-mcp-client@0.2.2-rc.5
+```
+
+DSH 运行时版本不同时，请替换示例中的 `0.2.2-rc.5`。已在 Windows 上验证这一版本组合。不指定版本的安装会解析到 npm 的 `latest` 标签，可能与已安装的 DSH 运行时不兼容。
+
+把下面配置添加到该 profile 的 `cordis.patch.yml`。未设置 `DSH_HOME` 时，profile 默认位于 `~/.dsh/profiles/<profile>`；设置了 `DSH_HOME` 时，使用 `$DSH_HOME/profiles/<profile>`：
+
+```yaml
+- insert:
+    - id: mcp-codex-conductor
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: codex_conductor
+        transport: stdio
+        command: npx
+        args: [-y, antigravity-codex-conductor]
+        cwd: .
+        toolCallTimeoutMs: 600000
+        startupTimeoutMs: 120000
+```
+
+`cwd: .` 表示使用启动 DSH 时所在的目录。请从项目工作区启动 DSH，或将 `.` 换成工作区的绝对路径。该目录也是 Codex 工具默认使用的工作目录。
+
+重启该 DSH profile 后，工具名会带 `mcp__codex_conductor__` 前缀。首次使用前调用 `mcp__codex_conductor__codex_set_collab_mode` 并设置 `enabled: true`。两端使用相同数据目录时，设置、协作模式和任务记录会共用。控制台的 DSH 接入页会读取当前 Conductor 数据目录，并在复制出的配置中自动加入带引号的 `--data-dir=...` 参数，Windows 路径和空格都会保持为单个 YAML 参数。手动配置时，可加入实际 Antigravity 数据路径，例如 `args: [-y, antigravity-codex-conductor, "--data-dir=C:/Users/name/App Data/codex-conductor-data"]`。不传此参数时，DSH 默认使用 `~/.gemini/codex-conductor-data`。
+
+DSH 启动 MCP 服务前会清除名称类似凭证的环境变量，包括 `OPENAI_API_KEY` 和自定义 provider 的 `env_key`。通过文件保存的 Codex CLI 登录（`~/.codex/auth.json` 与 `~/.codex/config.toml`）仍可在两个客户端间共用。如果你的 Codex 配置依赖环境变量，请只在该 MCP 条目的 `env` 中显式转发所需变量：
+
+```yaml
+        env:
+          OPENAI_API_KEY: !!js process.env.OPENAI_API_KEY
+```
+
+使用自定义 provider 时，请把 `OPENAI_API_KEY` 换成其配置的 `env_key` 名称。`startupTimeoutMs: 120000` 已由实测的 `0.2.2-rc.5` 客户端支持；如果改用不接受该字段的旧客户端，请删除这一行。
+
+Codex CLI 会将自定义 provider 的 `env_key` 作为该通道的强制凭据入口。即使本机已有全局 ChatGPT 登录，只要该环境变量缺失，Doctor 也会报告当前 provider 未配置，因为 Codex 实际执行该请求时会直接拒绝。
+
+在 Windows 上，请确保 `npx` 在 `PATH` 中。如果 DSH 无法找到它，请将 `command` 设为 `npx.cmd` 的绝对路径。
+
+在本仓库的源码目录中进行测试时，请从目标项目工作区启动 DSH，或把 `command` 设为 `node` 并传入本仓库 `src/server.js` 的绝对路径。npm 在插件仓库根目录可能优先匹配当前源码包，而不会下载已发布的 CLI。
+
+DSH 使用核心 MCP 工具，不显示 Antigravity 专属控制台与状态侧栏。要使用图形界面、额度面板、模型配置和 DSH 快速接入入口，请继续在 Antigravity 中打开 Codex Conductor 控制台。
+
+官方接入格式参见 [DSH MCP 客户端指南](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md)。
 
 ---
 

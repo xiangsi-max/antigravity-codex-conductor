@@ -16,8 +16,8 @@ Use this skill whenever Antigravity delegates implementation, refactoring, or de
 ## Preflight
 If this is the first Codex call in a session or an invocation fails:
 1. Call `codex_doctor` to verify local binary resolution, Git availability, and authentication (`custom` / `magpie` provider, `OPENAI_API_KEY`, or `codex login`), plus whether any local loopback relay port is listening.
-2. To switch between providers side-by-side (e.g. Magpie vs CC Switch channels) without editing `~/.codex/config.toml`, call `codex_set_provider(provider="<name>")` (or `"auto"` to follow `config.toml`), or pass `provider` per call.
-3. Optionally call `codex_open_status` (compact right-pane `Codex Status` card) for quick worker monitoring, or `codex_open_console` for the full 5-tab Analytics, Git Delta Diff, Providers, Threads, and Health dashboard.
+2. To switch between providers side-by-side (e.g. Magpie or CC Switch channels) without editing `~/.codex/config.toml`, call `codex_set_provider(provider="<name>")` (or `"auto"` to let Codex CLI use its normal configuration and authentication), or pass `provider` per call.
+3. Optionally call `codex_open_status` (compact right-pane `Codex Status` card) for quick worker monitoring, or `codex_open_console` for the full Console with Analytics, Git Delta Diff, Providers, Threads, Health, and DSH setup tabs.
 
 ### Mandatory Collaboration Gates
 When **Collaboration Mode is ON**, enforce three checkpoints so Antigravity never silently falls back to solo execution:

@@ -71,12 +71,36 @@ function parseConfigTomlCodexPath(tomlText) {
  * @param {string} rawVal
  * @returns {string}
  */
+function stripTomlCommentOutsideQuotes(rawLine) {
+  let quote = "";
+  let escaped = false;
+  for (let i = 0; i < rawLine.length; i += 1) {
+    const ch = rawLine[i];
+    if (quote) {
+      if (quote === '"' && escaped) {
+        escaped = false;
+      } else if (quote === '"' && ch === "\\") {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = "";
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "#") {
+      return rawLine.slice(0, i);
+    }
+  }
+  return rawLine;
+}
+
 function stripTomlQuotesAndComment(rawVal) {
-  const s = String(rawVal || "").trim();
+  const s = stripTomlCommentOutsideQuotes(String(rawVal || "")).trim();
   if (!s) return "";
-  const quoted = s.match(/^(['"])(.*?)\1(?:\s*#.*)?$/);
+  const quoted = s.match(/^(['"])(.*)\1$/);
   if (quoted) return quoted[2].trim();
-  return s.replace(/\s+#.*$/, "").trim();
+  return s;
 }
 
 /**
@@ -91,27 +115,32 @@ function stripTomlQuotesAndComment(rawVal) {
  *     hasBearerToken: boolean,
  *     envKeyName: string,
  *     hasAuthHeaders: boolean,
+ *     requiresOpenAiAuth: boolean,
+ *     requiresOpenAiAuthExplicit: boolean | null,
  *   }>
  * }}
  */
 function parseConfigTomlAuthSummary(tomlText) {
-  /** @type {Record<string, { hasBaseUrl: boolean, hasBearerToken: boolean, envKeyName: string, hasAuthHeaders: boolean, endpointType: "unknown" | "local-loopback" | "remote", localHost: string | null, localPort: number | null }>} */
-  const providers = {};
+  /** @type {Record<string, { hasBaseUrl: boolean, hasBearerToken: boolean, envKeyName: string, hasAuthHeaders: boolean, requiresOpenAiAuth: boolean, requiresOpenAiAuthExplicit: boolean | null, endpointType: "unknown" | "local-loopback" | "remote", localHost: string | null, localPort: number | null }>} */
+  const providers = Object.create(null);
   let activeProvider = "";
   let hasCustomBaseUrl = false;
 
   if (!tomlText || typeof tomlText !== "string") {
-    return { activeProvider, hasCustomBaseUrl, providers };
+    return { activeProvider, hasCustomBaseUrl, providers: {} };
   }
 
   let section = "";
   const ensureProvider = (name) => {
-    if (!providers[name]) {
+    if (!Object.prototype.hasOwnProperty.call(providers, name)) {
       providers[name] = {
         hasBaseUrl: false,
         hasBearerToken: false,
         envKeyName: "",
         hasAuthHeaders: false,
+        envHttpHeaderKeys: [],
+        requiresOpenAiAuth: false,
+        requiresOpenAiAuthExplicit: null,
         endpointType: "unknown",
         localHost: null,
         localPort: null,
@@ -121,8 +150,8 @@ function parseConfigTomlAuthSummary(tomlText) {
   };
 
   for (const rawLine of tomlText.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
+    const line = stripTomlCommentOutsideQuotes(rawLine).trim();
+    if (!line) continue;
 
     const secMatch = line.match(/^\[(.+)\]$/);
     if (secMatch) {
@@ -130,10 +159,11 @@ function parseConfigTomlAuthSummary(tomlText) {
       continue;
     }
 
-    const kvMatch = line.match(/^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/);
+    const kvMatch = line.match(/^(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\s*=\s*(.+)$/);
     if (!kvMatch) continue;
-    const key = kvMatch[1].trim();
-    const val = stripTomlQuotesAndComment(kvMatch[2]);
+    const key = (kvMatch[1] || kvMatch[2] || kvMatch[3] || "").trim();
+    const rawRhs = kvMatch[4].trim();
+    const val = stripTomlQuotesAndComment(rawRhs);
 
     if (!section) {
       if (key === "model_provider" && val) {
@@ -152,8 +182,24 @@ function parseConfigTomlAuthSummary(tomlText) {
     const subTable = providerMatch[4] || "";
     const entry = ensureProvider(providerName);
 
-    if (subTable === "http_headers" || subTable === "env_http_headers") {
+    if (subTable === "http_headers") {
       if (val) entry.hasAuthHeaders = true;
+      continue;
+    }
+    if (subTable === "env_http_headers") {
+      if (val) entry.envHttpHeaderKeys.push(val);
+      continue;
+    }
+
+    if (key === "http_headers" && /^\{[^}]*=[^}]*\}$/.test(rawRhs)) {
+      entry.hasAuthHeaders = true;
+      continue;
+    }
+    if (key === "env_http_headers" && /^\{[^}]*=[^}]*\}$/.test(rawRhs)) {
+      for (const m of rawRhs.matchAll(/=\s*(?:"([^"]+)"|'([^']+)')/g)) {
+        const envName = (m[1] || m[2] || "").trim();
+        if (envName) entry.envHttpHeaderKeys.push(envName);
+      }
       continue;
     }
 
@@ -178,28 +224,31 @@ function parseConfigTomlAuthSummary(tomlText) {
       entry.hasBearerToken = true;
     } else if (key === "env_key" && val) {
       entry.envKeyName = val;
+    } else if (key === "requires_openai_auth") {
+      entry.requiresOpenAiAuthExplicit = /^true$/i.test(val);
+      entry.requiresOpenAiAuth = entry.requiresOpenAiAuthExplicit;
     }
   }
 
-  return { activeProvider, hasCustomBaseUrl, providers };
+  return { activeProvider, hasCustomBaseUrl, providers: Object.fromEntries(Object.entries(providers)) };
 }
 
 /**
  * Inspect `~/.codex/auth.json` presence and readiness without ever exposing token or key values.
  * @param {string} authJsonPath
  * @param {{ existsSync?: (p: string) => boolean, readFileSync?: (p: string, enc: BufferEncoding) => string }} [opts]
- * @returns {{ exists: boolean, configured: boolean }}
+ * @returns {{ exists: boolean, configured: boolean, hasApiKey: boolean, hasTokens: boolean }}
  */
 function inspectAuthJsonSummary(authJsonPath, opts = {}) {
   const existsSync = opts.existsSync || fs.existsSync;
   const readFileSync = opts.readFileSync || ((p, enc) => fs.readFileSync(p, enc));
   if (!authJsonPath || !existsSync(authJsonPath)) {
-    return { exists: false, configured: false };
+    return { exists: false, configured: false, hasApiKey: false, hasTokens: false };
   }
   try {
     const parsed = JSON.parse(readFileSync(authJsonPath, "utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { exists: true, configured: false };
+      return { exists: true, configured: false, hasApiKey: false, hasTokens: false };
     }
     const hasOpenAiKey =
       typeof parsed.OPENAI_API_KEY === "string" && parsed.OPENAI_API_KEY.trim().length > 0;
@@ -208,12 +257,15 @@ function inspectAuthJsonSummary(authJsonPath, opts = {}) {
       Boolean(parsed.tokens) &&
       typeof parsed.tokens === "object" &&
       Object.keys(parsed.tokens).length > 0;
+    const hasStaticApiKey = Boolean(hasOpenAiKey || hasApiKey);
     return {
       exists: true,
-      configured: Boolean(hasOpenAiKey || hasApiKey || hasTokens),
+      configured: Boolean(hasStaticApiKey || hasTokens),
+      hasApiKey: hasStaticApiKey,
+      hasTokens,
     };
   } catch {
-    return { exists: true, configured: false };
+    return { exists: true, configured: false, hasApiKey: false, hasTokens: false };
   }
 }
 
@@ -564,6 +616,7 @@ function runShortCommand(command, args, opts = {}) {
  *   env?: Record<string, string | undefined>,
  *   execFileFn?: typeof execFile,
  *   resolver?: (opts?: any) => any,
+ *   preferredProvider?: string,
  * }} [opts]
  */
 async function inspectCodexHealth(opts = {}) {
@@ -574,7 +627,17 @@ async function inspectCodexHealth(opts = {}) {
   const readFileSync = opts.readFileSync || ((p, enc) => fs.readFileSync(p, enc));
   const binary = opts.resolver ? opts.resolver(opts) : resolveCodexBinary(opts);
   const execFn = opts.execFileFn || execFile;
-  const hasOpenAiApiKey = Boolean(env.OPENAI_API_KEY && String(env.OPENAI_API_KEY).trim().length > 0);
+  const hasEnvironmentValue = (name) => {
+    if (!name) return false;
+    if (Object.prototype.hasOwnProperty.call(env, name)) return Boolean(String(env[name] ?? "").trim());
+    if (platform === "win32") {
+      const wanted = String(name).toLowerCase();
+      const matched = Object.keys(env).find((key) => key.toLowerCase() === wanted);
+      return Boolean(matched && String(env[matched] ?? "").trim());
+    }
+    return false;
+  };
+  const hasOpenAiApiKey = hasEnvironmentValue("OPENAI_API_KEY");
 
   const codexHome = opts.codexHome || env.CODEX_HOME || path.join(homeDir, ".codex");
   const configTomlPath = path.join(codexHome, "config.toml");
@@ -589,36 +652,42 @@ async function inspectCodexHealth(opts = {}) {
     // Ignore unreadable config.toml
   }
   const authJson = inspectAuthJsonSummary(authJsonPath, { existsSync, readFileSync });
+  const getConfigProvider = (name) =>
+    name && Object.prototype.hasOwnProperty.call(configAuth.providers, name)
+      ? configAuth.providers[name]
+      : null;
 
   const activeName = configAuth.activeProvider;
-  const activeSection = activeName ? configAuth.providers[activeName] || null : null;
-  const envKeyPresent = Boolean(
-    activeSection &&
-      activeSection.envKeyName &&
-      env[activeSection.envKeyName] &&
-      String(env[activeSection.envKeyName]).trim().length > 0
-  );
-  const customProviderConfigured = Boolean(
-    activeName &&
-      activeSection &&
-      (activeSection.hasBearerToken ||
-        activeSection.hasAuthHeaders ||
-        envKeyPresent ||
-        (activeSection.hasBaseUrl && (hasOpenAiApiKey || authJson.configured)))
-  );
+  const activeSection = getConfigProvider(activeName);
+  const envKeyPresent = Boolean(activeSection?.envKeyName && hasEnvironmentValue(activeSection.envKeyName));
+  const officialAuthWithoutCli = Boolean(authJson.configured || hasOpenAiApiKey);
+  const BUILT_IN_LOCAL_PROVIDERS = new Set(["ollama", "lmstudio"]);
+  const hasEnvHeaderAuth = (section) =>
+    Boolean(
+      section &&
+        Array.isArray(section.envHttpHeaderKeys) &&
+        section.envHttpHeaderKeys.some((envName) => hasEnvironmentValue(envName))
+    );
+  const isCustomProviderConfigured = (section, allowCliLogin = false, cliLoggedIn = false, providerName = "") => {
+    if (!section) return false;
+    if (section.envKeyName) return hasEnvironmentValue(section.envKeyName);
+    if (section.hasBearerToken || section.hasAuthHeaders || hasEnvHeaderAuth(section)) return true;
+    const effectiveRequiresOpenAiAuth = section.requiresOpenAiAuthExplicit !== null
+      ? section.requiresOpenAiAuthExplicit
+      : providerName === "openai";
+    if (effectiveRequiresOpenAiAuth) {
+      return Boolean(authJson.configured || hasOpenAiApiKey || (allowCliLogin && cliLoggedIn));
+    }
+    if (BUILT_IN_LOCAL_PROVIDERS.has(providerName)) return true;
+    if (section.hasBaseUrl) return Boolean(authJson.hasApiKey || hasOpenAiApiKey);
+    return false;
+  };
+  const customProviderConfigured = isCustomProviderConfigured(activeSection, false, false, activeName);
 
   const tcpProbeFn = opts.tcpProbeFn || probeLocalTcpPort;
   const providerProfiles = await Promise.all(
     Object.entries(configAuth.providers).map(async ([name, sec]) => {
-      const secEnvPresent = Boolean(
-        sec.envKeyName && env[sec.envKeyName] && String(env[sec.envKeyName]).trim().length > 0
-      );
-      const secConfigured = Boolean(
-        sec.hasBearerToken ||
-          sec.hasAuthHeaders ||
-          secEnvPresent ||
-          (sec.hasBaseUrl && (hasOpenAiApiKey || authJson.configured))
-      );
+      const secConfigured = isCustomProviderConfigured(sec, false, false, name);
       const localListening =
         sec.endpointType === "local-loopback" && sec.localHost && sec.localPort
           ? await tcpProbeFn(sec.localHost, sec.localPort, 250)
@@ -630,38 +699,63 @@ async function inspectCodexHealth(opts = {}) {
         endpointType: sec.endpointType || "unknown",
         localPort: sec.localPort || null,
         localListening,
+        requiresOpenAiAuth: sec.requiresOpenAiAuthExplicit !== null ? sec.requiresOpenAiAuthExplicit : name === "openai",
+        envKeyName: sec.envKeyName || null,
+        envKeyPresent: Boolean(sec.envKeyName && hasEnvironmentValue(sec.envKeyName)),
+        hasBearerToken: Boolean(sec.hasBearerToken),
       };
     })
   );
-  const activeProfile = providerProfiles.find((p) => p.name === activeName) || null;
+  const requestedProvider = typeof opts.preferredProvider === "string" ? opts.preferredProvider.trim() : "";
+  const hasExplicitProvider = Boolean(requestedProvider && requestedProvider.toLowerCase() !== "auto");
+  const effectiveName = hasExplicitProvider ? requestedProvider : activeName;
+  const effectiveSection = getConfigProvider(effectiveName);
+  const effectiveProfile = providerProfiles.find((p) => p.name === effectiveName) || null;
+  const missingEffectiveProvider = Boolean(effectiveName && effectiveName !== "openai" && !BUILT_IN_LOCAL_PROVIDERS.has(effectiveName) && !effectiveSection);
+  const effectiveMissingEnvKey = Boolean(effectiveSection?.envKeyName && !hasEnvironmentValue(effectiveSection.envKeyName));
 
   const customProvider = {
     activeProvider: activeName || null,
+    effectiveProvider: effectiveName || null,
     configured: customProviderConfigured,
     availableProviders: Object.keys(configAuth.providers),
     providers: providerProfiles,
     hasBaseUrl: Boolean(activeSection?.hasBaseUrl || configAuth.hasCustomBaseUrl),
     hasBearerToken: Boolean(activeSection?.hasBearerToken),
-    hasAuthHeaders: Boolean(activeSection?.hasAuthHeaders),
+    hasAuthHeaders: Boolean(activeSection?.hasAuthHeaders || hasEnvHeaderAuth(activeSection)),
     envKeyName: activeSection?.envKeyName || null,
+    effectiveEnvKeyName: effectiveSection?.envKeyName || null,
     envKeyPresent,
   };
 
-  const gitRes = await runShortCommand("git", ["--version"], { execFileFn: execFn, timeoutMs: 4000 });
+  const gitRes = await runShortCommand("git", ["--version"], { execFileFn: execFn, timeoutMs: 10000 });
   const git = {
     available: gitRes.exitCode === 0,
     version: gitRes.exitCode === 0 ? gitRes.stdout : "",
   };
 
+  const resolveEffectiveAuth = (cliLoggedIn = false) => {
+    if (missingEffectiveProvider) return { configured: false, method: "missing-provider" };
+    if (effectiveMissingEnvKey) return { configured: false, method: `missing-env:${effectiveSection.envKeyName}` };
+    if (BUILT_IN_LOCAL_PROVIDERS.has(effectiveName) && !effectiveSection) {
+      return { configured: true, method: `builtin-local:${effectiveName}` };
+    }
+    const configured = effectiveSection
+      ? isCustomProviderConfigured(effectiveSection, true, cliLoggedIn, effectiveName)
+      : Boolean(cliLoggedIn || officialAuthWithoutCli);
+    if (!configured) return { configured: false, method: "none" };
+    if (effectiveSection && (effectiveName !== "openai" || effectiveSection.envKeyName || effectiveSection.hasBearerToken || effectiveSection.hasAuthHeaders || hasEnvHeaderAuth(effectiveSection))) {
+      return { configured: true, method: `custom-provider:${effectiveName}` };
+    }
+    const method = cliLoggedIn ? "codex-login"
+      : authJson.configured ? "auth-json"
+        : hasOpenAiApiKey ? "env:OPENAI_API_KEY"
+          : `custom-provider:${effectiveName}`;
+    return { configured, method };
+  };
+
   if (!binary.ok) {
-    const configured = Boolean(customProviderConfigured || authJson.configured || hasOpenAiApiKey);
-    const method = customProviderConfigured
-      ? `custom-provider:${activeName}`
-      : authJson.configured
-        ? "auth-json"
-        : hasOpenAiApiKey
-          ? "env:OPENAI_API_KEY"
-          : "none";
+    const { configured, method } = resolveEffectiveAuth();
     return {
       ok: false,
       platform,
@@ -711,18 +805,12 @@ async function inspectCodexHealth(opts = {}) {
   const loginCombined = `${loginRes.stdout} ${loginRes.stderr}`.trim();
   const cliLoggedIn = loginRes.exitCode === 0 && !/not logged in/i.test(loginCombined);
 
-  const configured = Boolean(
-    cliLoggedIn || customProviderConfigured || authJson.configured || hasOpenAiApiKey
-  );
-  const method = cliLoggedIn
-    ? "codex-login"
-    : customProviderConfigured
-      ? `custom-provider:${activeName}`
-      : authJson.configured
-        ? "auth-json"
-        : hasOpenAiApiKey
-          ? "env:OPENAI_API_KEY"
-          : "none";
+  customProvider.configured = isCustomProviderConfigured(activeSection, true, cliLoggedIn, activeName);
+  for (const profile of providerProfiles) {
+    profile.configured = isCustomProviderConfigured(getConfigProvider(profile.name), true, cliLoggedIn, profile.name);
+  }
+
+  const { configured, method } = resolveEffectiveAuth(cliLoggedIn);
 
   const capabilities = {
     exec: /\bexec\b/.test(rootHelp) || execHelpRes.exitCode === 0,
@@ -740,18 +828,26 @@ async function inspectCodexHealth(opts = {}) {
   if (binary.needsShellFallback) {
     warnings.push("Resolved Codex via .cmd shim fallback; set CODEX_PATH to codex.exe for fastest startup.");
   }
-  if (!configured) {
+  if (missingEffectiveProvider) {
     warnings.push(
-      "No Codex authentication detected. Configure a custom model_provider in ~/.codex/config.toml (e.g. via CC Switch), set OPENAI_API_KEY / ~/.codex/auth.json, or run codex login."
+      `${hasExplicitProvider ? "Preferred provider" : "Configured model_provider"} "${effectiveName}" is not defined in ~/.codex/config.toml. Choose Auto or OpenAI, or add that model_provider profile.`
+    );
+  } else if (effectiveMissingEnvKey) {
+    warnings.push(
+      `Provider "${effectiveName}" requires environment variable "${effectiveSection.envKeyName}", but it is not set. Set it before launching Codex or the MCP host.`
+    );
+  } else if (!configured) {
+    warnings.push(
+      "No Codex authentication detected. Configure a custom model_provider in ~/.codex/config.toml, set OPENAI_API_KEY / ~/.codex/auth.json, or run codex login."
     );
   }
   if (
-    activeProfile &&
-    activeProfile.endpointType === "local-loopback" &&
-    activeProfile.localListening === false
+    effectiveProfile &&
+    effectiveProfile.endpointType === "local-loopback" &&
+    effectiveProfile.localListening === false
   ) {
     warnings.push(
-      `Local provider "${activeName}" (127.0.0.1:${activeProfile.localPort}) is not listening right now. Start that local service (e.g. Magpie) or switch provider via codex_set_provider / Codex Conductor console.`
+      `Local provider "${effectiveName}" (127.0.0.1:${effectiveProfile.localPort}) is not listening right now. Start that local service (e.g. Magpie) or switch provider via codex_set_provider / Codex Conductor console.`
     );
   }
   if (!git.available) {

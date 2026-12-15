@@ -27,7 +27,10 @@
       tierUnsupported: "unsupported",
       modelAuto: "Auto (Channel Default)",
       extModelInactive: "Ask-only / disabled",
-      providerAuto: "Auto (CC Switch)",
+      providerAutoResolved: "Auto → {provider}",
+      providerOpenAI: "OpenAI (official)",
+      providerBuiltInLocal: "built-in local",
+      providerMissing: "missing from config.toml",
       localOnline: ":{port} online",
       localOffline: ":{port} offline",
       quotaSaver: "Quota-Saver",
@@ -36,6 +39,11 @@
       reworkRound: "Rework #{n}",
       updateAvailable: "Update v{latest} available",
       viewRelease: "Release ↗",
+      checkUpdates: "Updates",
+      checkingUpdates: "…",
+      updateUpToDate: "Up to date (v{current})",
+      updateCheckFailed: "Update check failed",
+      updateDisabled: "Update checks disabled",
       sharedGoal: "Shared Session Goal",
       warmThread: "Warm thread",
       turns: "turns",
@@ -75,7 +83,10 @@
       tierUnsupported: "不支持",
       modelAuto: "自动 (通道默认)",
       extModelInactive: "仅限快问/已停用",
-      providerAuto: "跟随 CC Switch",
+      providerAutoResolved: "自动 → {provider}",
+      providerOpenAI: "OpenAI（官方内置）",
+      providerBuiltInLocal: "内置本地通道",
+      providerMissing: "配置中已缺失",
       localOnline: ":{port} 在线",
       localOffline: ":{port} 未启动",
       quotaSaver: "省额模式",
@@ -84,6 +95,11 @@
       reworkRound: "第 {n} 轮返工",
       updateAvailable: "发现新版本 v{latest}",
       viewRelease: "查看 ↗",
+      checkUpdates: "检查更新",
+      checkingUpdates: "…",
+      updateUpToDate: "已是最新 (v{current})",
+      updateCheckFailed: "检查更新失败",
+      updateDisabled: "更新检查已禁用",
       sharedGoal: "当前共享目标",
       warmThread: "热线程",
       turns: "轮",
@@ -111,7 +127,11 @@
   let copiedId = "";
   let lastKnownProvider = null;
   let tierSaveError = "";
+  let checkingUpdates = false;
+  let updateCheckNotice = "";
+  let updateCheckFailed = false;
   const PERSISTABLE_SERVICE_TIERS = new Set(["standard", "priority", "ultrafast", "flex"]);
+  const BUILT_IN_LOCAL_PROVIDERS = new Set(["ollama", "lmstudio"]);
   const dismissedUpdateVersions = new Set();
   const bridge = /** @type {any} */ (window).CodexConductorBridge;
 
@@ -175,7 +195,18 @@
   function renderProviderSelect(health, settings) {
     const preferred = (settings && settings.preferredProvider) || "";
     const profiles = (health && health.auth && health.auth.customProvider && health.auth.customProvider.providers) || [];
-    const opts = [`<option value="" ${preferred === "" ? "selected" : ""}>${esc(t("providerAuto"))}</option>`];
+    const resolvedAuto = (health && health.auth && health.auth.customProvider && health.auth.customProvider.activeProvider) || "openai";
+    const autoLabel = t("providerAutoResolved").replace("{provider}", resolvedAuto);
+    const opts = [`<option value="" ${preferred === "" ? "selected" : ""}>${esc(autoLabel)}</option>`];
+    if (preferred && preferred !== "openai" && !profiles.some((p) => p && p.name === preferred)) {
+      const labelSuffix = BUILT_IN_LOCAL_PROVIDERS.has(preferred)
+        ? t("providerBuiltInLocal")
+        : t("providerMissing");
+      opts.push(`<option value="${esc(preferred)}" selected>${esc(preferred)} (${esc(labelSuffix)})</option>`);
+    }
+    if (!profiles.some((p) => p && p.name === "openai")) {
+      opts.push(`<option value="openai" ${preferred === "openai" ? "selected" : ""}>${esc(t("providerOpenAI"))}</option>`);
+    }
     for (const p of profiles) {
       let tag = p.endpointType === "remote" ? "remote" : (p.endpointType || "");
       if (p.endpointType === "local-loopback" && p.localPort) {
@@ -283,14 +314,33 @@
 
   function renderUpdateBar() {
     const uc = snapshot && snapshot.updateCheck;
-    if (!uc || !uc.updateAvailable || !uc.latestVersion || dismissedUpdateVersions.has(uc.latestVersion)) return "";
-    const safeUrl = typeof uc.releaseUrl === "string" && /^https:\/\//i.test(uc.releaseUrl) ? uc.releaseUrl : "";
-    return `
-      <div class="cs-update-bar">
-        <span>${esc(t("updateAvailable").replace("{latest}", uc.latestVersion))}${safeUrl ? ` · <a id="cs-update-link" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(t("viewRelease"))}</a>` : ""}</span>
-        <button class="cs-btn" id="cs-dismiss-update" title="Dismiss">×</button>
-      </div>
-    `;
+    if ((updateCheckFailed && updateCheckNotice) || (uc && uc.status === "error")) {
+      if (!updateCheckNotice) return "";
+      return `
+        <div class="cs-update-bar">
+          <span>${esc(updateCheckNotice)}</span>
+          <button class="cs-btn" id="cs-dismiss-update-notice" title="Dismiss">×</button>
+        </div>
+      `;
+    }
+    if (uc && uc.updateAvailable && uc.latestVersion && !dismissedUpdateVersions.has(uc.latestVersion)) {
+      const safeUrl = typeof uc.releaseUrl === "string" && /^https:\/\//i.test(uc.releaseUrl) ? uc.releaseUrl : "";
+      return `
+        <div class="cs-update-bar">
+          <span>${esc(t("updateAvailable").replace("{latest}", uc.latestVersion))}${safeUrl ? ` · <a id="cs-update-link" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(t("viewRelease"))}</a>` : ""}</span>
+          <button class="cs-btn" id="cs-dismiss-update" title="Dismiss">×</button>
+        </div>
+      `;
+    }
+    if (updateCheckNotice) {
+      return `
+        <div class="cs-update-bar">
+          <span>${esc(updateCheckNotice)}</span>
+          <button class="cs-btn" id="cs-dismiss-update-notice" title="Dismiss">×</button>
+        </div>
+      `;
+    }
+    return "";
   }
 
   function normWsPath(p) {
@@ -485,6 +535,7 @@
             </div>
           </div>
           <div class="cs-head-actions">
+            <button class="cs-btn" id="cs-check-updates" ${checkingUpdates ? "disabled" : ""} title="${esc(t("checkUpdates"))}">${esc(checkingUpdates ? t("checkingUpdates") : t("checkUpdates"))}</button>
             <button class="cs-btn" id="cs-clear">${esc(t("clear"))}</button>
             <button class="cs-btn" id="cs-lang">${lang === "zh" ? "EN" : "中文"}</button>
           </div>
@@ -574,6 +625,56 @@
       };
     }
 
+    const dismissUpdateNotice = document.getElementById("cs-dismiss-update-notice");
+    if (dismissUpdateNotice) {
+      dismissUpdateNotice.onclick = () => {
+        updateCheckNotice = "";
+        updateCheckFailed = false;
+        render();
+      };
+    }
+
+    const checkUpdatesBtn = document.getElementById("cs-check-updates");
+    if (checkUpdatesBtn) {
+      checkUpdatesBtn.onclick = async () => {
+        if (checkingUpdates || typeof bridge.checkUpdates !== "function") return;
+        checkingUpdates = true;
+        updateCheckNotice = "";
+        updateCheckFailed = false;
+        render();
+        try {
+          const res = await bridge.checkUpdates(true);
+          if (!res || res.isError) {
+            updateCheckNotice = t("updateCheckFailed");
+            updateCheckFailed = true;
+          } else {
+            const uc = res.updateCheck ? res.updateCheck : (snapshot && snapshot.updateCheck);
+            if (uc && uc.disabled) {
+              updateCheckNotice = t("updateDisabled");
+              updateCheckFailed = false;
+            } else if (uc && uc.status === "error") {
+              updateCheckNotice = t("updateCheckFailed");
+              updateCheckFailed = true;
+            } else if (uc && uc.updateAvailable && uc.latestVersion) {
+              dismissedUpdateVersions.delete(uc.latestVersion);
+              updateCheckNotice = "";
+              updateCheckFailed = false;
+            } else {
+              const cur = (uc && uc.currentVersion) || (snapshot && snapshot.version) || "dev";
+              updateCheckNotice = t("updateUpToDate").replace("{current}", cur);
+              updateCheckFailed = false;
+            }
+          }
+        } catch {
+          updateCheckNotice = t("updateCheckFailed");
+          updateCheckFailed = true;
+        } finally {
+          checkingUpdates = false;
+          render();
+        }
+      };
+    }
+
     const clearBtn = document.getElementById("cs-clear");
     if (clearBtn) clearBtn.onclick = () => void bridge.clearFinished();
 
@@ -640,6 +741,13 @@
       const providerChanged = lastKnownProvider !== null && nextProv !== lastKnownProvider;
       lastKnownProvider = nextProv;
       snapshot = evt.data;
+      if (snapshot && snapshot.updateCheck && !updateCheckFailed) {
+        if (snapshot.updateCheck.status === "error") {
+          if (updateCheckNotice && updateCheckNotice !== t("updateCheckFailed")) updateCheckNotice = "";
+        } else if (snapshot.updateCheck.updateAvailable) {
+          updateCheckNotice = "";
+        }
+      }
       if (providerChanged) {
         modelsState = evt.data && evt.data.models ? evt.data.models : null;
         if (!modelsState) void bridge.getModels(true);
@@ -649,6 +757,14 @@
       if (!didFetchModels) {
         didFetchModels = true;
         void bridge.getModels(false);
+      }
+      render();
+    } else if (evt.type === "updateCheck" && snapshot && evt.data) {
+      snapshot = { ...snapshot, updateCheck: evt.data };
+      if (evt.data.status === "error") {
+        if (updateCheckNotice && updateCheckNotice !== t("updateCheckFailed")) updateCheckNotice = "";
+      } else if (evt.data.updateAvailable) {
+        updateCheckNotice = "";
       }
       render();
     } else if (evt.type === "models") {

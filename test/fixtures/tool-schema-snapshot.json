@@ -647,8 +647,49 @@
       "required": true
     }
   },
+  "codex_ui_check_updates": {
+    "force": {
+      "type": "boolean",
+      "required": false
+    }
+  },
   "codex_ui_clear_finished": {},
   "codex_ui_clear_telemetry": {},
+  "codex_ui_dsh_setup": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "inspect",
+        "install",
+        "uninstall"
+      ],
+      "required": true
+    },
+    "enableCollabMode": {
+      "type": "boolean",
+      "required": false
+    },
+    "envKeys": {
+      "type": "array",
+      "required": false
+    },
+    "launchMode": {
+      "type": "string",
+      "enum": [
+        "local",
+        "npx"
+      ],
+      "required": false
+    },
+    "profiles": {
+      "type": "array",
+      "required": false
+    },
+    "skipPluginInstall": {
+      "type": "boolean",
+      "required": false
+    }
+  },
   "codex_ui_models": {
     "refresh": {
       "type": "boolean",
@@ -893,6 +934,10 @@
     },
     "telemetryEnabled": {
       "type": "boolean",
+      "required": false
+    },
+    "updateCheckIntervalHours": {
+      "type": "integer",
       "required": false
     }
   },

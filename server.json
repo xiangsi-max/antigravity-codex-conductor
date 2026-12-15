@@ -47,13 +47,13 @@
         },
         {
           "name": "CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK",
-          "description": "Set to 1 to completely disable the 6-hour cached GitHub Releases update check.",
+          "description": "Set to 1 to completely disable automatic and manual GitHub Releases update checks.",
           "isRequired": false,
           "isSecret": false
         },
         {
           "name": "CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS",
-          "description": "Set to 1 to list all 33 tools (including app-only UI tools) to clients without the MCP Apps UI extension.",
+          "description": "Set to 1 to list all 35 tools (including app-only UI tools) to clients without the MCP Apps UI extension.",
           "isRequired": false,
           "isSecret": false
         },

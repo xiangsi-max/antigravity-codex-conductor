@@ -19,9 +19,10 @@ const _sleepArray = new Int32Array(new SharedArrayBuffer(4));
 
 /**
  * Atomically replace a file using a unique sibling temporary file.
+ * Preserves explicit POSIX permissions (bypassing umask via `chmodSync`).
  * @param {string} targetPath
  * @param {string | Buffer | Uint8Array} data
- * @param {{ encoding?: BufferEncoding, mode?: number }} [opts]
+ * @param {{ encoding?: BufferEncoding, mode?: number, allowCopyFallback?: boolean }} [opts]
  */
 function atomicWriteFileSync(targetPath, data, opts = {}) {
   const tmpPath = `${targetPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
@@ -31,6 +32,13 @@ function atomicWriteFileSync(targetPath, data, opts = {}) {
       encoding: opts.encoding ?? "utf8",
       ...(opts.mode !== undefined ? { mode: opts.mode } : {}),
     });
+    if (opts.mode !== undefined && process.platform !== "win32") {
+      try {
+        fs.chmodSync(tmpPath, opts.mode);
+      } catch {
+        // Best-effort chmod when filesystem does not support POSIX modes
+      }
+    }
     let renamed = false;
     let lastRenameErr = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -47,6 +55,15 @@ function atomicWriteFileSync(targetPath, data, opts = {}) {
     }
     if (!renamed) {
       if (!lastRenameErr) throw new Error(`Failed to rename ${tmpPath} -> ${targetPath}`);
+      if (opts.allowCopyFallback === false) throw lastRenameErr;
+      try {
+        const targetStat = fs.lstatSync(targetPath);
+        if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
+          throw new Error(`Refusing non-atomic copy fallback onto symlink or non-file: ${targetPath}`);
+        }
+      } catch (statErr) {
+        if (!statErr || /** @type {any} */ (statErr).code !== "ENOENT") throw statErr;
+      }
       fs.copyFileSync(tmpPath, targetPath);
       try { fs.unlinkSync(tmpPath); } catch { /* Best-effort cleanup after copy. */ }
     }
@@ -103,28 +120,86 @@ class LockTimeoutError extends Error {
 }
 
 /**
- * Read and parse an existing lock file safely.
+ * Validate whether parsed JSON represents a valid lock record with a positive integer PID.
+ * Rejects empty objects `{}`, primitives, or arrays so malformed lock metadata qualifies as corrupt.
+ * @param {any} parsed
+ * @returns {boolean}
+ */
+function isValidLockRecord(parsed) {
+  return Boolean(
+    parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      typeof parsed.pid === "number" &&
+      Number.isInteger(parsed.pid) &&
+      parsed.pid > 0
+  );
+}
+
+/**
+ * Read and parse an existing lock file safely without following symlinks or non-regular files.
  * @param {string} lockPath
  */
 function readLockMetadata(lockPath) {
   try {
-    const stat = fs.statSync(lockPath);
+    const lstat = fs.lstatSync(lockPath);
+    if (lstat.isSymbolicLink()) {
+      return { exists: true, isSymlink: true, isRegularFile: false, parsed: null, mtimeMs: lstat.mtimeMs, empty: false };
+    }
+    if (!lstat.isFile()) {
+      return { exists: true, isSymlink: false, isRegularFile: false, parsed: null, mtimeMs: lstat.mtimeMs, empty: false };
+    }
     const raw = fs.readFileSync(lockPath, "utf8");
     if (!raw.trim()) {
-      return { exists: true, parsed: null, mtimeMs: stat.mtimeMs, empty: true };
+      return { exists: true, isSymlink: false, isRegularFile: true, parsed: null, mtimeMs: lstat.mtimeMs, empty: true };
     }
     try {
       const parsed = JSON.parse(raw);
-      return { exists: true, parsed, mtimeMs: stat.mtimeMs, empty: false };
+      return {
+        exists: true,
+        isSymlink: false,
+        isRegularFile: true,
+        parsed: isValidLockRecord(parsed) ? parsed : null,
+        mtimeMs: lstat.mtimeMs,
+        empty: false,
+      };
     } catch {
-      return { exists: true, parsed: null, mtimeMs: stat.mtimeMs, empty: false };
+      return { exists: true, isSymlink: false, isRegularFile: true, parsed: null, mtimeMs: lstat.mtimeMs, empty: false };
     }
   } catch (err) {
     const code = err && /** @type {any} */ (err).code;
     if (code === "ENOENT") {
-      return { exists: false, parsed: null, mtimeMs: 0, empty: false };
+      return { exists: false, isSymlink: false, isRegularFile: false, parsed: null, mtimeMs: 0, empty: false };
     }
-    return { exists: true, parsed: null, mtimeMs: Date.now(), empty: false };
+    return { exists: true, isSymlink: false, isRegularFile: false, parsed: null, mtimeMs: Date.now(), empty: false };
+  }
+}
+
+/**
+ * Refresh a lockfile heartbeat only if `lockPath` is still a regular non-symlink file owned by `lockId`.
+ * Uses `O_NOFOLLOW` + `fstatSync` when supported so a replaced symlink target can never be overwritten.
+ * @param {string} lockPath
+ * @param {string} lockId
+ * @param {Record<string, any>} payload
+ * @param {() => number} nowFn
+ */
+function refreshLockHeartbeat(lockPath, lockId, payload, nowFn) {
+  const cur = readLockMetadata(lockPath);
+  if (!cur.exists || cur.isSymlink || !cur.isRegularFile || !cur.parsed || cur.parsed.lockId !== lockId) {
+    return;
+  }
+  const refreshed = JSON.stringify({ ...payload, updatedAt: new Date(nowFn()).toISOString() });
+  const noFollow = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
+  let fd;
+  try {
+    fd = fs.openSync(lockPath, fs.constants.O_WRONLY | fs.constants.O_TRUNC | noFollow);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return;
+    fs.writeFileSync(fd, refreshed, "utf8");
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* Ignore close failure */ }
+    }
   }
 }
 
@@ -145,8 +220,11 @@ function tryReclaimStaleLock(lockPath, opts = {}) {
       : DEFAULT_CORRUPT_GRACE_MS;
 
   const info = readLockMetadata(lockPath);
+  if (info.isSymlink) {
+    return { reclaimed: false, isSymlink: true, holder: null };
+  }
   if (!info.exists) {
-    return { reclaimed: true, holder: null };
+    return { reclaimed: true, isSymlink: false, holder: null };
   }
 
   const parsed = info.parsed;
@@ -163,11 +241,11 @@ function tryReclaimStaleLock(lockPath, opts = {}) {
     return { reclaimed: false, holder: parsed || null };
   }
 
-  // Serialize stale-lock reclamation using an exclusive `.reclaim` guard lockfile so two
-  // concurrent reclaimers can never both inspect the stale lock and have the second unlink
-  // a brand-new live lock created by the first.
+  // Serialize stale-lock reclamation using an exclusive `.reclaim` guard lockfile with unique ownership token.
   const reclaimPath = `${lockPath}.reclaim`;
+  const reclaimId = crypto.randomBytes(8).toString("hex");
   const reclaimPayload = {
+    lockId: reclaimId,
     pid: process.pid,
     hostname: host,
     targetLockId: parsed && typeof parsed.lockId === "string" ? parsed.lockId : null,
@@ -177,9 +255,13 @@ function tryReclaimStaleLock(lockPath, opts = {}) {
   let acquiredReclaim = tryCreateLockFile(reclaimPath, reclaimPayload);
   if (!acquiredReclaim) {
     // Only recover an abandoned `.reclaim` file if its owner PID is confirmed dead on this host
-    // or it is unparseable beyond the corrupt grace window.
+    // or it is unparseable beyond the corrupt grace window. Claim it via atomic rename before unlink
+    // so two concurrent reclaimers cannot both unlink a live replacement `.reclaim`.
     const reclaimInfo = readLockMetadata(reclaimPath);
-    if (reclaimInfo.exists) {
+    if (reclaimInfo.isSymlink) {
+      return { reclaimed: false, isSymlink: true, holder: parsed || null };
+    }
+    if (reclaimInfo.exists && reclaimInfo.isRegularFile) {
       const rp = reclaimInfo.parsed;
       const deadReclaimer = Boolean(
         rp &&
@@ -190,10 +272,12 @@ function tryReclaimStaleLock(lockPath, opts = {}) {
       );
       const corruptReclaimer = Boolean(!rp && nowFn() - reclaimInfo.mtimeMs >= Math.max(corruptGraceMs, 5000));
       if (deadReclaimer || corruptReclaimer) {
+        const claimedDeadPath = `${reclaimPath}.dead-${process.pid}-${reclaimId}`;
         try {
-          fs.unlinkSync(reclaimPath);
+          fs.renameSync(reclaimPath, claimedDeadPath);
+          try { fs.unlinkSync(claimedDeadPath); } catch { /* Best-effort cleanup */ }
         } catch {
-          // Another process may have already removed it
+          // Another process already moved/removed it
         }
         acquiredReclaim = tryCreateLockFile(reclaimPath, reclaimPayload);
       }
@@ -208,8 +292,11 @@ function tryReclaimStaleLock(lockPath, opts = {}) {
   try {
     // Re-read inside the exclusive `.reclaim` critical section and verify ownership/staleness again.
     const latest = readLockMetadata(lockPath);
+    if (latest.isSymlink) {
+      return { reclaimed: false, isSymlink: true, holder: null };
+    }
     if (!latest.exists) {
-      return { reclaimed: true, holder: null };
+      return { reclaimed: true, isSymlink: false, holder: null };
     }
     const latestParsed = latest.parsed;
     if (latestParsed && typeof latestParsed === "object" && typeof latestParsed.pid === "number") {
@@ -246,11 +333,7 @@ function tryReclaimStaleLock(lockPath, opts = {}) {
     }
     return { reclaimed: false, holder: latestParsed || null };
   } finally {
-    try {
-      fs.unlinkSync(reclaimPath);
-    } catch {
-      // Ignore cleanup failure
-    }
+    releaseLockFile(reclaimPath, reclaimId);
   }
 }
 
@@ -290,8 +373,8 @@ function tryCreateLockFile(lockPath, payload) {
 function releaseLockFile(lockPath, lockId) {
   try {
     const info = readLockMetadata(lockPath);
-    if (!info.exists) return;
-    if (info.parsed && info.parsed.lockId && info.parsed.lockId !== lockId) {
+    if (!info.exists || info.isSymlink || !info.isRegularFile) return;
+    if (!info.parsed || info.parsed.lockId !== lockId) {
       return;
     }
     fs.unlinkSync(lockPath);
@@ -350,9 +433,14 @@ function withFileLockSync(lockPath, fn, opts = {}) {
       isPidAliveFn: opts.isPidAliveFn,
       corruptGraceMs: opts.corruptGraceMs,
     });
+    if (check.isSymlink) {
+      throw new Error(`Refusing symlink lock file: ${lockPath}`);
+    }
     lastHolder = check.holder;
-    if (check.reclaimed) {
-      continue;
+    if (check.reclaimed && nowFn() < deadline) {
+      if (tryCreateLockFile(lockPath, payload)) {
+        break;
+      }
     }
     if (nowFn() >= deadline) {
       const holderDesc = lastHolder && lastHolder.pid
@@ -387,8 +475,8 @@ function withFileLockSync(lockPath, fn, opts = {}) {
 async function resolveWorkspaceLockPath(cwd, execFileFn = execFile) {
   const resolvedCwd = path.resolve(cwd);
   const [topRes, gitDirRes] = await Promise.all([
-    runGitCommand(resolvedCwd, ["rev-parse", "--show-toplevel"], execFileFn, 4000),
-    runGitCommand(resolvedCwd, ["rev-parse", "--git-dir"], execFileFn, 4000),
+    runGitCommand(resolvedCwd, ["rev-parse", "--show-toplevel"], execFileFn, 10000),
+    runGitCommand(resolvedCwd, ["rev-parse", "--git-dir"], execFileFn, 10000),
   ]);
 
   if (topRes.ok && gitDirRes.ok) {
@@ -501,7 +589,7 @@ async function acquireWorkspaceLock(cwd, opts = {}) {
       updatedAt: nowIso,
     };
 
-    if (tryCreateLockFile(lockPath, payload)) {
+    const finishAcquired = () => {
       let released = false;
       /** @type {NodeJS.Timeout | null} */
       let hbTimer = null;
@@ -509,10 +597,7 @@ async function acquireWorkspaceLock(cwd, opts = {}) {
         hbTimer = setInterval(() => {
           if (released) return;
           try {
-            const cur = readLockMetadata(lockPath);
-            if (!cur.exists || (cur.parsed && cur.parsed.lockId !== lockId)) return;
-            const refreshed = { ...payload, updatedAt: new Date(nowFn()).toISOString() };
-            fs.writeFileSync(lockPath, JSON.stringify(refreshed), "utf8");
+            refreshLockHeartbeat(lockPath, lockId, payload, nowFn);
           } catch {
             // Non-fatal heartbeat failure
           }
@@ -531,6 +616,10 @@ async function acquireWorkspaceLock(cwd, opts = {}) {
       };
 
       return { acquired: true, lockPath, lockId, canonicalRoot, release };
+    };
+
+    if (tryCreateLockFile(lockPath, payload)) {
+      return finishAcquired();
     }
 
     const check = tryReclaimStaleLock(lockPath, {
@@ -539,9 +628,12 @@ async function acquireWorkspaceLock(cwd, opts = {}) {
       isPidAliveFn: opts.isPidAliveFn,
       corruptGraceMs: opts.corruptGraceMs,
     });
+    if (check.isSymlink) {
+      throw new Error(`Refusing symlink lock file: ${lockPath}`);
+    }
     lastHolder = check.holder;
-    if (check.reclaimed) {
-      continue;
+    if (check.reclaimed && nowFn() < deadline && tryCreateLockFile(lockPath, payload)) {
+      return finishAcquired();
     }
 
     if (nowFn() >= deadline) {
@@ -577,6 +669,110 @@ async function acquireWorkspaceLock(cwd, opts = {}) {
   }
 }
 
+/**
+ * Execute an async function while holding an exclusive cross-process lock file (with heartbeat).
+ * Rejects symlink lock files and respects deadline strictly.
+ * @template T
+ * @param {string} lockPath
+ * @param {() => Promise<T>} fn
+ * @param {{
+ *   timeoutMs?: number,
+ *   retryIntervalMs?: number,
+ *   heartbeatMs?: number,
+ *   purpose?: string,
+ *   now?: () => number,
+ *   hostname?: string,
+ *   isPidAliveFn?: (pid: number) => boolean,
+ *   corruptGraceMs?: number,
+ * }} [opts]
+ * @returns {Promise<T>}
+ */
+async function withFileLockAsync(lockPath, fn, opts = {}) {
+  const nowFn = opts.now || Date.now;
+  const timeoutMs =
+    typeof opts.timeoutMs === "number" && Number.isFinite(opts.timeoutMs) && opts.timeoutMs >= 0
+      ? opts.timeoutMs
+      : DEFAULT_ASYNC_LOCK_TIMEOUT_MS;
+  const retryIntervalMs =
+    typeof opts.retryIntervalMs === "number" && opts.retryIntervalMs >= 5
+      ? opts.retryIntervalMs
+      : DEFAULT_ASYNC_LOCK_RETRY_MS;
+  const heartbeatMs =
+    typeof opts.heartbeatMs === "number" && opts.heartbeatMs >= 0
+      ? opts.heartbeatMs
+      : DEFAULT_HEARTBEAT_MS;
+  const host = opts.hostname || os.hostname();
+  const lockId = crypto.randomBytes(8).toString("hex");
+  const deadline = nowFn() + timeoutMs;
+  let lastHolder = null;
+  let payload = null;
+
+  while (true) {
+    const nowIso = new Date(nowFn()).toISOString();
+    payload = {
+      lockId,
+      pid: process.pid,
+      hostname: host,
+      purpose: opts.purpose || "async-op",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    if (tryCreateLockFile(lockPath, payload)) {
+      break;
+    }
+    const check = tryReclaimStaleLock(lockPath, {
+      now: nowFn,
+      hostname: host,
+      isPidAliveFn: opts.isPidAliveFn,
+      corruptGraceMs: opts.corruptGraceMs,
+    });
+    if (check.isSymlink) {
+      throw new Error(`Refusing symlink lock file: ${lockPath}`);
+    }
+    lastHolder = check.holder;
+    if (check.reclaimed && nowFn() < deadline && tryCreateLockFile(lockPath, payload)) {
+      break;
+    }
+    if (nowFn() >= deadline) {
+      const holderDesc = lastHolder && lastHolder.pid
+        ? `pid=${lastHolder.pid}${lastHolder.purpose ? ` (${lastHolder.purpose})` : ""}`
+        : "another active process";
+      throw new LockTimeoutError(
+        `Timed out waiting for lock ${path.basename(lockPath)} held by ${holderDesc}. Retry shortly.`,
+        { lockPath, holder: lastHolder, retryable: true }
+      );
+    }
+    const sleepMs = Math.min(retryIntervalMs, Math.max(5, deadline - nowFn()));
+    await new Promise((resolve) => setTimeout(resolve, sleepMs));
+  }
+
+  let released = false;
+  /** @type {NodeJS.Timeout | null} */
+  let hbTimer = null;
+  if (heartbeatMs > 0) {
+    hbTimer = setInterval(() => {
+      if (released) return;
+      try {
+        refreshLockHeartbeat(lockPath, lockId, payload, nowFn);
+      } catch {
+        // Non-fatal heartbeat failure
+      }
+    }, heartbeatMs);
+    if (hbTimer && typeof hbTimer.unref === "function") hbTimer.unref();
+  }
+
+  try {
+    return await fn();
+  } finally {
+    released = true;
+    if (hbTimer) {
+      clearInterval(hbTimer);
+      hbTimer = null;
+    }
+    releaseLockFile(lockPath, lockId);
+  }
+}
+
 module.exports = {
   LockTimeoutError,
   isPidAlive,
@@ -584,6 +780,7 @@ module.exports = {
   readLockMetadata,
   tryReclaimStaleLock,
   withFileLockSync,
+  withFileLockAsync,
   resolveWorkspaceLockPath,
   acquireWorkspaceLock,
 };

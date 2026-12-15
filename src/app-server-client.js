@@ -120,6 +120,7 @@ class AppServerClient {
     this.activeProvider = null;
     this.nextId = 1;
     this.stdoutBuf = "";
+    this._stdoutDecoder = new StringDecoder("utf8");
     /** @type {Buffer} */
     this._stderrBuf = Buffer.alloc(0);
     this._stderrPending = "";
@@ -131,8 +132,12 @@ class AppServerClient {
     this.pending = new Map();
     /** @type {Promise<void> | null} */
     this._initPromise = null;
+    /** @type {Promise<void>} */
+    this._operationTail = Promise.resolve();
+    this._operationEpoch = 0;
+    this._procGen = 0;
 
-    /** @type {{ data: any, fetchedAt: number } | null} */
+    /** @type {{ data: any, fetchedAt: number, provider: string | null } | null} */
     this._modelsCache = null;
     /** @type {{ data: any, fetchedAt: number, provider: string | null } | null} */
     this._quotaCache = null;
@@ -352,8 +357,8 @@ class AppServerClient {
     });
   }
 
-  _handleStdoutChunk(chunk) {
-    this.stdoutBuf += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+  _handleStdoutChunk(chunk, decoder = this._stdoutDecoder) {
+    this.stdoutBuf += Buffer.isBuffer(chunk) ? decoder.write(chunk) : String(chunk);
     let nl;
     while ((nl = this.stdoutBuf.indexOf("\n")) >= 0) {
       const line = this.stdoutBuf.slice(0, nl).trim();
@@ -394,6 +399,33 @@ class AppServerClient {
    * @param {string | null} [providerOverride]
    */
   async _ensureStarted(providerOverride) {
+    return this._runSerialized((epoch) => this._ensureStartedUnlocked(providerOverride, epoch));
+  }
+
+  /**
+   * Serialize provider transitions and provider-sensitive RPCs so one operation
+   * cannot switch the shared app-server process while another operation uses it.
+   * @template T
+   * @param {(epoch: number) => Promise<T>} operation
+   * @returns {Promise<T>}
+   */
+  _runSerialized(operation) {
+    const epoch = this._operationEpoch;
+    const run = () => {
+      if (epoch !== this._operationEpoch) {
+        throw new Error("codex app-server was closed before this queued operation started");
+      }
+      return operation(epoch);
+    };
+    const result = this._operationTail.then(run, run);
+    this._operationTail = result.then(
+      () => undefined,
+      () => undefined
+    );
+    return result;
+  }
+
+  async _ensureStartedUnlocked(providerOverride, expectedEpoch) {
     const rawProvider =
       providerOverride !== undefined ? providerOverride : this.getProvider();
     const desiredProvider =
@@ -402,11 +434,20 @@ class AppServerClient {
         : assertProviderName(rawProvider);
 
     if (this.proc && this.activeProvider !== desiredProvider) {
-      await this.reset();
+      await this._resetUnlocked();
+      if (expectedEpoch !== undefined && expectedEpoch !== this._operationEpoch) {
+        throw new Error("codex app-server was closed before this operation started");
+      }
     }
 
     if (this._initPromise && this.isRunning()) {
-      return this._initPromise;
+      const initChild = this.proc;
+      await this._initPromise;
+      if (expectedEpoch !== undefined && expectedEpoch !== this._operationEpoch) {
+        await this._closeNow(initChild);
+        throw new Error("codex app-server was closed before this operation started");
+      }
+      return;
     }
 
     this._initPromise = (async () => {
@@ -437,8 +478,12 @@ class AppServerClient {
       });
 
       this.proc = child;
+      this._procGen += 1;
+      const procGen = this._procGen;
       this.activeProvider = desiredProvider;
       this.stdoutBuf = "";
+      const stdoutDecoder = new StringDecoder("utf8");
+      this._stdoutDecoder = stdoutDecoder;
       this._stderrBuf = Buffer.alloc(0);
       this._stderrPending = "";
       this._stderrDiscardSecretMode = null;
@@ -446,11 +491,18 @@ class AppServerClient {
       this._stderrTruncated = false;
 
       if (child.stdout) {
-        child.stdout.on("data", (c) => this._handleStdoutChunk(c));
+        child.stdout.on("data", (c) => {
+          if (this._procGen === procGen) this._handleStdoutChunk(c, stdoutDecoder);
+        });
+        child.stdout.once("end", () => {
+          if (this._procGen !== procGen) return;
+          const trailing = stdoutDecoder.end();
+          if (trailing) this._handleStdoutChunk(trailing, stdoutDecoder);
+        });
       }
       if (child.stderr) {
         child.stderr.on("data", (c) => {
-          this._appendStderr(c);
+          if (this._procGen === procGen) this._appendStderr(c);
         });
       }
       child.once("exit", (code) => {
@@ -475,10 +527,15 @@ class AppServerClient {
       this._sendLine({ jsonrpc: "2.0", method: "initialized", params: {} });
     })();
 
+    const initChild = this.proc;
     try {
       await this._initPromise;
+      if (expectedEpoch !== undefined && expectedEpoch !== this._operationEpoch) {
+        if (initChild) await this._closeNow(initChild);
+        throw new Error("codex app-server was closed before this operation started");
+      }
     } catch (err) {
-      await this.close();
+      if (initChild) await this._closeNow(initChild);
       throw err;
     }
   }
@@ -489,50 +546,63 @@ class AppServerClient {
    */
   async listModels(opts = {}) {
     const provider = opts.provider !== undefined ? opts.provider : this.getProvider();
-    const nowMs = this.now();
+    const initialNowMs = this.now();
+    const desiredProvider = provider || null;
     if (
       !opts.forceRefresh &&
       this._modelsCache &&
-      this.activeProvider === (provider || null) &&
-      nowMs - this._modelsCache.fetchedAt < this.cacheTtlMs
+      this._modelsCache.provider === desiredProvider &&
+      initialNowMs - this._modelsCache.fetchedAt < this.cacheTtlMs
     ) {
       return this._modelsCache.data;
     }
 
     try {
-      await this._ensureStarted(provider);
-      const res = await this._rpc("model/list", {});
-      const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
-      const models = rows.map((m) => ({
-        id: String(m.id || m.model || ""),
-        displayName: String(m.displayName || m.display_name || m.id || m.model || ""),
-        description: String(m.description || ""),
-        hidden: Boolean(m.hidden),
-        reasoningEfforts: Array.isArray(m.supportedReasoningEfforts || m.supported_reasoning_efforts)
-          ? (m.supportedReasoningEfforts || m.supported_reasoning_efforts)
-              .map((r) => String(r.reasoningEffort || r.reasoning_effort || r))
-              .filter(Boolean)
-          : [],
-        defaultReasoningEffort: m.defaultReasoningEffort || m.default_reasoning_effort || null,
-        isDefault: Boolean(m.isDefault || m.is_default),
-        ...normalizeModelServiceTiers(m),
-        source: "codex",
-      }));
-      const out = {
-        ok: true,
-        provider: this.activeProvider,
-        models: models.filter((m) => m.id),
-        cachedAt: new Date(nowMs).toISOString(),
-      };
-      this._modelsCache = { data: out, fetchedAt: nowMs };
-      return out;
+      return await this._runSerialized(async (epoch) => {
+        const nowMs = this.now();
+        if (
+          !opts.forceRefresh &&
+          this._modelsCache &&
+          this._modelsCache.provider === desiredProvider &&
+          nowMs - this._modelsCache.fetchedAt < this.cacheTtlMs
+        ) {
+          return this._modelsCache.data;
+        }
+        await this._ensureStartedUnlocked(provider, epoch);
+        const res = await this._rpc("model/list", {});
+        const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+        const models = rows.map((m) => ({
+          id: String(m.id || m.model || ""),
+          displayName: String(m.displayName || m.display_name || m.id || m.model || ""),
+          description: String(m.description || ""),
+          hidden: Boolean(m.hidden),
+          reasoningEfforts: Array.isArray(m.supportedReasoningEfforts || m.supported_reasoning_efforts)
+            ? (m.supportedReasoningEfforts || m.supported_reasoning_efforts)
+                .map((r) => String(r.reasoningEffort || r.reasoning_effort || r))
+                .filter(Boolean)
+            : [],
+          defaultReasoningEffort: m.defaultReasoningEffort || m.default_reasoning_effort || null,
+          isDefault: Boolean(m.isDefault || m.is_default),
+          ...normalizeModelServiceTiers(m),
+          source: "codex",
+        }));
+        const fetchedAt = this.now();
+        const out = {
+          ok: true,
+          provider: this.activeProvider,
+          models: models.filter((m) => m.id),
+          cachedAt: new Date(fetchedAt).toISOString(),
+        };
+        this._modelsCache = { data: out, fetchedAt, provider: this.activeProvider };
+        return out;
+      });
     } catch (err) {
       return {
         ok: false,
         provider: provider || null,
         models: [],
         error: err.message || String(err),
-        cachedAt: new Date(nowMs).toISOString(),
+        cachedAt: new Date(this.now()).toISOString(),
       };
     }
   }
@@ -543,40 +613,68 @@ class AppServerClient {
    * @param {{ forceRefresh?: boolean, provider?: string | null }} [opts]
    */
   async readRateLimits(opts = {}) {
-    const nowMs = this.now();
+    const initialNowMs = this.now();
     const provider = opts.provider !== undefined ? opts.provider : this.getProvider();
+    let desiredProvider = null;
+    try {
+      desiredProvider =
+        provider === null || provider === undefined || provider === ""
+          ? null
+          : assertProviderName(provider);
+    } catch (validationErr) {
+      return {
+        ok: false,
+        available: false,
+        reason: validationErr && validationErr.message ? validationErr.message : String(validationErr),
+        cachedAt: new Date(this.now()).toISOString(),
+      };
+    }
     if (
       !opts.forceRefresh &&
       this._quotaCache &&
-      this._quotaCache.provider === (provider || null) &&
-      nowMs - this._quotaCache.fetchedAt < this.cacheTtlMs
+      this._quotaCache.provider === desiredProvider &&
+      initialNowMs - this._quotaCache.fetchedAt < this.cacheTtlMs
     ) {
       return this._quotaCache.data;
     }
 
+    let started = false;
     try {
-      await this._ensureStarted(provider);
-      const res = await this._rpc("account/rateLimits/read", {});
-      const normalized = normalizeRateLimitsResponse(res);
-      const out = {
-        ok: true,
-        available: true,
-        ...normalized,
-        cachedAt: new Date(nowMs).toISOString(),
-      };
-      this._quotaCache = { data: out, fetchedAt: nowMs, provider: provider || null };
-      return out;
+      return await this._runSerialized(async (epoch) => {
+        const nowMs = this.now();
+        if (
+          !opts.forceRefresh &&
+          this._quotaCache &&
+          this._quotaCache.provider === desiredProvider &&
+          nowMs - this._quotaCache.fetchedAt < this.cacheTtlMs
+        ) {
+          return this._quotaCache.data;
+        }
+        await this._ensureStartedUnlocked(desiredProvider, epoch);
+        started = true;
+        const res = await this._rpc("account/rateLimits/read", {});
+        const normalized = normalizeRateLimitsResponse(res);
+        const fetchedAt = this.now();
+        const out = {
+          ok: true,
+          available: true,
+          ...normalized,
+          cachedAt: new Date(fetchedAt).toISOString(),
+        };
+        this._quotaCache = { data: out, fetchedAt, provider: desiredProvider };
+        return out;
+      });
     } catch (err) {
       const msg = err && err.message ? err.message : String(err);
-      const isAuthMissing = /auth|login|not logged|required|unsupported/i.test(msg);
+      const isAuthMissing = started && /auth|login|not logged|required|unsupported/i.test(msg);
       const out = {
         ok: isAuthMissing,
         available: false,
         reason: msg,
-        cachedAt: new Date(nowMs).toISOString(),
+        cachedAt: new Date(this.now()).toISOString(),
       };
       if (isAuthMissing) {
-        this._quotaCache = { data: out, fetchedAt: nowMs, provider: provider || null };
+        this._quotaCache = { data: out, fetchedAt: this.now(), provider: desiredProvider };
       }
       return out;
     }
@@ -587,26 +685,28 @@ class AppServerClient {
    * @param {{ limit?: number, archived?: boolean, provider?: string | null }} [opts]
    */
   async listThreads(opts = {}) {
+    const provider = opts.provider !== undefined ? opts.provider : this.getProvider();
     try {
-      const provider = opts.provider !== undefined ? opts.provider : this.getProvider();
-      await this._ensureStarted(provider);
-      const limit = Math.max(1, Math.min(100, Number(opts.limit || 30)));
-      const archived = typeof opts.archived === "boolean" ? opts.archived : false;
-      const res = await this._rpc("thread/list", { limit, archived });
-      const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
-      const threads = rows.map((th) => ({
-        threadId: String(th.id || th.threadId || th.sessionId || ""),
-        preview: String(th.preview || ""),
-        modelProvider: th.modelProvider || th.model_provider || null,
-        model: th.model || null,
-        reasoningEffort: th.reasoningEffort || th.reasoning_effort || null,
-        createdAt: th.createdAt || th.created_at || null,
-        updatedAt: th.updatedAt || th.updated_at || null,
-        status: th.status && typeof th.status === "object" ? th.status.type || "unknown" : String(th.status || "unknown"),
-        ephemeral: Boolean(th.ephemeral),
-        cwd: th.cwd || th.path || null,
-      }));
-      return { ok: true, threads: threads.filter((t) => t.threadId) };
+      return await this._runSerialized(async (epoch) => {
+        await this._ensureStartedUnlocked(provider, epoch);
+        const limit = Math.max(1, Math.min(100, Number(opts.limit || 30)));
+        const archived = typeof opts.archived === "boolean" ? opts.archived : false;
+        const res = await this._rpc("thread/list", { limit, archived });
+        const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+        const threads = rows.map((th) => ({
+          threadId: String(th.id || th.threadId || th.sessionId || ""),
+          preview: String(th.preview || ""),
+          modelProvider: th.modelProvider || th.model_provider || null,
+          model: th.model || null,
+          reasoningEffort: th.reasoningEffort || th.reasoning_effort || null,
+          createdAt: th.createdAt || th.created_at || null,
+          updatedAt: th.updatedAt || th.updated_at || null,
+          status: th.status && typeof th.status === "object" ? th.status.type || "unknown" : String(th.status || "unknown"),
+          ephemeral: Boolean(th.ephemeral),
+          cwd: th.cwd || th.path || null,
+        }));
+        return { ok: true, threads: threads.filter((t) => t.threadId) };
+      });
     } catch (err) {
       return { ok: false, threads: [], error: err.message || String(err) };
     }
@@ -619,12 +719,19 @@ class AppServerClient {
   async archiveThread(threadId) {
     const id = String(threadId || "").trim();
     if (!id) throw new Error("threadId is required to archive a thread.");
-    await this._ensureStarted();
-    await this._rpc("thread/archive", { threadId: id });
-    return { ok: true, threadId: id };
+    const provider = this.getProvider();
+    return this._runSerialized(async (epoch) => {
+      await this._ensureStartedUnlocked(provider, epoch);
+      await this._rpc("thread/archive", { threadId: id });
+      return { ok: true, threadId: id };
+    });
   }
 
   async reset() {
+    return this._runSerialized(() => this._resetUnlocked());
+  }
+
+  async _resetUnlocked() {
     this._modelsCache = null;
     this._quotaCache = null;
     this._stderrBuf = Buffer.alloc(0);
@@ -633,11 +740,20 @@ class AppServerClient {
     this._stderrDiscardSecretMode = null;
     this._stderrDecoder = new StringDecoder("utf8");
     this._stderrTruncated = false;
-    await this.close();
+    await this._closeNow();
   }
 
   async close() {
+    this._operationEpoch += 1;
+    const closePromise = this._closeNow();
+    this._operationTail = Promise.allSettled([this._operationTail, closePromise]).then(() => undefined);
+    await closePromise;
+  }
+
+  async _closeNow(expectedChild = null) {
     const child = this.proc;
+    if (expectedChild && child !== expectedChild) return;
+    this._procGen += 1;
     this.proc = null;
     this._initPromise = null;
     this.activeProvider = null;

@@ -54,7 +54,7 @@ function filterToolsForClient(tools, { supportsUi = false, exposeAll = false } =
 }
 
 /**
- * Build the complete 33-tool MCP registry (19 core + 14 app-only).
+ * Build the complete 34-tool MCP registry (19 core + 15 app-only).
  * @param {{ openWorld?: boolean }} [opts]
  */
 function buildToolDefinitions({ openWorld = true } = {}) {
@@ -917,11 +917,30 @@ function buildToolDefinitions({ openWorld = true } = {}) {
           preferredReasoningEffort: uiEffort,
           preferredServiceTier: savedServiceTier,
           saveDiffSnapshots: { type: "boolean", description: "Optional: save completion diff snapshots under tasks/<taskId>/diff-snapshot.json before releasing write locks (initially false)." },
+          updateCheckIntervalHours: { type: "integer", minimum: 0, maximum: 168, description: "Optional: hours between automatic GitHub update checks (0-168, default 6); set 0 to disable periodic checks." },
           expectedSettingsVersion: { type: "integer", minimum: 0, description: "Optional settings version check; conflicts if stale." },
         },
         additionalProperties: false,
       },
       annotations: { title: "UI Update Settings", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "codex_ui_check_updates",
+      title: "UI Check Updates",
+      description:
+        "Check GitHub Releases for a newer Codex Conductor version and refresh the update banner. " + appOnly +
+        "Use for an explicit manual check, not polling; no model-visible tool forces update checks. " +
+        "Queries GitHub Releases (bypassing cache and backoff when force is true, default true), updates local update-check.json cache, respects CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK=1, and makes no repository or config edits. " +
+        "Returns 'update_checked' and a refreshed structuredContent snapshot with updated updateCheck.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          force: { type: "boolean", description: "Optional: bypass update cache and backoff to query GitHub Releases immediately (default true)." },
+        },
+        additionalProperties: false,
+      },
+      annotations: { title: "UI Check Updates", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: openWorld },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
@@ -1103,6 +1122,35 @@ function buildToolDefinitions({ openWorld = true } = {}) {
         additionalProperties: false,
       },
       annotations: { title: "UI Shared Session Context Manager", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "codex_ui_dsh_setup",
+      title: "UI Auto-Configure DeepSeek Harness (DSH)",
+      description:
+        "Inspect local DeepSeek Harness (DSH) profiles and automatically install, update, or remove Codex Conductor's MCP integration. " + appOnly +
+        "Use from the Console's Use with DSH tab; no model-visible tool modifies DSH profiles.\n" +
+        "Behavior: Works regardless of Collaboration Mode; marked destructiveHint=true because install/uninstall edit ~/.dsh/profiles/<profile>/cordis.patch.yml (via lockfile, sibling backup, and atomic write inside a delimited managed block) and openWorldHint=true because install may run `dsh plugin --profile <profile> add @deepseek-ai/dsh-mcp-client@<dsh-version>` to match the local DSH CLI version. " +
+        "inspect is read-only (runs `dsh --version`, lists profiles, inspects package.json/cordis.patch.yml, and renders preview YAML). " +
+        "install skips already-matching MCP client installs, refuses symlinks and manual mcp-codex-conductor conflicts, verifies non-desktop profiles via `dsh --profile <profile> --dump-config`, and optionally enables shared Collaboration Mode. " +
+        "uninstall removes only the Codex Conductor managed block without uninstalling @deepseek-ai/dsh-mcp-client.\n" +
+        "Parameters: Required action ('inspect', 'install', 'uninstall'); profiles (1-16 safe profile names, required for install/uninstall); optional launchMode ('local' node+server.js default when persistent, or 'npx'), envKeys (up to 10 safe env var names forwarded via !!js process.env.<KEY>), enableCollabMode (boolean, install only), and skipPluginInstall (boolean, install only). " +
+        "Example: {action: 'install', profiles: ['desktop', 'tui'], launchMode: 'local', enableCollabMode: true}.\n" +
+        "Returns: 'dsh_setup' and structuredContent {action, ok, partial, collabEnabled, collabUpdated, results, status} (or {action, status} on inspect); invalid profile names, unsafe envKeys, or missing profiles on install/uninstall return isError: true.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["inspect", "install", "uninstall"], description: "Required: inspect local DSH profiles, install/update MCP config for selected profiles, or uninstall Conductor's managed block." },
+          profiles: { type: "array", items: { type: "string" }, description: "Target DSH profile names (e.g. ['desktop', 'tui']). Required for install and uninstall; ignored by inspect." },
+          launchMode: { type: "string", enum: ["local", "npx"], description: "Optional MCP server launch mode: 'local' (node + active server.js, default when persistent) or 'npx' (npx -y antigravity-codex-conductor)." },
+          envKeys: { type: "array", items: { type: "string" }, description: "Optional environment variable names to forward into DSH via !!js process.env.<KEY> (max 10 valid identifier names)." },
+          enableCollabMode: { type: "boolean", description: "Optional (install only): enable Collaboration Mode in the shared Conductor data directory if currently OFF." },
+          skipPluginInstall: { type: "boolean", description: "Optional (install only): skip `dsh plugin add` and only update cordis.patch.yml." },
+        },
+        required: ["action"],
+        additionalProperties: false,
+      },
+      annotations: { title: "UI Auto-Configure DeepSeek Harness (DSH)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: openWorld },
       _meta: { ui: { visibility: ["app"] } },
     },
   ];

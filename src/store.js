@@ -13,6 +13,9 @@ const MAX_STORED_TASKS = 200;
 const MAX_DELETED_TOMBSTONES = 500;
 const DEFAULT_LOG_MAX_BYTES = 2 * 1024 * 1024; // 2 MB
 const DEFAULT_EVENTS_LIMIT = 500;
+const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS = 6;
+const MIN_UPDATE_CHECK_INTERVAL_HOURS = 0;
+const MAX_UPDATE_CHECK_INTERVAL_HOURS = 168;
 const TERMINAL_STATES = new Set(["completed", "failed", "cancelled", "interrupted"]);
 
 class ConflictError extends Error {
@@ -47,6 +50,7 @@ function defaultSettingsObject() {
     autoShareSession: true,
     quotaSaverMode: true,
     saveDiffSnapshots: false,
+    updateCheckIntervalHours: DEFAULT_UPDATE_CHECK_INTERVAL_HOURS,
   };
 }
 
@@ -89,6 +93,13 @@ function normalizeSettings(s) {
     autoShareSession: typeof raw.autoShareSession === "boolean" ? raw.autoShareSession : true,
     quotaSaverMode: typeof raw.quotaSaverMode === "boolean" ? raw.quotaSaverMode : true,
     saveDiffSnapshots: Boolean(raw.saveDiffSnapshots),
+    updateCheckIntervalHours:
+      typeof raw.updateCheckIntervalHours === "number" &&
+      Number.isInteger(raw.updateCheckIntervalHours) &&
+      raw.updateCheckIntervalHours >= MIN_UPDATE_CHECK_INTERVAL_HOURS &&
+      raw.updateCheckIntervalHours <= MAX_UPDATE_CHECK_INTERVAL_HOURS
+        ? raw.updateCheckIntervalHours
+        : DEFAULT_UPDATE_CHECK_INTERVAL_HOURS,
   };
 }
 
@@ -217,6 +228,8 @@ class TaskStore {
     this.writeCount = 0;
     /** @type {{ code: string | null, message: string, at: string } | null} */
     this.lastSaveError = null;
+    /** @type {{ code: string | null, message: string, at: string } | null} */
+    this.stateLoadError = null;
     /** @type {Record<string, any>} */
     this.tasks = {};
     this.settings = defaultSettingsObject();
@@ -234,23 +247,42 @@ class TaskStore {
     return this._settingsVersion;
   }
 
-  /** @returns {{ exists: boolean, parsed: Record<string, any> | null, size: number, mtimeMs: number }} */
+  /** @returns {{ exists: boolean, parsed: Record<string, any> | null, size: number, mtimeMs: number, error: { code: string | null, message: string } | null }} */
   _readDiskStateRaw() {
     if (!fs.existsSync(this.statePath)) {
-      return { exists: false, parsed: null, size: -1, mtimeMs: -1 };
+      return { exists: false, parsed: null, size: -1, mtimeMs: -1, error: null };
     }
     try {
       const st = fs.statSync(this.statePath);
       const raw = fs.readFileSync(this.statePath, "utf8");
       const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return {
+          exists: true,
+          parsed: null,
+          size: st.size,
+          mtimeMs: st.mtimeMs,
+          error: { code: "EINVALIDSTATE", message: "state.json must contain a JSON object." },
+        };
+      }
       return {
         exists: true,
-        parsed: parsed && typeof parsed === "object" ? parsed : null,
+        parsed,
         size: st.size,
         mtimeMs: st.mtimeMs,
+        error: null,
       };
-    } catch {
-      return { exists: true, parsed: null, size: -1, mtimeMs: -1 };
+    } catch (err) {
+      return {
+        exists: true,
+        parsed: null,
+        size: -1,
+        mtimeMs: -1,
+        error: {
+          code: (err && /** @type {any} */ (err).code) || "EINVALIDSTATE",
+          message: (err && /** @type {any} */ (err).message) || String(err),
+        },
+      };
     }
   }
 
@@ -280,6 +312,9 @@ class TaskStore {
     this._dirtySettingsPatch = Object.create(null);
 
     const disk = this._readDiskStateRaw();
+    this.stateLoadError = disk.error
+      ? { ...disk.error, at: new Date(this.now()).toISOString() }
+      : null;
     if (!disk.exists || !disk.parsed) {
       this.tasks = {};
       this.settings = { ...defaults };
@@ -378,6 +413,13 @@ class TaskStore {
         } else {
           // Re-read latest disk state inside the lock and perform conflict-checked merge
           const disk = this._readDiskStateRaw();
+          if (disk.exists && !disk.parsed) {
+            const stateError = new Error(
+              `Refusing to overwrite unreadable state.json. Repair or move the file at ${this.statePath} before saving. ${disk.error?.message || "The file is not a valid JSON object."}`
+            );
+            /** @type {any} */ (stateError).code = disk.error?.code || "EINVALIDSTATE";
+            throw stateError;
+          }
           const parsed = disk.exists && disk.parsed ? disk.parsed : null;
           const diskTasks = parsed && parsed.tasks && typeof parsed.tasks === "object" ? parsed.tasks : {};
           const diskSettings = parsed ? normalizeSettings(parsed.settings) : defaultSettingsObject();
@@ -490,6 +532,7 @@ class TaskStore {
         });
 
         atomicWriteFileSync(this.statePath, payload, { encoding: "utf8" });
+        this.stateLoadError = null;
 
         // Only commit merged state into memory after durable write succeeds
         this.tasks = nextTasks;
@@ -598,6 +641,11 @@ class TaskStore {
         message: (err && /** @type {any} */ (err).message) || String(err),
         at: new Date(this.now()).toISOString(),
       };
+      if (this.lastSaveError.code === "EINVALIDSTATE") {
+        // State-file corruption is not a transient disk error. Keep changes dirty for an
+        // explicit recovery, but do not retry and risk overwriting a repaired file later.
+        throw err;
+      }
       const base = this.saveDelayMs > 0 ? this.saveDelayMs : 400;
       this._retryDelayMs = this._retryDelayMs
         ? Math.min(this._retryDelayMs * 2, 30000)
@@ -623,7 +671,9 @@ class TaskStore {
 
   getHealth() {
     return {
+      dataDir: this.dataDir,
       lastSaveError: this.lastSaveError,
+      stateLoadError: this.stateLoadError,
       dirty: this._dirty,
       writeCount: this.writeCount,
       saveDelayMs: this.saveDelayMs,
@@ -1127,6 +1177,8 @@ class TaskStore {
    *   showQuotaBanner: boolean,
    *   autoShareSession: boolean,
    *   quotaSaverMode: boolean,
+   *   saveDiffSnapshots: boolean,
+   *   updateCheckIntervalHours: number,
    * }}
    */
   getSettings() {
@@ -1160,18 +1212,41 @@ class TaskStore {
           ? this.settings.quotaSaverMode
           : true,
       saveDiffSnapshots: Boolean(this.settings?.saveDiffSnapshots),
+      updateCheckIntervalHours:
+        typeof this.settings?.updateCheckIntervalHours === "number" &&
+        Number.isInteger(this.settings.updateCheckIntervalHours) &&
+        this.settings.updateCheckIntervalHours >= MIN_UPDATE_CHECK_INTERVAL_HOURS &&
+        this.settings.updateCheckIntervalHours <= MAX_UPDATE_CHECK_INTERVAL_HOURS
+          ? this.settings.updateCheckIntervalHours
+          : DEFAULT_UPDATE_CHECK_INTERVAL_HOURS,
     };
   }
 
   /**
    * Persist partial settings patch atomically.
-   * @param {Partial<{ preferredProvider: string | null, preferredModel: string | null, fastModel: string | null, preferredReasoningEffort: string | null, preferredServiceTier: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean, showQuotaBanner: boolean, autoShareSession: boolean, quotaSaverMode: boolean }>} patch
+   * @param {Partial<{ preferredProvider: string | null, preferredModel: string | null, fastModel: string | null, preferredReasoningEffort: string | null, preferredServiceTier: string | null, collaborationEnabled: boolean, defaultEphemeral: boolean, telemetryEnabled: boolean, hideTelemetryContent: boolean, showQuotaBanner: boolean, autoShareSession: boolean, quotaSaverMode: boolean, saveDiffSnapshots: boolean, updateCheckIntervalHours: number }>} patch
    */
   updateSettings(patch = {}, opts = {}) {
     const prevSettings = this.getSettings();
     const next = this.getSettings();
     /** @type {Record<string, any>} */
     const fieldDelta = Object.create(null);
+
+    if (Object.prototype.hasOwnProperty.call(patch, "updateCheckIntervalHours")) {
+      const intervalHours = patch.updateCheckIntervalHours;
+      if (
+        typeof intervalHours !== "number" ||
+        !Number.isInteger(intervalHours) ||
+        intervalHours < MIN_UPDATE_CHECK_INTERVAL_HOURS ||
+        intervalHours > MAX_UPDATE_CHECK_INTERVAL_HOURS
+      ) {
+        throw new Error(
+          `Invalid updateCheckIntervalHours: expected an integer between ${MIN_UPDATE_CHECK_INTERVAL_HOURS} and ${MAX_UPDATE_CHECK_INTERVAL_HOURS}.`
+        );
+      }
+      next.updateCheckIntervalHours = intervalHours;
+      fieldDelta.updateCheckIntervalHours = intervalHours;
+    }
 
     if (Object.prototype.hasOwnProperty.call(patch, "preferredProvider")) {
       const raw =
@@ -1415,4 +1490,7 @@ module.exports = {
   ConflictError,
   TERMINAL_STATES,
   isPidAlive,
+  DEFAULT_UPDATE_CHECK_INTERVAL_HOURS,
+  MIN_UPDATE_CHECK_INTERVAL_HOURS,
+  MAX_UPDATE_CHECK_INTERVAL_HOURS,
 };

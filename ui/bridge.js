@@ -40,14 +40,15 @@
     }
   }
 
-  function rpcRequest(method, params) {
+  function rpcRequest(method, params, timeoutMs) {
     const id = nextRpcId++;
+    const effectiveTimeout = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : 15000;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (!pending.has(id)) return;
         pending.delete(id);
         reject(new Error("RPC timeout: " + method));
-      }, 15000);
+      }, effectiveTimeout);
       pending.set(id, { resolve, reject, timer });
       sendRaw({ jsonrpc: "2.0", id, method, params: params || {} });
     });
@@ -87,11 +88,12 @@
     }
   }
 
-  async function callServerTool(name, args) {
+  async function callServerTool(name, args, opts) {
     if (inFlight >= MAX_IN_FLIGHT) return null;
     inFlight += 1;
     try {
-      const res = await rpcRequest("tools/call", { name, arguments: args || {} });
+      const timeoutMs = opts && typeof opts.timeoutMs === "number" ? opts.timeoutMs : 15000;
+      const res = await rpcRequest("tools/call", { name, arguments: args || {} }, timeoutMs);
       return res && res.structuredContent ? res.structuredContent : res;
     } finally {
       inFlight = Math.max(0, inFlight - 1);
@@ -279,7 +281,21 @@
     },
     async updateSettings(patch) {
       const sc = await callServerTool("codex_ui_update_settings", patch || {});
-      if (sc) emit({ type: "snapshot", data: sc });
+      if (sc && !sc.isError) emit({ type: "snapshot", data: sc });
+      return sc;
+    },
+    async checkUpdates(force = true) {
+      const sc = await callServerTool("codex_ui_check_updates", {
+        force: force !== false,
+      });
+      if (sc && !sc.isError) {
+        if ((hasLocalTaskSelection || selectedTaskId || diffSource === "snapshot") && sc.updateCheck) {
+          emit({ type: "updateCheck", data: sc.updateCheck });
+        } else {
+          emit({ type: "snapshot", data: sc });
+        }
+      }
+      return sc;
     },
     async setModel(patch) {
       const sc = await callServerTool("codex_ui_set_model", patch || {});
@@ -331,6 +347,23 @@
     async manageThreads(args) {
       const sc = await callServerTool("codex_ui_threads", args || { action: "list" });
       if (sc) emit({ type: "threads", data: sc });
+      return sc;
+    },
+    async dshSetup(args) {
+      const payload = args || { action: "inspect" };
+      const timeoutMs =
+        payload.action === "install"
+          ? 600000
+          : payload.action === "uninstall"
+            ? 90000
+            : 30000;
+      const sc = await callServerTool("codex_ui_dsh_setup", payload, { timeoutMs });
+      if (sc && !sc.isError) {
+        emit({ type: "dsh", data: sc });
+        if (sc.collabUpdated) {
+          void refreshSnapshot();
+        }
+      }
       return sc;
     },
     async sendToChat(text) {

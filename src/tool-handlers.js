@@ -41,6 +41,8 @@ function errResult(message) {
  *   appServerClient: any,
  *   taskManager: any,
  *   updateChecker: any,
+ *   dshSetup?: any,
+ *   canInvokeUiMutation?: () => boolean,
  *   getHealth: (force?: boolean) => Promise<any>,
  *   snapshots: ReturnType<import("./snapshot-builder").createSnapshotHelpers>,
  *   providerPresets: Record<string, any>,
@@ -57,6 +59,8 @@ function createToolHandlers(deps) {
     appServerClient,
     taskManager,
     updateChecker,
+    dshSetup,
+    canInvokeUiMutation,
     getHealth,
     snapshots,
     providerPresets,
@@ -142,9 +146,10 @@ function createToolHandlers(deps) {
     async codex_doctor(args) {
       const health = await getHealth(Boolean(args.refresh));
       const updateCheck = updateChecker.getCachedState();
-      const authed = Boolean(
-        health.auth?.configured || health.auth?.cliLoggedIn || health.auth?.hasOpenAiApiKey
-      );
+      const authed =
+        typeof health.auth?.configured === "boolean"
+          ? health.auth.configured
+          : Boolean(health.auth?.cliLoggedIn || health.auth?.hasOpenAiApiKey);
       const authMethod =
         health.auth?.method || (health.auth?.cliLoggedIn ? "codex-login" : "OPENAI_API_KEY");
       const providersList = health.auth?.customProvider?.availableProviders;
@@ -172,8 +177,8 @@ function createToolHandlers(deps) {
         `Codex Binary: ${health.ok ? `${health.version || "detected"} (${health.binary?.executable})` : "NOT FOUND"}`,
         `Collaboration Mode: ${settings.collaborationEnabled ? "ON (Antigravity × Codex)" : "OFF (Antigravity Solo)"}`,
         `Auth: ${authed ? `Configured (${authMethod})` : "Not configured"}`,
-        `Preferred Provider: ${settings.preferredProvider || "auto (follow config.toml)"}`,
-        `Preferred Model: ${settings.preferredModel || "auto (follow config.toml)"}${settings.fastModel ? ` (fast ask: ${settings.fastModel})` : ""}${settings.preferredReasoningEffort ? ` | effort: ${settings.preferredReasoningEffort}` : ""}${settings.preferredServiceTier ? ` | speedTier: ${settings.preferredServiceTier}` : ""}`,
+        `Preferred Provider: ${settings.preferredProvider || "auto (Codex CLI settings)"}`,
+        `Preferred Model: ${settings.preferredModel || "auto (Codex CLI settings)"}${settings.fastModel ? ` (fast ask: ${settings.fastModel})` : ""}${settings.preferredReasoningEffort ? ` | effort: ${settings.preferredReasoningEffort}` : ""}${settings.preferredServiceTier ? ` | speedTier: ${settings.preferredServiceTier}` : ""}`,
         `Quota-Saver & Shared Session: quotaSaver=${settings.quotaSaverMode}, autoShareSession=${settings.autoShareSession}`,
         ...formatSafetyLines(safetyAudit, health),
         providerDetails ? `Providers: ${providerDetails}` : "",
@@ -183,6 +188,9 @@ function createToolHandlers(deps) {
         `Git: ${health.git?.available ? health.git.version : "Missing"}`,
         health.store?.lastSaveError
           ? `State save failing: ${health.store.lastSaveError.code || health.store.lastSaveError.message}`
+          : "",
+        health.store?.stateLoadError
+          ? `State file could not be loaded: ${[health.store.stateLoadError.code, health.store.stateLoadError.message].filter(Boolean).join(": ")}`
           : "",
         health.appServer?.stderrTail
           ? `App-Server Stderr Tail: ${health.appServer.stderrTail}`
@@ -448,7 +456,7 @@ function createToolHandlers(deps) {
       const settings = store.setPreferredProvider(args.provider);
       await appServerClient.reset();
       const health = await getHealth(true);
-      const label = settings.preferredProvider || "auto (follow ~/.codex/config.toml)";
+      const label = settings.preferredProvider || "auto (Codex CLI settings)";
       return okResult(`Preferred Codex provider set to: ${label}`, {
         settings,
         providers: health.auth?.customProvider?.providers || [],
@@ -529,8 +537,17 @@ function createToolHandlers(deps) {
         );
       }
       store.updateSettings(settingsPatch);
+      if (Object.prototype.hasOwnProperty.call(settingsPatch, "updateCheckIntervalHours")) {
+        updateChecker.rescheduleAutoRefresh?.();
+      }
       const snap = await buildUiSnapshot("");
       return okResult("settings_updated", snap);
+    },
+
+    async codex_ui_check_updates(args) {
+      await updateChecker.check({ force: args.force !== false });
+      const snap = await buildUiSnapshot("");
+      return okResult("update_checked", snap);
     },
 
     async codex_ui_clear_telemetry() {
@@ -662,6 +679,52 @@ function createToolHandlers(deps) {
       }
       const snap = await buildUiSnapshot("");
       return okResult("session_updated", snap);
+    },
+
+    async codex_ui_dsh_setup(args) {
+      if (typeof canInvokeUiMutation === "function" && !canInvokeUiMutation()) {
+        return errResult(
+          "codex_ui_dsh_setup is an app-only UI tool restricted to MCP Apps UI clients (io.modelcontextprotocol/ui)."
+        );
+      }
+      if (!dshSetup) {
+        return errResult("DSH setup manager is unavailable in this server instance.");
+      }
+      const action = String(args.action || "inspect");
+      try {
+        if (action === "inspect") {
+          const status = await dshSetup.inspect({
+            launchMode: args.launchMode,
+            envKeys: args.envKeys,
+          });
+          return okResult("dsh_setup", { action: "inspect", ok: true, status });
+        }
+        if (action === "install") {
+          if (!Array.isArray(args.profiles) || args.profiles.length === 0) {
+            return errResult("Invalid argument 'profiles': at least one DSH profile name is required for install.");
+          }
+          const result = await dshSetup.install({
+            profiles: args.profiles,
+            launchMode: args.launchMode,
+            envKeys: args.envKeys,
+            enableCollabMode: Boolean(args.enableCollabMode),
+            skipPluginInstall: Boolean(args.skipPluginInstall),
+          });
+          return okResult("dsh_setup", { action: "install", ...result });
+        }
+        if (action === "uninstall") {
+          if (!Array.isArray(args.profiles) || args.profiles.length === 0) {
+            return errResult("Invalid argument 'profiles': at least one DSH profile name is required for uninstall.");
+          }
+          const result = await dshSetup.uninstall({
+            profiles: args.profiles,
+          });
+          return okResult("dsh_setup", { action: "uninstall", ...result });
+        }
+        return errResult(`Unsupported DSH setup action: ${action}`);
+      } catch (err) {
+        return errResult(err && /** @type {any} */ (err).message ? /** @type {any} */ (err).message : String(err));
+      }
     },
   };
 

@@ -189,9 +189,18 @@ class TaskScheduler {
     if (repoBusy) {
       const repoState = this._repoLocks.get(lockKey);
       repoState.queue.push(entry);
-      const initialTask = opts.onCreate({ queued: true });
-      // Queued task returns immediately; caller tracks via codex_wait / codex_status.
-      return initialTask;
+      try {
+        const initialTask = opts.onCreate({ queued: true });
+        // Queued task returns immediately; caller tracks via codex_wait / codex_status.
+        return initialTask;
+      } catch (createErr) {
+        entry.state = "settled";
+        this._removeFromRepoQueue(entry);
+        this._entries.delete(taskId);
+        entry.resolveSettled();
+        entry.rejectLaunch(createErr);
+        throw createErr;
+      }
     }
 
     // Immediate path:

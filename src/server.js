@@ -17,6 +17,7 @@ const {
 } = require("./external-providers");
 const { inspectCodexHealth } = require("./codex-resolver");
 const { UpdateChecker } = require("./update-checker");
+const { createDshSetupManager } = require("./dsh-setup");
 const { buildConsoleHtml, buildSidebarHtml } = require("./ui-builder");
 const { validateToolArguments, projectToolArguments } = require("./validate");
 const {
@@ -42,6 +43,9 @@ const {
 const { errResult, createToolHandlers } = require("./tool-handlers");
 const VERSION = require("./version");
 
+const MAX_MCP_FRAME_BYTES = 16 * 1024 * 1024;
+const MAX_MCP_HEADER_BYTES = 8 * 1024;
+
 const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   "2025-11-25",
   "2025-06-18",
@@ -62,9 +66,11 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([
  *   appServerClient?: AppServerClient,
  *   taskManager?: TaskManager,
  *   updateChecker?: UpdateChecker,
+ *   dshSetup?: ReturnType<typeof createDshSetupManager>,
  *   updateFetchFn?: typeof globalThis.fetch,
  *   autoCheckUpdates?: boolean,
  *   env?: Record<string, string | undefined>,
+ *   homeDir?: string,
  *   now?: () => number,
  *   healthInspector?: (opts?: any) => Promise<any>,
  *   version?: string,
@@ -103,14 +109,16 @@ function createConductorServer(opts = {}) {
       env: opts.env,
       fetchFn: opts.updateFetchFn,
       now: opts.now,
+      getIntervalHours: () => store.getSettings().updateCheckIntervalHours,
     });
   if (opts.autoCheckUpdates !== false) {
-    updateChecker.triggerBackgroundCheck();
+    updateChecker.startAutoRefresh?.();
   }
   const healthInspector = opts.healthInspector || inspectCodexHealth;
   const openWorld = typeof opts.openWorldHint === "boolean" ? opts.openWorldHint : isOpenWorldHintEnabled();
   let cachedHealth = null;
   let cachedHealthAt = 0;
+  let cachedHealthProvider = "";
 
   const clientState = {
     supportsUi: false,
@@ -119,9 +127,16 @@ function createConductorServer(opts = {}) {
 
   async function getHealth(force = false) {
     const now = Date.now();
-    if (force || !cachedHealth || now - cachedHealthAt >= 15000) {
-      cachedHealth = await healthInspector();
+    const preferredProvider = store.getSettings().preferredProvider || "";
+    if (
+      force ||
+      !cachedHealth ||
+      now - cachedHealthAt >= 15000 ||
+      cachedHealthProvider !== preferredProvider
+    ) {
+      cachedHealth = await healthInspector({ preferredProvider });
       cachedHealthAt = now;
+      cachedHealthProvider = preferredProvider;
     }
     const appServerStderrTail =
       typeof appServerClient.getStderrTail === "function"
@@ -153,6 +168,17 @@ function createConductorServer(opts = {}) {
     providerPresets: PROVIDER_PRESETS,
   });
 
+  const dshSetup =
+    opts.dshSetup ||
+    createDshSetupManager({
+      dataDir: store.dataDir,
+      serverScriptPath: __filename,
+      env: opts.env,
+      homeDir: opts.homeDir,
+      getHealth,
+      store,
+    });
+
   const { handleToolCall } = createToolHandlers({
     version,
     store,
@@ -162,6 +188,8 @@ function createConductorServer(opts = {}) {
     appServerClient,
     taskManager,
     updateChecker,
+    dshSetup,
+    canInvokeUiMutation: () => clientState.supportsUi,
     getHealth,
     snapshots,
     providerPresets: PROVIDER_PRESETS,
@@ -350,6 +378,7 @@ function createConductorServer(opts = {}) {
     appServerClient,
     taskManager,
     updateChecker,
+    dshSetup,
     close: async () => {
       try {
         await taskManager.terminateActiveWorkers({ graceMs: 150 });
@@ -365,7 +394,7 @@ function createConductorServer(opts = {}) {
           // Ignore stderr write failure
         }
       }
-      updateChecker.abort();
+      updateChecker.abort?.();
       await appServerClient.close();
     },
     getClientState: () => ({ ...clientState }),
@@ -385,10 +414,14 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
   }
   const store = new TaskStore({ dataDir });
   const extStore = new ExternalProviderStore({ dataDir: store.dataDir });
-  const updateChecker = new UpdateChecker({ dataDir: store.dataDir, currentVersion: VERSION });
+  const updateChecker = new UpdateChecker({
+    dataDir: store.dataDir,
+    currentVersion: VERSION,
+    getIntervalHours: () => store.getSettings().updateCheckIntervalHours,
+  });
   const [health, updateCheck] = await Promise.all([
-    inspectCodexHealth(),
-    updateChecker.check({ timeoutMs: 1800 }),
+    inspectCodexHealth({ preferredProvider: store.getSettings().preferredProvider || "" }),
+    updateChecker.check({ timeoutMs: 4000 }),
   ]);
   const rootDir = path.resolve(__dirname, "..");
   const hooksPresent = fs.existsSync(path.join(rootDir, "hooks.json"));
@@ -446,18 +479,22 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
       .join(", ");
     const updateSummary = updateCheck.disabled
       ? `v${report.version} (update check disabled)`
-      : updateCheck.updateAvailable && updateCheck.latestVersion
-        ? `v${report.version} -> v${updateCheck.latestVersion} available (${updateCheck.releaseUrl || ""})`
-        : updateCheck.latestVersion
-          ? `v${report.version} (latest: v${updateCheck.latestVersion}, up to date)`
-          : `v${report.version} (latest: unavailable)`;
+      : updateCheck.status === "error"
+        ? (updateCheck.latestVersion
+            ? `v${report.version} (update check failed; cached latest: v${updateCheck.latestVersion})`
+            : `v${report.version} (update check failed)`)
+        : updateCheck.updateAvailable && updateCheck.latestVersion
+          ? `v${report.version} -> v${updateCheck.latestVersion} available (${updateCheck.releaseUrl || ""})`
+          : updateCheck.latestVersion
+            ? `v${report.version} (latest: v${updateCheck.latestVersion}, up to date)`
+            : `v${report.version} (latest: unavailable)`;
     console.log(`Antigravity × Codex Conductor v${report.version} — Doctor`);
     console.log(`Version      : ${updateSummary}`);
     console.log(`Codex Binary : ${health.ok ? `${health.version} (${health.binary?.executable})` : "NOT FOUND"}`);
     console.log(`Dual Engine  : exec=${Boolean(health.capabilities?.exec)}, app-server=${Boolean(health.capabilities?.appServer)}`);
     console.log(`Auth         : ${health.auth?.configured ? `Configured (${health.auth.method})` : "Not configured"}`);
     console.log(`Collab Mode  : ${s.collaborationEnabled ? "ON (Dual-Agent)" : "OFF (Solo)"}`);
-    console.log(`Provider     : ${s.preferredProvider || "auto (follow config.toml)"}`);
+    console.log(`Provider     : ${s.preferredProvider || "auto (Codex CLI settings)"}`);
     console.log(`Model        : ${s.preferredModel || "auto"}${s.fastModel ? ` (fast: ${s.fastModel})` : ""} | Effort: ${s.preferredReasoningEffort || "auto"} | Speed: ${s.preferredServiceTier || "auto"}`);
     console.log(`Quota-Saver  : ${s.quotaSaverMode ? "ON" : "OFF"} | Shared Session: ${s.autoShareSession ? "ON" : "OFF"}`);
     for (const line of formatSafetyLines(safetyAudit, health)) {
@@ -471,6 +508,9 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
     console.log(`Hooks / UI   : hooks.json=${hooksPresent ? "ok" : "missing"}, dual-ui=${uiHealthy ? "ok" : "error"}`);
     if (report.store?.lastSaveError) {
       console.log(`State save failing: ${report.store.lastSaveError.code || report.store.lastSaveError.message}`);
+    }
+    if (report.store?.stateLoadError) {
+      console.log("State file could not be loaded: " + [report.store.stateLoadError.code, report.store.stateLoadError.message].filter(Boolean).join(": "));
     }
     if (health.warnings?.length) {
       console.log(`Warnings     : ${health.warnings.join(" | ")}`);
@@ -653,6 +693,20 @@ function startStdioServer(argv = process.argv.slice(2)) {
   /** @type {Set<Promise<any>>} */
   const inFlight = new Set();
   let closing = false;
+  let inputRejected = false;
+  let closeInput;
+  function rejectInput(reason) {
+    if (inputRejected) return;
+    inputRejected = true;
+    rawBuffer = Buffer.alloc(0);
+    try {
+      process.stderr.write("MCP stdio input rejected: " + reason + "\n");
+    } catch {
+      // Ignore stderr write failure
+    }
+    process.stdin.pause();
+    if (closeInput) closeInput();
+  }
   function dispatch(parsed, mode) {
     if (closing) return;
     const p = Promise.resolve(dispatchInner(parsed, mode)).finally(() => {
@@ -663,21 +717,42 @@ function startStdioServer(argv = process.argv.slice(2)) {
 
   function drain() {
     while (rawBuffer.length > 0) {
+      while (rawBuffer.length > 0 && (rawBuffer[0] === 0x0a || rawBuffer[0] === 0x0d)) rawBuffer = rawBuffer.subarray(1);
+      if (rawBuffer.length === 0) return;
       const head = rawBuffer.subarray(0, Math.min(rawBuffer.length, 64)).toString("utf8");
-      if (/^Content-Length:/i.test(head.trimStart())) {
+      if (/^[ \t]*Content-Length[ \t]*:/i.test(head)) {
         framingMode = "lsp";
         const sep = rawBuffer.indexOf("\r\n\r\n");
-        const lfSep = sep < 0 ? rawBuffer.indexOf("\n\n") : -1;
-        const headerEnd = sep >= 0 ? sep : lfSep;
-        const sepLen = sep >= 0 ? 4 : 2;
-        if (headerEnd < 0) return;
-        const header = rawBuffer.subarray(0, headerEnd).toString("utf8");
-        const m = header.match(/Content-Length:\s*(\d+)/i);
-        if (!m) {
-          rawBuffer = rawBuffer.subarray(headerEnd + sepLen);
-          continue;
+        const lfSep = rawBuffer.indexOf("\n\n");
+        const headerEnd = sep < 0 ? lfSep : lfSep < 0 ? sep : Math.min(sep, lfSep);
+        const sepLen = headerEnd === sep ? 4 : 2;
+        if (headerEnd < 0) {
+          if (rawBuffer.length >= MAX_MCP_HEADER_BYTES + 4) rejectInput("header exceeds 8 KiB");
+          return;
         }
-        const contentLen = Number(m[1]);
+        if (headerEnd > MAX_MCP_HEADER_BYTES) {
+          rejectInput("header exceeds 8 KiB");
+          return;
+        }
+        const header = rawBuffer.subarray(0, headerEnd).toString("utf8");
+        const headerLines = header.split(/\r?\n/);
+        const malformedLengthLine = headerLines.some(
+          (line) => /^\s*Content-Length\s*:/i.test(line) && !/^Content-Length:[ \t]*\d+[ \t]*$/i.test(line)
+        );
+        if (malformedLengthLine) {
+          rejectInput("missing or invalid Content-Length");
+          return;
+        }
+        const lengths = headerLines.map((line) => line.match(/^Content-Length:[ \t]*(\d+)[ \t]*$/i)).filter(Boolean);
+        if (lengths.length !== 1) {
+          rejectInput(lengths.length === 0 ? "missing Content-Length" : "duplicate Content-Length");
+          return;
+        }
+        const contentLen = Number(lengths[0][1]);
+        if (!Number.isSafeInteger(contentLen) || contentLen < 0 || contentLen > MAX_MCP_FRAME_BYTES) {
+          rejectInput("Content-Length exceeds " + MAX_MCP_FRAME_BYTES + " bytes");
+          return;
+        }
         const total = headerEnd + sepLen + contentLen;
         if (rawBuffer.length < total) return;
         const text = rawBuffer.subarray(headerEnd + sepLen, total).toString("utf8");
@@ -691,7 +766,14 @@ function startStdioServer(argv = process.argv.slice(2)) {
       }
 
       const nl = rawBuffer.indexOf(0x0a);
-      if (nl < 0) return;
+      if (nl < 0) {
+        if (rawBuffer.length > MAX_MCP_FRAME_BYTES) rejectInput("JSON line exceeds 16 MiB");
+        return;
+      }
+      if (nl > MAX_MCP_FRAME_BYTES) {
+        rejectInput("JSON line exceeds 16 MiB");
+        return;
+      }
       const line = rawBuffer.subarray(0, nl).toString("utf8").trim();
       rawBuffer = rawBuffer.subarray(nl + 1);
       if (!line) continue;
@@ -703,11 +785,6 @@ function startStdioServer(argv = process.argv.slice(2)) {
     }
   }
 
-  process.stdin.on("data", (chunk) => {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
-    rawBuffer = rawBuffer.length === 0 ? buf : Buffer.concat([rawBuffer, buf]);
-    drain();
-  });
   const handleInputClosed = () => {
     if (closing) return;
     closing = true;
@@ -723,17 +800,19 @@ function startStdioServer(argv = process.argv.slice(2)) {
         }),
       ]);
     };
-    const drainInFlight =
-      inFlight.size > 0
-        ? Promise.allSettled(Array.from(inFlight))
-        : Promise.resolve();
+    const drainInFlight = inFlight.size > 0 ? Promise.allSettled(Array.from(inFlight)) : Promise.resolve();
     void drainInFlight
       .then(() => server.close())
       .then(() => waitForPendingWrites())
-      .finally(() => {
-        process.exit(0);
-      });
+      .finally(() => process.exit(0));
   };
+  closeInput = handleInputClosed;
+  process.stdin.on("data", (chunk) => {
+    if (inputRejected || closing) return;
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+    rawBuffer = rawBuffer.length === 0 ? buf : Buffer.concat([rawBuffer, buf]);
+    drain();
+  });
   process.stdin.on("end", handleInputClosed);
   process.stdin.on("close", handleInputClosed);
   process.stdin.resume();

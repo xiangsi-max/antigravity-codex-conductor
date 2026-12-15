@@ -8,7 +8,7 @@ const vm = require("node:vm");
 
 const script = fs.readFileSync(path.join(__dirname, "../ui/console.js"), "utf8");
 
-function mountConsole() {
+function mountConsole({ clipboardAvailable = true, enableDshBridge = false } = {}) {
   const controls = new Map();
   const tabs = new Map();
   const taskCards = new Map();
@@ -18,9 +18,16 @@ function mountConsole() {
   let save = async () => null;
   let setModelCalls = [];
   let setModelHandler = (patch) => { setModelCalls.push(patch); return Promise.resolve(null); };
+  let updateSettingsCalls = [];
+  let updateSettingsHandler = (patch) => { updateSettingsCalls.push({ ...patch }); return Promise.resolve(null); };
+  let checkUpdatesCalls = [];
+  let checkUpdatesHandler = (force) => { checkUpdatesCalls.push(Boolean(force)); return Promise.resolve(null); };
+  let dshSetupCalls = [];
+  let dshSetupHandler = (args) => { dshSetupCalls.push({ ...args }); return Promise.resolve(null); };
   let getModelsCalls = [];
   let reworkHandler = async () => null;
   let refreshes = 0;
+  let clipboardText = "";
   const root = {
     set innerHTML(markup) {
       controls.clear();
@@ -79,13 +86,16 @@ function mountConsole() {
     getModels: (force) => { getModelsCalls.push(Boolean(force)); },
     getQuota() {},
     setModel: (patch) => setModelHandler(patch),
+    updateSettings: (patch) => updateSettingsHandler(patch),
+    checkUpdates: (force) => checkUpdatesHandler(force),
     reworkTask: (args) => reworkHandler(args),
     manageProviders: (args) => save(args),
+    ...(enableDshBridge ? { dshSetup: (args) => dshSetupHandler(args) } : {}),
     refresh: () => { refreshes += 1; },
   };
   vm.runInNewContext(script, {
     window: { CodexConductorBridge: bridge },
-    navigator: { language: "en" },
+    navigator: { language: "en", ...(clipboardAvailable ? { clipboard: { writeText: async (value) => { clipboardText = value; } } } : {}) },
     document: { getElementById: (id) => id === "app" ? root : controls.get(id) || null },
   });
   return {
@@ -93,7 +103,11 @@ function mountConsole() {
     get markup() { return root.markup; },
     get refreshes() { return refreshes; },
     get setModelCalls() { return setModelCalls; },
+    get updateSettingsCalls() { return updateSettingsCalls; },
+    get checkUpdatesCalls() { return checkUpdatesCalls; },
+    get dshSetupCalls() { return dshSetupCalls; },
     get getModelsCalls() { return getModelsCalls; },
+    get clipboardText() { return clipboardText; },
     tab: (name) => tabs.get(name).click(),
     selectTask: (taskId) => taskCards.get(taskId).click(),
     control: (id) => controls.get(id),
@@ -116,6 +130,10 @@ function mountConsole() {
     setSave: (fn) => { save = fn; },
     setRework: (fn) => { reworkHandler = fn; },
     setModelHandler: (fn) => { setModelHandler = (patch) => { setModelCalls.push(patch); return fn(patch); }; },
+    setUpdateSettingsHandler: (fn) => { updateSettingsHandler = (patch) => { updateSettingsCalls.push({ ...patch }); return fn(patch); }; },
+    setCheckUpdatesHandler: (fn) => { checkUpdatesHandler = (force) => { checkUpdatesCalls.push(Boolean(force)); return fn(force); }; },
+    setDshSetupHandler: (fn) => { dshSetupHandler = (args) => { dshSetupCalls.push({ ...args }); return fn(args); }; },
+    dshEvent: (data) => emit({ type: "dsh", data }),
   };
 }
 
@@ -521,6 +539,65 @@ test("Console and Sidebar CSS explicitly set dark/light color-scheme and opaque 
     assert.match(css, /--cc-select-menu-bg:\s*#ffffff;/, `${label} must define opaque light select popup bg`);
     assert.match(css, /\.(cc|cs)-select option,\s*\n\.(cc|cs)-select optgroup\s*\{[\s\S]*?background-color:\s*var\(--cc-select-menu-bg\);[\s\S]*?color:\s*var\(--cc-select-menu-text\);/, `${label} must style select option/optgroup contrast`);
   }
+  assert.match(consoleCss, /\.cc-tabs\s*\{[\s\S]*?overflow-x:\s*auto;[\s\S]*?scrollbar-width:\s*thin;/, "console tabs must expose horizontal scrolling in narrow panes");
+});
+
+test("Console provider auto label resolves the Codex CLI provider and DSH setup tab is usable", async () => {
+  const ui = mountConsole();
+  assert.match(ui.markup, /Auto → openai/);
+  ui.snapshot({ settings: {}, tasks: [] });
+  assert.match(ui.markup, /<option value="openai" >OpenAI \(official\)<\/option>/);
+  ui.snapshot({
+    settings: { preferredProvider: "removed" },
+    tasks: [],
+    health: { auth: { customProvider: { activeProvider: "relay", providers: [{ name: "relay", endpointType: "remote" }] } } },
+  });
+  assert.match(
+    ui.markup,
+    /<option value="removed" selected>removed \(missing from config\.toml\)<\/option>/,
+    "a stale saved provider must stay visible instead of silently showing Auto"
+  );
+  ui.tab("dsh");
+  assert.match(ui.markup, /Use Codex Conductor from DeepSeek Harness/);
+  assert.match(ui.markup, /@deepseek-ai\/dsh-mcp-client/);
+  assert.match(ui.markup, /@deepseek-ai\/dsh-mcp-client@&lt;dsh-version&gt;/);
+  assert.match(ui.markup, /startupTimeoutMs: 120000/);
+  assert.ok(ui.markup.includes("args: [-y, antigravity-codex-conductor]"));
+  assert.ok(ui.markup.includes("cwd: ."));
+  assert.match(ui.markup, /Match the MCP client package version to dsh --version/);
+  assert.match(ui.markup, /MCP server starts in DSH's current directory/);
+  assert.match(ui.markup, /so settings, collaboration mode, and task history/);
+  assert.match(ui.markup, /keep the whole --data-dir=... value as one argument/);
+  assert.match(ui.markup, /starts its own local MCP server instance/);
+  assert.match(ui.markup, /mcp__codex_conductor__codex_dispatch/);
+  assert.match(ui.markup, /The DSH profile does not display Antigravity/);
+  await ui.click("cc-copy-dsh-config");
+  assert.match(ui.clipboardText, /serverName: codex_conductor/);
+  assert.match(ui.clipboardText, /cwd: \./);
+  assert.match(ui.clipboardText, /toolCallTimeoutMs: 600000/);
+  assert.match(ui.clipboardText, /startupTimeoutMs: 120000/);
+  assert.match(ui.markup, /Copied/);
+});
+
+test("Console explains when DSH setup cannot access the clipboard", async () => {
+  const ui = mountConsole({ clipboardAvailable: false });
+  ui.snapshot({ settings: {}, tasks: [] });
+  ui.tab("dsh");
+  await ui.click("cc-copy-dsh-config");
+  assert.match(ui.markup, /Clipboard access is unavailable/);
+});
+
+test("Console copies the active Conductor data directory into the DSH configuration", async () => {
+  const ui = mountConsole();
+  const dataDir = "C:\\Users\\Ada\\App Data\\codex-conductor-data";
+  ui.snapshot({ settings: {}, tasks: [], health: { store: { dataDir } } });
+  ui.tab("dsh");
+  await ui.click("cc-copy-dsh-config");
+  assert.ok(
+    ui.clipboardText.includes(`args: [-y, antigravity-codex-conductor, ${JSON.stringify("--data-dir=" + dataDir)}]`),
+    "DSH config should quote and escape the actual Windows data path as one YAML argument"
+  );
+  assert.match(ui.markup, /active Conductor data directory/);
 });
 
 
@@ -713,4 +790,507 @@ test("Sidebar labels inactive saved external preferredModel consistently with co
   emit({ type: "snapshot", data: { externalProviders: [{ ...activeExt, allowCodexCli: false }], settings: { preferredModel: "catee/gpt-6.3-astra" }, tasks: [] } });
   select = root.markup.match(/<select\b[^>]*id="cs-model"[^>]*>([\s\S]*?)<\/select>/)[1];
   assert.match(select, /<option value="catee\/gpt-6\.3-astra" selected>catee\/gpt-6\.3-astra \(Ask-only \/ disabled\)<\/option>/);
+
+  emit({ type: "snapshot", data: { externalProviders: [], settings: { preferredProvider: "openai" }, tasks: [], health: { auth: { customProvider: { providers: [{ name: "relay", endpointType: "remote" }] } } } } });
+  const providerSelect = root.markup.match(/<select\b[^>]*id="cs-provider"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(providerSelect, /<option value="openai" selected>OpenAI \(official\)<\/option>/);
+  assert.match(providerSelect, /<option value="relay"/);
+
+  emit({ type: "snapshot", data: { externalProviders: [], settings: { preferredProvider: "removed" }, tasks: [], health: { auth: { customProvider: { providers: [{ name: "relay", endpointType: "remote" }] } } } } });
+  const staleProviderSelect = root.markup.match(/<select\b[^>]*id="cs-provider"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(staleProviderSelect, /<option value="removed" selected>removed \(missing from config\.toml\)<\/option>/);
+
+  emit({ type: "snapshot", data: { externalProviders: [], settings: { preferredProvider: "ollama" }, tasks: [], health: { auth: { customProvider: { providers: [] } } } } });
+  const ollamaSelect = root.markup.match(/<select\b[^>]*id="cs-provider"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(ollamaSelect, /<option value="ollama" selected>ollama \(built-in local\)<\/option>/);
+  assert.doesNotMatch(ollamaSelect, /missing from config\.toml/);
+});
+
+test("Console guards DSH copy until initial snapshot arrives and resets copy state on dataDir or tab change", async () => {
+  const ui = mountConsole();
+  ui.tab("dsh");
+  assert.equal(ui.control("cc-copy-dsh-config").disabled, true, "copy button must stay disabled before first snapshot loads");
+  assert.match(ui.markup, /Waiting for Conductor status to load the active data directory/);
+  await ui.click("cc-copy-dsh-config");
+  assert.equal(ui.clipboardText, "", "clicking disabled copy button before snapshot must not write stale config");
+
+  const firstDir = "C:\\Users\\Ada\\App Data\\dir-one";
+  ui.snapshot({ settings: {}, tasks: [], health: { store: { dataDir: firstDir } } });
+  assert.equal(ui.control("cc-copy-dsh-config").disabled, false);
+  await ui.click("cc-copy-dsh-config");
+  assert.ok(ui.clipboardText.includes(JSON.stringify("--data-dir=" + firstDir)));
+  assert.match(ui.markup, /Copied/);
+
+  const secondDir = "C:\\Users\\Ada\\App Data\\dir-two";
+  ui.snapshot({ settings: {}, tasks: [], health: { store: { dataDir: secondDir } } });
+  assert.doesNotMatch(ui.markup, /Copied ✓/, "copied indicator must reset when active dataDir changes");
+
+  await ui.click("cc-copy-dsh-config");
+  assert.match(ui.markup, /Copied/);
+  ui.tab("overview");
+  ui.tab("dsh");
+  assert.doesNotMatch(ui.markup, /Copied ✓/, "copied indicator must reset after switching tabs");
+});
+
+test("Console surfaces built-in local providers, specific auth warnings, and store errors in Health tab", () => {
+  const ui = mountConsole();
+  ui.snapshot({
+    settings: { preferredProvider: "lmstudio" },
+    tasks: [],
+    health: {
+      ok: true,
+      auth: { configured: true, method: "builtin-local:lmstudio", customProvider: { activeProvider: null, providers: [] } },
+      warnings: [],
+    },
+  });
+  const provSelect = ui.markup.match(/<select\b[^>]*id="cc-provider-select"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(provSelect, /<option value="lmstudio" selected>lmstudio \(built-in local\)<\/option>/);
+  assert.doesNotMatch(provSelect, /missing from config\.toml/);
+
+  ui.snapshot({
+    settings: { preferredProvider: "custom" },
+    tasks: [],
+    health: {
+      ok: true,
+      auth: { configured: false, method: "missing-env:CUSTOM_API_KEY", customProvider: { activeProvider: "custom", providers: [{ name: "custom", endpointType: "remote" }] } },
+      warnings: ['Provider "custom" requires environment variable "CUSTOM_API_KEY", but it is not set.'],
+      store: { stateLoadError: { code: "EINVALIDSTATE", message: "Unexpected end of JSON input" }, lastSaveError: null },
+    },
+  });
+  assert.match(ui.markup, /requires environment variable &quot;CUSTOM_API_KEY&quot;/);
+  assert.doesNotMatch(ui.markup, /No Codex CLI authentication detected/);
+
+  ui.tab("health");
+  assert.match(ui.markup, /EINVALIDSTATE: Unexpected end of JSON input/);
+  assert.doesNotMatch(ui.markup, /All checks nominal/);
+});
+
+test("Console Health tab supports configurable auto-refresh interval and manual update checks", async () => {
+  const ui = mountConsole();
+  ui.snapshot({
+    version: "0.10.4",
+    settings: { updateCheckIntervalHours: 12 },
+    tasks: [],
+    updateCheck: {
+      currentVersion: "0.10.4",
+      latestVersion: "0.10.4",
+      updateAvailable: false,
+      checkedAt: "2026-12-15T10:00:00.000Z",
+      disabled: false,
+      status: "up-to-date",
+      intervalHours: 12,
+      autoCheckEnabled: true,
+    },
+    health: { ok: true, auth: { configured: true, method: "codex-login" }, warnings: [] },
+  });
+  ui.tab("health");
+  assert.match(ui.markup, /Version &amp; Update Checks/);
+  assert.match(ui.markup, /Up to date \(v0\.10\.4\)/);
+  const intervalSelect = ui.markup.match(/<select\b[^>]*id="cc-update-interval"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(intervalSelect, /<option value="12" selected>Every 12 hours<\/option>/);
+  assert.match(intervalSelect, /<option value="0" >Manual only \(off\)<\/option>/);
+
+  ui.change("cc-update-interval", "3");
+  assert.deepEqual(ui.updateSettingsCalls, [{ updateCheckIntervalHours: 3 }]);
+
+  ui.setCheckUpdatesHandler(async () => {
+    const updated = {
+      version: "0.10.4",
+      settings: { updateCheckIntervalHours: 3 },
+      tasks: [],
+      updateCheck: {
+        currentVersion: "0.10.4",
+        latestVersion: "0.11.0",
+        updateAvailable: true,
+        releaseUrl: "https://github.com/xiangsi-max/antigravity-codex-conductor/releases/tag/v0.11.0",
+        checkedAt: "2026-12-15T12:00:00.000Z",
+        disabled: false,
+        status: "update-available",
+        intervalHours: 3,
+        autoCheckEnabled: true,
+      },
+      health: { ok: true, auth: { configured: true, method: "codex-login" }, warnings: [] },
+    };
+    ui.snapshot(updated);
+    return updated;
+  });
+  await ui.click("cc-check-updates");
+  assert.deepEqual(ui.checkUpdatesCalls, [true]);
+  assert.match(ui.markup, /New Codex Conductor v0\.11\.0 available/);
+  assert.match(ui.markup, /Update available: v0\.11\.0/);
+
+  // Dismissing the banner and manually checking again re-shows the update banner
+  ui.click("cc-dismiss-update");
+  assert.doesNotMatch(ui.markup, /New Codex Conductor v0\.11\.0 available/);
+  await ui.click("cc-check-updates");
+  assert.match(ui.markup, /New Codex Conductor v0\.11\.0 available/);
+});
+
+test("Sidebar manual check-updates button invokes bridge.checkUpdates and displays result", async () => {
+  const sidebarScript = fs.readFileSync(path.join(__dirname, "../ui/sidebar.js"), "utf8");
+  const controls = new Map();
+  let emit;
+  const checkCalls = [];
+  const root = {
+    markup: "",
+    set innerHTML(html) {
+      this.markup = html;
+      controls.clear();
+      for (const [, id] of html.matchAll(/<(?:button|select)\b[^>]*\sid="([^"]+)"/g)) {
+        controls.set(id, {});
+      }
+    },
+    querySelectorAll() { return []; },
+  };
+  let nextUpdateCheck = {
+    currentVersion: "0.10.4",
+    latestVersion: "0.10.4",
+    updateAvailable: false,
+    disabled: false,
+    status: "up-to-date",
+  };
+  const bridge = {
+    onEvent: (fn) => { emit = fn; },
+    connect() {},
+    setSelectedTaskId() {},
+    getModels() {},
+    getQuota() {},
+    setModel() { return Promise.resolve(null); },
+    setProvider() {},
+    setCollabMode() {},
+    refresh() {},
+    checkUpdates: async (force) => {
+      checkCalls.push(Boolean(force));
+      const snap = { version: "0.10.4", settings: {}, tasks: [], updateCheck: nextUpdateCheck };
+      emit({ type: "snapshot", data: snap });
+      return snap;
+    },
+  };
+  vm.runInNewContext(sidebarScript, {
+    window: { CodexConductorBridge: bridge },
+    navigator: { language: "en" },
+    document: { getElementById: (id) => (id === "app" ? root : controls.get(id) || null) },
+  });
+  emit({ type: "snapshot", data: { version: "0.10.4", settings: {}, tasks: [] } });
+  await controls.get("cs-check-updates").onclick();
+  assert.deepEqual(checkCalls, [true]);
+  assert.match(root.markup, /Up to date \(v0\.10\.4\)/);
+
+  nextUpdateCheck = {
+    currentVersion: "0.10.4",
+    latestVersion: "0.11.0",
+    updateAvailable: true,
+    releaseUrl: "https://github.com/xiangsi-max/antigravity-codex-conductor/releases/tag/v0.11.0",
+    disabled: false,
+    status: "update-available",
+  };
+  await controls.get("cs-check-updates").onclick();
+  assert.match(root.markup, /Update v0\.11\.0 available/);
+
+  // A subsequent failed manual check must prioritize the error notice over stale cached updateAvailable
+  nextUpdateCheck = {
+    currentVersion: "0.10.4",
+    latestVersion: "0.11.0",
+    updateAvailable: true,
+    disabled: false,
+    status: "error",
+  };
+  await controls.get("cs-check-updates").onclick();
+  assert.match(root.markup, /Update check failed/);
+  assert.doesNotMatch(root.markup, /Update v0\.11\.0 available/);
+  // Dismissing the error notice must NOT reveal stale cached updateAvailable while status is still error
+  controls.get("cs-dismiss-update-notice").onclick();
+  assert.doesNotMatch(root.markup, /Update v0\.11\.0 available/);
+});
+
+test("Bridge checkUpdates preserves selected task detail via updateCheck event and updateSettings ignores isError snapshots", async () => {
+  const bridgeScript = fs.readFileSync(path.join(__dirname, "../ui/bridge.js"), "utf8");
+  const posted = [];
+  const listeners = new Map();
+  const events = [];
+  const parent = { postMessage: (msg) => posted.push(msg) };
+  const win = {
+    parent,
+    addEventListener: (type, fn) => listeners.set(type, fn),
+  };
+  vm.runInNewContext(bridgeScript, {
+    window: win,
+    document: { visibilityState: "visible", documentElement: { dataset: {}, style: { setProperty() {} } } },
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval() {},
+  });
+  const bridge = win.CodexConductorBridge;
+  bridge.onEvent((evt) => events.push(evt));
+
+  // Without a selected task, checkUpdates emits full snapshot
+  const pending1 = bridge.checkUpdates(true);
+  const rpc1 = posted.find((m) => m.method === "tools/call" && m.params.name === "codex_ui_check_updates");
+  assert.ok(rpc1);
+  assert.deepEqual({ ...rpc1.params.arguments }, { force: true });
+  listeners.get("message")({
+    source: parent,
+    data: { jsonrpc: "2.0", id: rpc1.id, result: { structuredContent: { version: "0.10.4", updateCheck: { latestVersion: "0.11.0", updateAvailable: true } } } },
+  });
+  const res1 = await pending1;
+  assert.equal(res1.updateCheck.latestVersion, "0.11.0");
+  assert.equal(events.some((e) => e.type === "snapshot" && e.data?.updateCheck?.latestVersion === "0.11.0"), true);
+
+  // With a selected task, checkUpdates emits updateCheck only so selectedTask/selectedDiff are not clobbered
+  events.length = 0;
+  bridge.setSelectedTaskId("task-focused");
+  const pending2 = bridge.checkUpdates(true);
+  const rpc2 = posted.at(-1);
+  listeners.get("message")({
+    source: parent,
+    data: { jsonrpc: "2.0", id: rpc2.id, result: { structuredContent: { version: "0.10.4", selectedTaskId: "task-other", updateCheck: { latestVersion: "0.12.0", updateAvailable: true } } } },
+  });
+  await pending2;
+  assert.equal(events.some((e) => e.type === "updateCheck" && e.data?.latestVersion === "0.12.0"), true);
+  assert.equal(events.some((e) => e.type === "snapshot"), false);
+
+  // updateSettings error payload must not emit a corrupt snapshot
+  events.length = 0;
+  const pendingErr = bridge.updateSettings({ updateCheckIntervalHours: 6 });
+  const rpcErr = posted.at(-1);
+  listeners.get("message")({
+    source: parent,
+    data: { jsonrpc: "2.0", id: rpcErr.id, result: { isError: true, content: [{ type: "text", text: "state.json unreadable" }] } },
+  });
+  const errRes = await pendingErr;
+  assert.equal(errRes.isError, true);
+  assert.equal(events.length, 0);
+});
+
+test("Console DSH one-click auto-setup inspects profiles, supports multi-select & local/npx toggle, validates envKeys, installs, and uninstalls", async () => {
+  const ui = mountConsole({ enableDshBridge: true });
+  const dataDir = "C:\\Users\\Ada\\.gemini\\antigravity\\plugin_data\\codex-conductor";
+  const serverScript = "C:\\Users\\Ada\\.gemini\\config\\plugins\\codex-conductor\\src\\server.js";
+  const nodeBin = "C:\\Program Files\\nodejs\\node.exe";
+
+  const makeStatus = (overrides = {}) => ({
+    dshInstalled: true,
+    dshVersion: "0.3.0-rc.2",
+    dshHome: "C:\\Users\\Ada\\.dsh",
+    dataDir,
+    defaultLaunchMode: "local",
+    activeLaunchMode: "local",
+    localLaunchAvailable: true,
+    localCommand: nodeBin,
+    localServerScript: serverScript,
+    recommendedEnvKeys: [],
+    collabEnabled: false,
+    profiles: [
+      { name: "desktop", isDesktopProfile: true, mcpClientInstalled: false, mcpClientVersion: null, mcpClientVersionMatches: false, hasManagedBlock: false, hasManualEntry: false, status: "unconfigured" },
+      { name: "tui", isDesktopProfile: false, mcpClientInstalled: true, mcpClientVersion: "0.3.0-rc.2", mcpClientVersionMatches: true, hasManagedBlock: false, hasManualEntry: false, status: "unconfigured" },
+      { name: "web", isDesktopProfile: false, mcpClientInstalled: false, mcpClientVersion: null, mcpClientVersionMatches: false, hasManagedBlock: false, hasManualEntry: false, status: "unconfigured" },
+    ],
+    suggestedProfiles: ["desktop", "tui", "web"],
+    ...overrides,
+  });
+
+  ui.setDshSetupHandler(async (args) => {
+    if (args.action === "inspect") {
+      return { action: "inspect", ok: true, status: makeStatus() };
+    }
+    if (args.action === "install") {
+      return {
+        action: "install",
+        ok: true,
+        partial: false,
+        collabEnabled: true,
+        collabUpdated: Boolean(args.enableCollabMode),
+        results: args.profiles.map((p) => ({
+          profile: p,
+          ok: true,
+          pluginAction: p === "tui" ? "already_installed" : "installed",
+          patchAction: "updated",
+          verified: p === "desktop" ? "skipped_desktop" : "passed",
+        })),
+        status: makeStatus({
+          collabEnabled: true,
+          profiles: [
+            { name: "desktop", isDesktopProfile: true, mcpClientInstalled: true, mcpClientVersion: "0.3.0-rc.2", mcpClientVersionMatches: true, hasManagedBlock: true, hasManualEntry: false, configuredMode: args.launchMode, status: "configured" },
+            { name: "tui", isDesktopProfile: false, mcpClientInstalled: true, mcpClientVersion: "0.3.0-rc.2", mcpClientVersionMatches: true, hasManagedBlock: true, hasManualEntry: false, configuredMode: args.launchMode, status: "configured" },
+            { name: "web", isDesktopProfile: false, mcpClientInstalled: true, mcpClientVersion: "0.3.0-rc.2", mcpClientVersionMatches: true, hasManagedBlock: args.profiles.includes("web"), hasManualEntry: false, configuredMode: args.profiles.includes("web") ? args.launchMode : null, status: args.profiles.includes("web") ? "configured" : "unconfigured" },
+          ],
+        }),
+      };
+    }
+    if (args.action === "uninstall") {
+      return {
+        action: "uninstall",
+        ok: true,
+        partial: false,
+        results: args.profiles.map((p) => ({ profile: p, ok: true, patchAction: "removed" })),
+        status: makeStatus(),
+      };
+    }
+    return null;
+  });
+
+  ui.snapshot({ settings: { collaborationEnabled: false }, tasks: [], health: { store: { dataDir } } });
+  ui.tab("dsh");
+  // Flush microtask for automatic inspect
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(ui.dshSetupCalls.length, 1);
+  assert.equal(ui.dshSetupCalls[0].action, "inspect");
+  assert.match(ui.markup, /DSH CLI v0\.3\.0-rc\.2/);
+  // Default selects desktop & tui (not web) and defaults to local launch mode
+  assert.equal(ui.control("cc-dsh-prof-desktop").checked, true);
+  assert.equal(ui.control("cc-dsh-prof-tui").checked, true);
+  assert.equal(ui.control("cc-dsh-prof-web").checked, false);
+  assert.ok(ui.markup.includes(JSON.stringify(serverScript).replace(/"/g, "&quot;")), "local mode preview should show local server.js path");
+
+  // Also check web via multi-select, toggle to npx and back to local
+  ui.check("cc-dsh-prof-web", true);
+  assert.equal(ui.control("cc-dsh-prof-web").checked, true);
+  ui.click("cc-dsh-mode-npx");
+  assert.ok(ui.markup.includes("command: npx"));
+  ui.click("cc-dsh-mode-local");
+  assert.ok(ui.markup.includes(JSON.stringify(nodeBin).replace(/"/g, "&quot;")));
+
+  // Reject invalid envKey before calling backend
+  ui.input("cc-dsh-env-keys", "1BAD_ENV");
+  await ui.click("cc-dsh-install");
+  assert.equal(ui.dshSetupCalls.length, 1, "invalid envKey must block install RPC");
+  assert.match(ui.markup, /Invalid environment variable name/);
+
+  // Valid envKey + one-click install for all 3 selected profiles
+  ui.input("cc-dsh-env-keys", "OPENAI_API_KEY");
+  await ui.click("cc-dsh-install");
+  assert.equal(ui.dshSetupCalls.length, 2);
+  assert.equal(ui.dshSetupCalls[1].action, "install");
+  assert.deepEqual([...ui.dshSetupCalls[1].profiles], ["desktop", "tui", "web"]);
+  assert.equal(ui.dshSetupCalls[1].launchMode, "local");
+  assert.deepEqual([...ui.dshSetupCalls[1].envKeys], ["OPENAI_API_KEY"]);
+  assert.equal(ui.dshSetupCalls[1].enableCollabMode, true);
+  assert.match(ui.markup, /Auto-configuration succeeded/);
+  assert.match(ui.markup, /Desktop profile managed by Electron/);
+  assert.match(ui.markup, /Collaboration Mode has been enabled automatically/);
+
+  // Uninstall button is now enabled and removes selected managed profiles
+  assert.equal(ui.control("cc-dsh-uninstall").disabled, false);
+  await ui.click("cc-dsh-uninstall");
+  assert.equal(ui.dshSetupCalls.length, 3);
+  assert.equal(ui.dshSetupCalls[2].action, "uninstall");
+  assert.deepEqual([...ui.dshSetupCalls[2].profiles], ["desktop", "tui", "web"]);
+  assert.match(ui.markup, /Removed Codex Conductor's managed block/);
+
+  // Turning Collaboration Mode OFF via snapshot overrides stale dshState.collabEnabled and restores the checkbox
+  ui.dshEvent({ action: "inspect", ok: true, status: makeStatus({ collabEnabled: true }) });
+  ui.snapshot({ settings: { collaborationEnabled: false }, tasks: [], health: { store: { dataDir } } });
+  assert.ok(ui.control("cc-dsh-enable-collab"), "disabling collab in snapshot must unhide the enable-collab checkbox");
+  ui.check("cc-dsh-enable-collab", false);
+  await ui.click("cc-dsh-install");
+  assert.equal(ui.dshSetupCalls.at(-1).enableCollabMode, false);
+
+  // Untouched auto-filled recommendedEnvKeys clears cleanly when recommendations disappear
+  const ui2 = mountConsole({ enableDshBridge: false });
+  ui2.snapshot({ settings: {}, tasks: [], health: { store: { dataDir } } });
+  ui2.tab("dsh");
+  ui2.dshEvent({ action: "inspect", ok: true, status: makeStatus({ recommendedEnvKeys: ["CUSTOM_KEY"] }) });
+  assert.equal(ui2.control("cc-dsh-env-keys").value, "CUSTOM_KEY");
+  ui2.dshEvent({ action: "inspect", ok: true, status: makeStatus({ recommendedEnvKeys: [] }) });
+  assert.equal(ui2.control("cc-dsh-env-keys").value, "");
+
+  // Invalid env key blocks Copy Config instead of silently omitting env vars
+  ui2.input("cc-dsh-env-keys", "1BAD_TOKEN");
+  await ui2.click("cc-copy-dsh-config");
+  assert.equal(ui2.clipboardText, "", "copy must not write truncated YAML when env key is invalid");
+  assert.match(ui2.markup, /Invalid environment variable name/);
+
+  // Select All + Install with 17 profiles batches into 16 + 1 without failing server max-16 limit
+  const ui17 = mountConsole({ enableDshBridge: true });
+  const seventeenProfiles = Array.from({ length: 17 }, (_, idx) => ({
+    name: `prof-${idx + 1}`,
+    isDesktopProfile: false,
+    mcpClientInstalled: true,
+    mcpClientVersion: "0.3.0-rc.2",
+    mcpClientVersionMatches: true,
+    hasManagedBlock: false,
+    hasManualEntry: false,
+    status: "unconfigured",
+  }));
+  const batchSizes = [];
+  ui17.setDshSetupHandler(async (args) => {
+    if (args.action === "inspect") return { action: "inspect", ok: true, status: makeStatus({ profiles: seventeenProfiles }) };
+    if (args.action === "install") {
+      batchSizes.push(args.profiles.length);
+      return {
+        action: "install",
+        ok: true,
+        partial: false,
+        results: args.profiles.map((p) => ({ profile: p, ok: true, pluginAction: "already_installed", patchAction: "updated", verified: "passed" })),
+        status: makeStatus({ profiles: seventeenProfiles }),
+      };
+    }
+    return null;
+  });
+  ui17.snapshot({ settings: { collaborationEnabled: true }, tasks: [], health: { store: { dataDir } } });
+  ui17.tab("dsh");
+  await new Promise((r) => setImmediate(r));
+  ui17.click("cc-dsh-select-all");
+  await ui17.click("cc-dsh-install");
+  assert.deepEqual(batchSizes, [16, 1], "17 selected profiles should batch into chunks of 16 and 1");
+
+  // RPC saturation (null from updateSettings) reports error and restores persisted update interval
+  const uiSat = mountConsole();
+  uiSat.setUpdateSettingsHandler(async () => null);
+  uiSat.snapshot({ settings: { updateCheckIntervalHours: 6 }, tasks: [] });
+  uiSat.tab("health");
+  await uiSat.change("cc-update-interval", "24");
+  assert.equal(uiSat.control("cc-update-interval").value, "6");
+  assert.match(uiSat.markup, /Last check failed/);
+});
+
+test("bridge.js dshSetup sends codex_ui_dsh_setup, uses extended install timeout, emits dsh event, and refreshes snapshot when collabUpdated", async () => {
+  const bridgeScript = fs.readFileSync(path.join(__dirname, "../ui/bridge.js"), "utf8");
+  const posted = [];
+  const listeners = new Map();
+  const events = [];
+  const timeouts = [];
+  const parent = { postMessage: (msg) => posted.push(msg) };
+  const win = {
+    parent,
+    addEventListener: (type, fn) => listeners.set(type, fn),
+  };
+  vm.runInNewContext(bridgeScript, {
+    window: win,
+    document: { visibilityState: "visible", documentElement: { dataset: {}, style: { setProperty() {} } } },
+    setTimeout: (fn, ms) => { timeouts.push(ms); return setTimeout(fn, ms); },
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval() {},
+  });
+  const bridge = win.CodexConductorBridge;
+  bridge.onEvent((evt) => events.push(evt));
+
+  const pending = bridge.dshSetup({ action: "install", profiles: ["desktop", "tui"], launchMode: "local", enableCollabMode: true });
+  const rpc = posted.find((m) => m.method === "tools/call" && m.params.name === "codex_ui_dsh_setup");
+  assert.ok(rpc);
+  assert.equal(timeouts.at(-1), 600000, "install action should use 600s RPC timeout exceeding backend total budget");
+  listeners.get("message")({
+    source: parent,
+    data: {
+      jsonrpc: "2.0",
+      id: rpc.id,
+      result: {
+        structuredContent: {
+          action: "install",
+          ok: true,
+          collabUpdated: true,
+          status: { dshInstalled: true, dshVersion: "0.3.0-rc.2", profiles: [] },
+        },
+      },
+    },
+  });
+  const res = await pending;
+  assert.equal(res.ok, true);
+  assert.equal(events.some((e) => e.type === "dsh" && e.data?.status?.dshVersion === "0.3.0-rc.2"), true);
+  // collabUpdated=true should kick off a snapshot refresh
+  const snapRpc = posted.find((m) => m.method === "tools/call" && m.params.name === "codex_ui_snapshot");
+  assert.ok(snapRpc, "collabUpdated=true must trigger snapshot refresh");
 });

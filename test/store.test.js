@@ -6,7 +6,12 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const { TaskStore } = require("../src/store");
+const {
+  TaskStore,
+  DEFAULT_UPDATE_CHECK_INTERVAL_HOURS,
+  MIN_UPDATE_CHECK_INTERVAL_HOURS,
+  MAX_UPDATE_CHECK_INTERVAL_HOURS,
+} = require("../src/store");
 
 test("TaskStore persists tasks atomically, appends events, and reconciles stale running tasks", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-"));
@@ -28,6 +33,114 @@ test("TaskStore persists tasks atomically, appends events, and reconciles stale 
     assert.deepEqual(reconciled, ["t1"]);
     assert.equal(store2.getTask("t1").status, "interrupted");
     assert.equal(store2.readEvents("t1").length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("TaskStore preserves unreadable state.json and reports its load and save errors", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-corrupt-"));
+  try {
+    const statePath = path.join(tmpDir, "state.json");
+    const original = '{"settings":{"collaborationEnabled":true},"tasks":{"valuable":';
+    fs.writeFileSync(statePath, original, "utf8");
+
+    const store = new TaskStore({ dataDir: tmpDir, saveDelayMs: 0 });
+    assert.equal(store.getSettings().collaborationEnabled, false, "invalid state should load defaults in memory");
+    assert.equal(store.getHealth().dataDir, tmpDir, "health should expose the active data directory for local UI setup");
+    assert.equal(store.getHealth().stateLoadError.code, "EINVALIDSTATE");
+    assert.match(store.getHealth().stateLoadError.message, /JSON|Unexpected|end/i);
+
+    const { createConductorServer } = require("../src/server");
+    const server = createConductorServer({
+      store,
+      autoCheckUpdates: false,
+      healthInspector: async () => ({
+        ok: true,
+        version: "codex-cli mock",
+        binary: { ok: true, executable: "/usr/bin/codex", source: "PATH", needsShellFallback: false },
+        auth: { configured: true, method: "codex-login" },
+        git: { available: true, version: "git 2.x" },
+        capabilities: { exec: true, appServer: true },
+        warnings: [],
+      }),
+    });
+    try {
+      const doctor = await server.handleMessage({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "codex_doctor", arguments: {} },
+      });
+      assert.equal(doctor.result.structuredContent.store.stateLoadError.code, "EINVALIDSTATE");
+      assert.match(doctor.result.content[0].text, /State file could not be loaded: EINVALIDSTATE/);
+    } finally {
+      await server.close();
+    }
+
+    assert.throws(() => store.setCollaborationEnabled(true), /Refusing to overwrite unreadable state\.json/);
+    assert.equal(fs.readFileSync(statePath, "utf8"), original, "the unreadable file must remain untouched");
+    assert.equal(store.getHealth().lastSaveError.code, "EINVALIDSTATE");
+    assert.equal(store.getHealth().stateLoadError.code, "EINVALIDSTATE");
+    assert.equal(store._timer, null, "corrupt state must not start an automatic retry loop");
+
+    fs.writeFileSync(statePath, JSON.stringify({ settings: { collaborationEnabled: false }, tasks: {} }), "utf8");
+    store.setCollaborationEnabled(true);
+    assert.equal(store.getHealth().stateLoadError, null);
+    assert.equal(JSON.parse(fs.readFileSync(statePath, "utf8")).settings.collaborationEnabled, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("TaskStore rejects valid JSON roots that cannot represent persisted state", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-invalid-root-"));
+  try {
+    const statePath = path.join(tmpDir, "state.json");
+    fs.writeFileSync(statePath, "[]", "utf8");
+    const store = new TaskStore({ dataDir: tmpDir, saveDelayMs: 0 });
+    assert.equal(store.getHealth().stateLoadError.code, "EINVALIDSTATE");
+    assert.throws(() => store.save(), /Refusing to overwrite unreadable state\.json/);
+    assert.equal(fs.readFileSync(statePath, "utf8"), "[]");
+    assert.equal(store._timer, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("TaskStore defaults, persists, reloads, and validates updateCheckIntervalHours", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-update-interval-"));
+  try {
+    assert.equal(DEFAULT_UPDATE_CHECK_INTERVAL_HOURS, 6);
+    assert.equal(MIN_UPDATE_CHECK_INTERVAL_HOURS, 0);
+    assert.equal(MAX_UPDATE_CHECK_INTERVAL_HOURS, 168);
+
+    const store = new TaskStore({ dataDir: tmpDir, saveDelayMs: 0 });
+    assert.equal(store.getSettings().updateCheckIntervalHours, 6);
+
+    for (const hours of [0, 2, 24, 168]) {
+      const updated = store.updateSettings({ updateCheckIntervalHours: hours });
+      assert.equal(updated.updateCheckIntervalHours, hours);
+      const reloaded = new TaskStore({ dataDir: tmpDir, saveDelayMs: 0 });
+      assert.equal(reloaded.getSettings().updateCheckIntervalHours, hours);
+    }
+
+    for (const invalid of [-1, 169, 1.5, "6"]) {
+      assert.throws(
+        () => store.updateSettings({ updateCheckIntervalHours: invalid }),
+        /Invalid updateCheckIntervalHours/
+      );
+    }
+    assert.equal(store.getSettings().updateCheckIntervalHours, 168);
+
+    const statePath = path.join(tmpDir, "state.json");
+    const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    state.settings.updateCheckIntervalHours = 999;
+    fs.writeFileSync(statePath, JSON.stringify(state), "utf8");
+    assert.equal(
+      new TaskStore({ dataDir: tmpDir, saveDelayMs: 0 }).getSettings().updateCheckIntervalHours,
+      6
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

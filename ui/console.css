@@ -472,11 +472,16 @@ html[data-theme="light"] .cc-select {
   border-bottom: 1px solid var(--cc-border);
   overflow-x: auto;
   overflow-y: hidden;
-  scrollbar-width: none;
+  scrollbar-width: thin;
 }
 
 .cc-tabs::-webkit-scrollbar {
-  display: none;
+  height: 5px;
+}
+
+.cc-tabs::-webkit-scrollbar-thumb {
+  background: var(--cc-border);
+  border-radius: 999px;
 }
 
 .cc-tab {
@@ -517,6 +522,226 @@ html[data-theme="light"] .cc-select {
   border-radius: 999px;
   background: rgba(56, 189, 248, 0.14);
   color: var(--cc-accent);
+}
+
+.cc-dsh-steps {
+  margin: 14px 0 18px;
+  padding-left: 22px;
+  color: var(--cc-text);
+  font-size: 12px;
+  line-height: 1.8;
+}
+
+.cc-dsh-steps li + li {
+  margin-top: 10px;
+}
+
+.cc-dsh-steps code,
+.cc-dsh-notes code {
+  color: var(--cc-accent);
+  font-family: var(--cc-mono);
+  overflow-wrap: anywhere;
+}
+
+.cc-dsh-config-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.cc-dsh-config {
+  max-height: 320px;
+  white-space: pre;
+  overflow: auto;
+}
+
+.cc-dsh-notes {
+  margin-top: 14px;
+  color: var(--cc-text-muted);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.cc-dsh-notes p {
+  margin: 8px 0;
+}
+
+.cc-dsh-auto-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cc-dsh-env-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--cc-border);
+  border-radius: 9px;
+  background: var(--cc-bg);
+}
+
+.cc-dsh-env-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.cc-dsh-profiles-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cc-dsh-profile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 9px;
+}
+
+.cc-dsh-profile-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 11px;
+  border: 1px solid var(--cc-border);
+  border-radius: 9px;
+  background: var(--cc-bg);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.cc-dsh-profile-item:hover {
+  border-color: var(--cc-accent);
+}
+
+.cc-dsh-profile-item.is-selected {
+  border-color: var(--cc-accent);
+  background: var(--cc-bg-3);
+}
+
+.cc-dsh-profile-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cc-dsh-profile-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  font-size: 12.5px;
+}
+
+.cc-dsh-profile-meta {
+  font-size: 11px;
+  color: var(--cc-text-muted);
+  font-family: var(--cc-mono);
+  word-break: break-all;
+}
+
+.cc-dsh-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px 14px;
+  padding: 11px 12px;
+  border: 1px solid var(--cc-border);
+  border-radius: 9px;
+  background: var(--cc-bg);
+}
+
+.cc-dsh-mode-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cc-dsh-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.cc-dsh-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--cc-text);
+  cursor: pointer;
+}
+
+.cc-dsh-results {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 12px;
+  border: 1px solid var(--cc-border);
+  border-radius: 9px;
+  background: var(--cc-bg);
+}
+
+.cc-dsh-results.is-ok {
+  border-color: rgba(52, 211, 153, 0.45);
+}
+
+.cc-dsh-results.is-warn {
+  border-color: rgba(251, 191, 36, 0.45);
+}
+
+.cc-dsh-results.is-err {
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.cc-dsh-result-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--cc-border);
+  background: var(--cc-bg-2);
+  font-size: 11.5px;
+}
+
+.cc-dsh-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.cc-dsh-result-detail {
+  color: var(--cc-text-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.cc-dsh-manual-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--cc-text);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cc-dsh-manual-details summary::-webkit-details-marker {
+  display: none;
 }
 
 .cc-banner {
