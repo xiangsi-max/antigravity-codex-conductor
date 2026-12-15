@@ -44,7 +44,10 @@
 
 ---
 
-## What's New in `v0.10.3`
+## What's New in `v0.10.4`
+
+### External `codex_ask` Role Label, System Preamble & Effort Metadata Fix (`v0.10.4`)
+- **Fixed `undefined (<provider>)` External Ask Cards (`src/task-manager.js`, `src/snapshot-builder.js`)**: Fixed `_runExternalAsk` using `roleCfg.roleLabel` and `ROLE_PRESETS[roleCfg.role]?.preamble`, cleared misleading `reasoningEffort` tags on `/chat/completions` external asks (while still validating explicit arguments), and automatically repaired legacy persisted `undefined (<provider>)` labels on read.
 
 ### Opt-In External Codex CLI Channels & Model-Aware Dynamic `reasoningEffort` (`v0.10.3`)
 - **Opt-In External Codex CLI Channels (`src/external-providers.js`, `src/task-manager.js`, `src/process-control.js`, `ui/console.js`, `ui/sidebar.js`)**: External OpenAI-compatible providers in `<dataDir>/providers.json` can opt into `allowCodexCli: true` (default `false`) to drive full Codex CLI workflows (Default model, `codex_dispatch`, `codex_review`, `codex_resume`, `codex_fork`, `codex_rework`) via dynamic Responses-API `-c model_providers.cc_ext_<id>.*` overrides without touching `~/.codex/config.toml` or `~/.codex/auth.json`. API keys pass strictly through child-process `CODEX_CONDUCTOR_PROVIDER_API_KEY` (never in `argv`/state/logs; stripped from `app-server` and non-target spawns), warm threads isolate by a 64-bit endpoint+key routing hash, upstream error/response echoes are redacted (`redactProviderSecrets`), and removing a provider clears/blocks stale external defaults.
@@ -73,7 +76,7 @@
 ## Previously in `v0.9.0`
 
 ### Hardening, Coalesced Storage, Capability-Filtered `tools/list` & Threat Model (`v0.9.0`)
-- **Capability-Filtered `tools/list` (Historical `v0.9.0` Measurements)**: In `v0.9.0`, clients without the `io.modelcontextprotocol/ui` extension received only the 19 model-visible core tools (**51,383 bytes**, −33.1% vs `v0.8.0` baseline **76,774 bytes**); UI clients received all 33 tools (76,936 bytes). Current `v0.10.3` measurements are **45,723 bytes / 19 non-UI tools** (−40.4% vs that baseline) and **71,389 bytes / 33 UI tools**. Set `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` for inspectors/registries such as Glama.
+- **Capability-Filtered `tools/list` (Historical `v0.9.0` Measurements)**: In `v0.9.0`, clients without the `io.modelcontextprotocol/ui` extension received only the 19 model-visible core tools (**51,383 bytes**, −33.1% vs `v0.8.0` baseline **76,774 bytes**); UI clients received all 33 tools (76,936 bytes). Current `v0.10.4` measurements are **45,723 bytes / 19 non-UI tools** (−40.4% vs that baseline) and **71,389 bytes / 33 UI tools**. Set `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` for inspectors/registries such as Glama.
 - **Fixed-Window Coalesced Persistence & Compact `state.json`**: Non-terminal task updates coalesce over a 400 ms fixed window (`CODEX_CONDUCTOR_SAVE_DELAY_MS=0` rolls back to every-write sync) with immediate synchronous flush on terminal transitions (`completed`/`failed`/`cancelled`/`interrupted`), final `commitTask` records, drained EOF/exit hooks, and exponential backoff (400 ms → 30 s) surfaced in `codex_doctor`. On a 200-task × 60-event benchmark (`docs/bench/`): `state.json` shrinks **4.34 MB → 3.10 MB** (−28.6%); single-window 1,000-event bursts drop **1,000 writes → 1 write** (total sync blocking **18.92 µs/event** including the deferred write, caller loop **5.35 µs/event**, vs `v0.8.0` **30,875 µs/event**); sustained streaming caps at **2.24 writes/sec** (≤2.5/s ceiling); terminal flush remains a single immediate sync write (**14.15 ms**).
 - **2 MB Rotating Logs & Bounded Tail Reads**: `events.jsonl` and `stderr.log` rotate safely to `.1` across Windows/macOS/Linux (`CODEX_CONDUCTOR_LOG_MAX_BYTES`); `readStderr` and `readEvents` (default 500 events) read strictly from file tails without loading whole logs into memory.
 - **Truthful Safety Diagnostics, Input Guards & Security Docs**: `codex_doctor` and CLI `--doctor` share `formatSafetyLines` and separate measured `safetyAudit` (`officialCliOnly`, `binaryProvenance`, `provenanceVerified`, `shellFallback`) from declared `safetyPolicy`. Added `src/validate.js` (strict provider-name guard before shell-fallback spawn + schema-driven argument validation), an 8 KB redacted `app-server` stderr ring buffer, `--uninstall` target protection, JSON-RPC `-32603` stdio dispatch error handling, [SECURITY.md](./SECURITY.md), and [docs/threat-model.md](./docs/threat-model.md).
@@ -123,9 +126,9 @@ If you already run `codex exec --worktree` in a terminal and paste review prompt
 | **4 KB Compact Handoffs** | Raw multi-thousand-line stdout/diff floods the parent model's context window | `quotaSaverMode: true` caps handoff message fields (`lastMessage`, compacted `reviewResult`) to `4,000` chars (`COMPACT_HANDOFF_CHARS`), while task logs and `gitDelta` metadata persist on disk and `codex_status({ taskId, includeDiff: true })` computes an on-demand 32 KiB workspace diff |
 | **Live MCP App Console & Sidebar** | Terminal-only text output; manual `config.toml` edits to switch provider/model | `codex_open_console` + `codex_open_status` provide live worker progress, diff viewer, 1-click model/provider/speed-tier switching, and 0-token polling across 14 `visibility: ["app"]` tools |
 
-## Comparison: Why Codex Conductor `v0.10.3`?
+## Comparison: Why Codex Conductor `v0.10.4`?
 
-| Capability | **Codex Conductor `v0.10.3`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | Direct Codex CLI | Single-Worker MCP Wrappers |
+| Capability | **Codex Conductor `v0.10.4`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | Direct Codex CLI | Single-Worker MCP Wrappers |
 | :--- | :--- | :--- | :--- | :--- |
 | **Native Antigravity Plugin** | Built-in `plugin.json`, `hooks.json` & skills — auto-discovered, zero manual config | Antigravity plugin with supervisor workflow & stealth option | N/A | Manual `mcp_config.json` & rule copy |
 | **Quota-Saver Architecture** | Per-lane warm-thread cache reuse + tiered `fastModel` + `4 KB` compact handoffs + capability-filtered `tools/list` (`45,723 B` non-UI) + live `Quota Efficiency` KPI | Focuses on task brief & review oversight | Manual flags | Full context re-sent every turn |

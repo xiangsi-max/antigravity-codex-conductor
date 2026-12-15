@@ -1,6 +1,6 @@
-# Threat Model — Antigravity × Codex Conductor (`v0.10.3`)
+# Threat Model — Antigravity × Codex Conductor (`v0.10.4`)
 
-This document records the concrete security boundaries of `antigravity-codex-conductor` verified directly against the `v0.10.3` source tree.
+This document records the concrete security boundaries of `antigravity-codex-conductor` verified directly against the `v0.10.4` source tree.
 
 ---
 
@@ -90,7 +90,7 @@ Every outbound network call in `src/` (cross-checked against `grep -n "fetch(\|h
 
 ---
 
-## 7. Known Unmitigated Risks (`v0.10.3`)
+## 7. Known Unmitigated Risks (`v0.10.4`)
 
 1. **Cross-host / network-filesystem lock limits**: Local multi-instance coordination (`src/file-lock.js`, `src/store.js`, `src/shared-session.js`, `src/external-providers.js`, `src/telemetry.js`, `src/task-manager.js`) uses atomic `wx` lockfiles, same-host PID liveness verification, and lock-protected re-read/merge with deletion tombstones. Stale lock recovery and mutual exclusion assume processes run on the same host against a local filesystem and are not guaranteed across remote NFS/SMB mounts shared by multiple hosts.
 2. **Unverified OS binary signature**: `binaryProvenance` distinguishes `discovered-unverified` vs `custom-override` (with `overridePathKind` diagnostic classification), but OS code-signing / publisher signatures on the resolved `codex` binary are not cryptographically verified (`provenanceVerified: false`).

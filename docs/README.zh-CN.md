@@ -44,7 +44,10 @@
 
 ---
 
-## `v0.10.3` 外部 Codex CLI 编程通道与动态推理深度
+## `v0.10.4` 外部快问角色展示修复与 `v0.10.3` 新特性
+
+### 外部 `codex_ask` 角色标签、系统提示词与推理档位元数据修复（`v0.10.4`）
+- **修复外部快问任务显示 `undefined (<provider>)`（`src/task-manager.js`、`src/snapshot-builder.js`）**：修正 `_runExternalAsk` 读取 `roleCfg.roleLabel` 与 `ROLE_PRESETS[roleCfg.role]?.preamble`，避免不传输 `reasoning_effort` 的外部 `/chat/completions` 任务卡片误标推理档位（显式入参仍严格校验），并在读取旧历史记录时自动修复 `undefined (<provider>)` 角色标签。
 
 ### 可选外部 Codex CLI 编程通道与模型感知动态推理深度（`v0.10.3`）
 - **外部模型源一键开启 Codex CLI 编程通道（`src/external-providers.js`、`src/task-manager.js`、`src/process-control.js`、`ui/console.js`、`ui/sidebar.js`）**：插件内配置的外部 OpenAI 兼容模型源（`<dataDir>/providers.json`）默认保持 Ask-only，支持一键开启 `allowCodexCli: true` 升级为完整 Codex CLI 编程/评审通道（设为默认模型、`codex_dispatch`、`codex_review`、`codex_resume`、`codex_fork`、`codex_rework`）；通过动态 `-c model_providers.cc_ext_<id>.*`（Responses API）按任务注入，不改写 `~/.codex/config.toml` 与 `~/.codex/auth.json`。API Key 仅经子进程环境变量 `CODEX_CONDUCTOR_PROVIDER_API_KEY` 传递（绝不进入 `argv`/状态文件/日志，并从 `app-server` 及非目标进程清除）；按 64 位端点+凭据哈希隔离热线程泳道，对上游错误与回显做密钥脱敏（`redactProviderSecrets`），删除外部源时自动清理并拦截残留默认模型。
@@ -73,7 +76,7 @@
 ## `v0.9.0` 重点更新回顾
 
 ### 稳定性加固、持久化写合并、`tools/list` 能力过滤与威胁模型（`v0.9.0`）
-- **`tools/list` 按能力过滤（`v0.9.0` 历史测量值）**：`v0.9.0` 中，未声明 `io.modelcontextprotocol/ui` 扩展的客户端仅收到 19 个核心工具（**51,383 字节**，对比 `v0.8.0` 基线 **76,774 字节**减少 33.1%）；UI 客户端收到全部 33 个工具（76,936 字节）。当前 `v0.10.3` 测量值为 **45,723 字节 / 19 个非 UI 工具**（对比该基线减少 40.4%）与 **71,389 字节 / 33 个 UI 工具**。设置 `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` 可对 Glama 等检查器全量暴露。
+- **`tools/list` 按能力过滤（`v0.9.0` 历史测量值）**：`v0.9.0` 中，未声明 `io.modelcontextprotocol/ui` 扩展的客户端仅收到 19 个核心工具（**51,383 字节**，对比 `v0.8.0` 基线 **76,774 字节**减少 33.1%）；UI 客户端收到全部 33 个工具（76,936 字节）。当前 `v0.10.4` 测量值为 **45,723 字节 / 19 个非 UI 工具**（对比该基线减少 40.4%）与 **71,389 字节 / 33 个 UI 工具**。设置 `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` 可对 Glama 等检查器全量暴露。
 - **定长窗口持久化写合并与紧凑 `state.json`**：非终态任务更新按 400 ms 定长窗口合并落盘（设 `CODEX_CONDUCTOR_SAVE_DELAY_MS=0` 可回滚为每次同步写）；进入终态（`completed`/`failed`/`cancelled`/`interrupted`）、终态完整记录提交及 EOF/退出钩子立即同步 flush，磁盘写失败时按指数退避（400 ms → 30 s）重试并在 `codex_doctor` 告警。200 任务 × 60 事件实测（`docs/bench/`）：`state.json` 体积 **4.34 MB → 3.10 MB**（−28.6%）；单窗口内 1,000 事件落盘 **1,000 次 → 1 次**（含延迟落盘在内的总同步阻塞 **18.92 µs/事件**，调用循环 **5.35 µs/事件**，对比 `v0.8.0` **30,875 µs/事件**）；稳态持续流式输出 **2.24 次/秒**（≤2.5 次/秒定长上限）；终态单次立即同步 flush **14.15 ms**。
 - **2 MB 日志轮转与有界尾部读**：`events.jsonl` 与 `stderr.log` 超 2 MB 自动轮转至 `.1`（可由 `CODEX_CONDUCTOR_LOG_MAX_BYTES` 覆写，Windows 连续轮转不报错）；`readStderr` 与 `readEvents`（默认返回最新 500 条）均走有界尾部读，避免整文件 OOM。
 - **实测/声明分离体检、参数校验与安全文档**：`codex_doctor` 与 CLI `--doctor` 共用 `formatSafetyLines`，将实测字段（`safetyAudit`：`officialCliOnly`、`binaryProvenance`、`provenanceVerified`、`shellFallback`）与声明策略（`safetyPolicy`）解耦。新增 `src/validate.js`（shell fallback provider 注入防护 + 基于 `inputSchema` 的参数类型/约束校验）、`app-server` 8 KB 脱敏 stderr 环形缓冲、`--uninstall` 目标目录防误删保护、stdio 异常 `-32603` 错误响应，以及 [SECURITY.md](../SECURITY.md) 与 [威胁模型](./threat-model.md)。
@@ -123,9 +126,9 @@
 | **4 KB 交接压缩** | 冗长终端日志与完整 diff 直接灌入上层模型上下文窗口 | `quotaSaverMode: true` 将交接文本字段（`lastMessage` 与压缩后的 `reviewResult`）限制在 `4,000` 字符以内（`COMPACT_HANDOFF_CHARS`），任务日志与 `gitDelta` 元数据持久化落盘，并可按需通过 `codex_status({ taskId, includeDiff: true })` 生成 32 KiB 预算的当前工作区 Diff |
 | **MCP App 控制台与侧栏** | 纯终端输出，切换模型/通道需手改 `config.toml` | `codex_open_console` 与 `codex_open_status` 提供实时进度、Diff 查看、一键切换模型/通道/速度档位，并通过 14 个 `visibility: ["app"]` 工具实现零 Token 轮询 |
 
-## 能力对比：为什么选择 Codex Conductor `v0.10.3`？
+## 能力对比：为什么选择 Codex Conductor `v0.10.4`？
 
-| 维度 | **Codex Conductor `v0.10.3`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | 直接使用 Codex CLI | 普通单 Worker MCP 包装器 |
+| 维度 | **Codex Conductor `v0.10.4`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | 直接使用 Codex CLI | 普通单 Worker MCP 包装器 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Antigravity 原生插件** | 内置 `plugin.json`、`hooks.json` 与 Skills，零配置自动发现 | Antigravity 原生监工插件，支持零打扰隐身模式 | 无 | 需手动改 `mcp_config.json` 并复制规则 |
 | **Quota-Saver 省额架构** | 按泳道热线程缓存复用 + `fastModel` 分层路由 + `4 KB` 交接压缩 + 按能力过滤 `tools/list`（非 UI `45,723 B`）+ 实时省额 KPI | 侧重任务书派发与监工验收流程 | 需手工控制 | 每次全量重复发上下文 |

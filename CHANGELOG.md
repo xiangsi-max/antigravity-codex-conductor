@@ -4,6 +4,14 @@ All notable changes to **Antigravity × Codex Conductor** will be documented in 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.4] - 2026-12-14
+
+### Fixed
+- **External `codex_ask` Role Label, System Preamble & Effort Display (`src/task-manager.js`, `src/snapshot-builder.js`)**:
+  - Fixed `_runExternalAsk` reading `roleCfg.label` instead of `roleCfg.roleLabel` (which rendered `undefined (<provider>)` on external ask cards in Console/Sidebar and task summaries) and reading undefined `roleCfg.preamble` instead of `ROLE_PRESETS[roleCfg.role]?.preamble` for the external chat `systemPrompt`.
+  - Kept `external_ask` task `reasoningEffort` as `null` (while still syntax-validating explicit `args.reasoningEffort`) since OpenAI `/chat/completions` calls do not transmit `reasoning_effort`.
+  - Repaired legacy persisted `external_ask` task records with `undefined (<provider>)` role labels cleanly on read in `sanitizeTaskSummary`.
+
 ## [0.10.3] - 2026-12-14
 
 ### Added
