@@ -1,0 +1,241 @@
+name: Release (npm & Official MCP Registry)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      skip_npm:
+        description: "Skip publishing to npmjs.org"
+        type: boolean
+        default: false
+      skip_mcp:
+        description: "Skip publishing to Official MCP Registry"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-publish
+  cancel-in-progress: false
+
+env:
+  PACKAGE_NAME: antigravity-codex-conductor
+  MCP_SERVER_NAME: io.github.xiangsi-max/antigravity-codex-conductor
+  MCP_PUBLISHER_VERSION: v1.8.31
+
+jobs:
+  verify:
+    name: Verify Release Gates
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'release' || (!github.event.release.draft && !github.event.release.prerelease) }}
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Check synchronized versions & release tag match
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          npm run check:version
+          VERSION="$(node -p "require('./package.json').version")"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          if [ "${EVENT_NAME}" = "release" ]; then
+            if [ "${RELEASE_TAG}" != "v${VERSION}" ]; then
+              echo "::error::Release tag '${RELEASE_TAG}' does not match package.json version 'v${VERSION}'."
+              exit 1
+            fi
+          fi
+
+      - name: Run unit & integration tests
+        run: npm test
+
+      - name: Run MCP stdio smoke test
+        run: npm run smoke
+
+      - name: Run tools/list & store benchmarks
+        run: npm run bench
+
+  publish-npm:
+    name: Publish to npmjs.org (OIDC)
+    needs: verify
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.skip_npm }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24 (no .npmrc token override for OIDC)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install -g npm@11
+          npm --version
+
+      - name: Publish package to npmjs.org via OIDC Trusted Publisher
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          STATUS="000"
+          for attempt in 1 2 3 4; do
+            STATUS="$(curl --connect-timeout 10 --max-time 20 -sS -o /dev/null -w '%{http_code}' -H 'Cache-Control: no-cache' "https://registry.npmjs.org/${PACKAGE_NAME}/${RELEASE_VERSION}")" || STATUS="000"
+            if [ "${STATUS}" = "200" ]; then
+              echo "${PACKAGE_NAME}@${RELEASE_VERSION} is already published on npmjs.org; skipping."
+              exit 0
+            elif [ "${STATUS}" = "404" ]; then
+              break
+            fi
+            echo "Attempt ${attempt}/4: npmjs.org lookup returned HTTP ${STATUS}; retrying in 5s..."
+            sleep 5
+          done
+          if [ "${STATUS}" != "404" ]; then
+            echo "::error::Unexpected npmjs.org status HTTP ${STATUS} while checking ${PACKAGE_NAME}@${RELEASE_VERSION}."
+            exit 1
+          fi
+          npm publish --provenance --access public --registry=https://registry.npmjs.org/
+
+  publish-mcp-registry:
+    name: Publish to Official MCP Registry (OIDC)
+    needs: [verify, publish-npm]
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.verify.result == 'success' &&
+        (needs.publish-npm.result == 'success' || needs.publish-npm.result == 'skipped') &&
+        (github.event_name != 'workflow_dispatch' || !inputs.skip_mcp)
+      }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Wait for npmjs.org async publish queue to serve release
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 24); do
+            STATUS="$(curl --connect-timeout 10 --max-time 20 -sS -o /dev/null -w '%{http_code}' -H 'Cache-Control: no-cache' "https://registry.npmjs.org/${PACKAGE_NAME}/${RELEASE_VERSION}")" || STATUS="000"
+            if [ "${STATUS}" = "200" ]; then
+              echo "${PACKAGE_NAME}@${RELEASE_VERSION} is live on npmjs.org."
+              exit 0
+            fi
+            echo "Attempt ${i}/24: npmjs.org returned HTTP ${STATUS}; waiting 10s..."
+            sleep 10
+          done
+          echo "::error::Timed out waiting for ${PACKAGE_NAME}@${RELEASE_VERSION} to appear on npmjs.org."
+          exit 1
+
+      - name: Check if version is already on Official MCP Registry
+        id: mcp_check
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          ENCODED_NAME="$(node -e "console.log(encodeURIComponent(process.env.MCP_SERVER_NAME))")"
+          STATUS="000"
+          for attempt in 1 2 3 4; do
+            STATUS="$(curl --connect-timeout 10 --max-time 20 -sS -o /dev/null -w '%{http_code}' -H 'Cache-Control: no-cache' "https://registry.modelcontextprotocol.io/v0.1/servers/${ENCODED_NAME}/versions/${RELEASE_VERSION}")" || STATUS="000"
+            if [ "${STATUS}" = "200" ]; then
+              echo "already_published=true" >> "$GITHUB_OUTPUT"
+              echo "MCP Registry already lists ${RELEASE_VERSION}; skipping."
+              exit 0
+            elif [ "${STATUS}" = "404" ]; then
+              echo "already_published=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Attempt ${attempt}/4: MCP Registry lookup returned HTTP ${STATUS}; retrying in 5s..."
+            sleep 5
+          done
+          echo "::error::Unexpected MCP Registry status HTTP ${STATUS} while checking ${RELEASE_VERSION}."
+          exit 1
+
+      - name: Install Cosign for mcp-publisher verification
+        if: steps.mcp_check.outputs.already_published != 'true'
+        uses: sigstore/cosign-installer@v4.1.4
+
+      - name: Download, verify, and extract mcp-publisher
+        if: steps.mcp_check.outputs.already_published != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="mcp-publisher_linux_amd64.tar.gz"
+          BASE_URL="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --connect-timeout 10 --max-time 60 --fail --location --silent --show-error --output "${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+          curl --connect-timeout 10 --max-time 60 --fail --location --silent --show-error --output "${ARCHIVE}.sigstore.json" "${BASE_URL}/${ARCHIVE}.sigstore.json"
+          cosign verify-blob \
+            --bundle "${ARCHIVE}.sigstore.json" \
+            --certificate-identity-regexp "^https://github\\.com/modelcontextprotocol/registry/\\.github/workflows/.+" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "${ARCHIVE}"
+          tar -xzf "${ARCHIVE}"
+          test -f ./mcp-publisher
+          chmod +x ./mcp-publisher
+
+      - name: Validate server.json
+        if: steps.mcp_check.outputs.already_published != 'true'
+        run: ./mcp-publisher validate server.json
+
+      - name: Authenticate via GitHub OIDC and publish to Official MCP Registry
+        if: steps.mcp_check.outputs.already_published != 'true'
+        run: |
+          set -euo pipefail
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish server.json
+
+      - name: Verify version is live on Official MCP Registry
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          ENCODED_NAME="$(node -e "console.log(encodeURIComponent(process.env.MCP_SERVER_NAME))")"
+          for i in $(seq 1 12); do
+            BODY="$(curl --connect-timeout 10 --max-time 20 -fsSL -H 'Cache-Control: no-cache' "https://registry.modelcontextprotocol.io/v0.1/servers/${ENCODED_NAME}/versions/${RELEASE_VERSION}")" || BODY=""
+            if [ -n "${BODY}" ]; then
+              LIVE_VER="$(printf '%s' "${BODY}" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8'));console.log(d.server?.version||'')")" || LIVE_VER=""
+              if [ "${LIVE_VER}" = "${RELEASE_VERSION}" ]; then
+                echo "Official MCP Registry verified version: ${LIVE_VER}"
+                exit 0
+              fi
+            fi
+            echo "Attempt ${i}/12: waiting for MCP Registry to serve ${RELEASE_VERSION}..."
+            sleep 5
+          done
+          echo "::error::Timed out verifying MCP Registry version=${RELEASE_VERSION}."
+          exit 1
