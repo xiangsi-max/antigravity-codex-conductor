@@ -420,6 +420,7 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
     safetyPolicy,
     settings: store.getSettings(),
     externalProvidersCount: extStore.listSanitized().length,
+    externalCliProvidersCount: extStore.listSanitized().filter((p) => p.enabled && p.allowCodexCli).length,
     localProbes,
     pluginChecks: {
       hooksJsonPresent: hooksPresent,
@@ -463,7 +464,9 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
       console.log(line);
     }
     if (providers) console.log(`Providers    : ${providers}`);
-    console.log(`External APIs: ${report.externalProvidersCount} configured`);
+    console.log(
+      `External APIs: ${report.externalProvidersCount} configured${report.externalCliProvidersCount > 0 ? ` (${report.externalCliProvidersCount} codex-cli enabled)` : ""}`
+    );
     console.log(`Git          : ${health.git?.available ? health.git.version : "Missing"}`);
     console.log(`Hooks / UI   : hooks.json=${hooksPresent ? "ok" : "missing"}, dual-ui=${uiHealthy ? "ok" : "error"}`);
     if (report.store?.lastSaveError) {

@@ -9,9 +9,12 @@ const { spawn } = require("node:child_process");
 
 const {
   buildWorkerSpawnOptions,
+  stripEnvKey,
   killProcessTree,
   signalProcessTreeSync,
 } = require("../src/process-control");
+const { AppServerClient } = require("../src/app-server-client");
+const { DYNAMIC_PROVIDER_ENV_KEY } = require("../src/external-providers");
 const { TaskStore } = require("../src/store");
 const { TaskManager } = require("../src/task-manager");
 
@@ -204,5 +207,62 @@ test("P3-3: TaskManager uses injected this.env for CODEX_IDLE_TIMEOUT_MS and wor
     assert.match(capturedEnv.NO_PROXY, /127\.0\.0\.1/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("stripEnvKey and AppServerClient scrub ambient provider API keys (case-insensitively on win32)", async () => {
+  const winOpts = buildWorkerSpawnOptions({
+    cwd: "D:\\repo",
+    env: { codex_conductor_provider_api_key: "stale-lower", OTHER: "keep" },
+    extraEnv: { [DYNAMIC_PROVIDER_ENV_KEY]: undefined },
+    platform: "win32",
+  });
+  assert.equal(Object.keys(winOpts.env).some((k) => k.toLowerCase() === DYNAMIC_PROVIDER_ENV_KEY.toLowerCase()), false);
+  assert.equal(winOpts.env.OTHER, "keep");
+
+  const winOverride = buildWorkerSpawnOptions({
+    cwd: "D:\\repo",
+    env: { codex_conductor_provider_api_key: "stale-lower" },
+    extraEnv: { [DYNAMIC_PROVIDER_ENV_KEY]: "sk-fresh-1" },
+    platform: "win32",
+  });
+  assert.equal(winOverride.env.codex_conductor_provider_api_key, undefined);
+  assert.equal(winOverride.env[DYNAMIC_PROVIDER_ENV_KEY], "sk-fresh-1");
+
+  const posixEnv = { codex_conductor_provider_api_key: "other-case", [DYNAMIC_PROVIDER_ENV_KEY]: "stale" };
+  stripEnvKey(posixEnv, DYNAMIC_PROVIDER_ENV_KEY, "linux");
+  assert.equal(posixEnv[DYNAMIC_PROVIDER_ENV_KEY], undefined);
+  assert.equal(posixEnv.codex_conductor_provider_api_key, "other-case");
+
+  const prevVal = process.env[DYNAMIC_PROVIDER_ENV_KEY];
+  process.env[DYNAMIC_PROVIDER_ENV_KEY] = "sk-ambient-leak-9999";
+  let capturedAppEnv = null;
+  const client = new AppServerClient({
+    resolver: () => ({
+      ok: true,
+      executable: process.execPath,
+      spawnCommand: process.execPath,
+      spawnPrefixArgs: [MOCK_CODEX],
+      needsShellFallback: false,
+      source: "test-mock",
+    }),
+    spawnFn: (cmd, args, opts) => {
+      capturedAppEnv = opts.env;
+      return spawn(cmd, args, opts);
+    },
+  });
+  try {
+    const listed = await client.listModels({ forceRefresh: true });
+    assert.equal(listed.ok, true);
+    assert.ok(capturedAppEnv);
+    assert.equal(
+      Object.keys(capturedAppEnv).some((k) => k.toLowerCase() === DYNAMIC_PROVIDER_ENV_KEY.toLowerCase()),
+      false,
+      "codex app-server must not inherit ambient CODEX_CONDUCTOR_PROVIDER_API_KEY"
+    );
+  } finally {
+    await client.close();
+    if (prevVal === undefined) delete process.env[DYNAMIC_PROVIDER_ENV_KEY];
+    else process.env[DYNAMIC_PROVIDER_ENV_KEY] = prevVal;
   }
 });

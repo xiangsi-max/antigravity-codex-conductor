@@ -2,6 +2,8 @@
 "use strict";
 
 const { truncateText } = require("./event-parser");
+const { validateDynamicCodexBaseUrl } = require("./external-providers");
+const { assertSafeModelId } = require("./validate");
 const {
   MAX_RESULT_TEXT_CHARS,
   COMPACT_HANDOFF_CHARS,
@@ -81,8 +83,29 @@ function createToolHandlers(deps) {
 
   const validateCliDefaultModel = (candidate) => {
     const cleaned = typeof candidate === "string" ? candidate.trim() : "";
-    if (cleaned && externalProviders.isExternalModelId(cleaned)) {
-      return `External model "${cleaned}" is only supported for codex_ask / fastModel. Pass it in fastModel instead, or pick a Codex CLI model for default model.`;
+    if (!cleaned || cleaned.toLowerCase() === "auto") return null;
+    const extInfo = externalProviders.inspectExternalModel
+      ? externalProviders.inspectExternalModel(cleaned)
+      : null;
+    if (extInfo) {
+      if (!extInfo.allowCodexCli) {
+        return `External model "${cleaned}" is Ask-only (only supported for codex_ask / fastModel). Enable Codex CLI mode (allowCodexCli) on provider "${extInfo.providerId}", pass it in fastModel instead, or pick a Codex CLI model for default model.`;
+      }
+      if (!extInfo.enabled) {
+        return `External provider "${extInfo.providerId}" is currently disabled. Enable it before setting "${cleaned}" as the default model.`;
+      }
+      try {
+        assertSafeModelId(extInfo.modelId);
+        validateDynamicCodexBaseUrl(extInfo.provider.baseUrl);
+      } catch (err) {
+        return err && /** @type {any} */ (err).message ? /** @type {any} */ (err).message : String(err);
+      }
+      return null;
+    }
+    try {
+      assertSafeModelId(cleaned);
+    } catch (err) {
+      return err && /** @type {any} */ (err).message ? /** @type {any} */ (err).message : String(err);
     }
     return null;
   };
@@ -142,6 +165,8 @@ function createToolHandlers(deps) {
           : "";
       const safetyAudit = buildSafetyAudit(health);
       const safetyPolicy = buildSafetyPolicy();
+      const extList = externalProviders.listSanitized();
+      const extCliCount = extList.filter((p) => p.enabled && p.allowCodexCli).length;
       const summary = [
         `Conductor Version: ${formatUpdateVersionLine(updateCheck)}`,
         `Codex Binary: ${health.ok ? `${health.version || "detected"} (${health.binary?.executable})` : "NOT FOUND"}`,
@@ -152,6 +177,9 @@ function createToolHandlers(deps) {
         `Quota-Saver & Shared Session: quotaSaver=${settings.quotaSaverMode}, autoShareSession=${settings.autoShareSession}`,
         ...formatSafetyLines(safetyAudit, health),
         providerDetails ? `Providers: ${providerDetails}` : "",
+        extList.length > 0
+          ? `External APIs: ${extList.length} configured${extCliCount > 0 ? ` (${extCliCount} codex-cli enabled)` : ""}`
+          : "",
         `Git: ${health.git?.available ? health.git.version : "Missing"}`,
         health.store?.lastSaveError
           ? `State save failing: ${health.store.lastSaveError.code || health.store.lastSaveError.message}`
@@ -163,7 +191,15 @@ function createToolHandlers(deps) {
       ]
         .filter(Boolean)
         .join("\n");
-      return okResult(summary, { ...health, settings, safetyAudit, safetyPolicy, updateCheck });
+      return okResult(summary, {
+        ...health,
+        settings,
+        safetyAudit,
+        safetyPolicy,
+        updateCheck,
+        externalProvidersCount: extList.length,
+        externalCliProvidersCount: extCliCount,
+      });
     },
 
     async codex_ask(args) {
@@ -358,7 +394,18 @@ function createToolHandlers(deps) {
     async codex_set_model(args) {
       const errMsg = validateCliDefaultModel(args.model);
       if (errMsg) return errResult(errMsg);
-      const settings = store.setModelSettings(args);
+      const modelPatch = { ...args };
+      if (Object.prototype.hasOwnProperty.call(args, "model")) {
+        modelPatch.preferredModelExternal = Boolean(
+          args.model && externalProviders?.inspectExternalModel?.(args.model)
+        );
+      }
+      if (Object.prototype.hasOwnProperty.call(args, "fastModel")) {
+        modelPatch.fastModelExternal = Boolean(
+          args.fastModel && externalProviders?.inspectExternalModel?.(args.fastModel)
+        );
+      }
+      const settings = store.setModelSettings(modelPatch);
       return okResult(
         `Model settings updated: default=${settings.preferredModel || "auto"}, fastAsk=${settings.fastModel || "auto"}, effort=${settings.preferredReasoningEffort || "auto"}, serviceTier=${settings.preferredServiceTier || "auto"}, quotaSaver=${settings.quotaSaverMode}, autoShareSession=${settings.autoShareSession}`,
         { settings }
@@ -470,7 +517,18 @@ function createToolHandlers(deps) {
     async codex_ui_update_settings(args) {
       const errMsg = validateCliDefaultModel(args.preferredModel);
       if (errMsg) return errResult(errMsg);
-      store.updateSettings(args);
+      const settingsPatch = { ...args };
+      if (Object.prototype.hasOwnProperty.call(args, "preferredModel")) {
+        settingsPatch.preferredModelExternal = Boolean(
+          args.preferredModel && externalProviders?.inspectExternalModel?.(args.preferredModel)
+        );
+      }
+      if (Object.prototype.hasOwnProperty.call(args, "fastModel")) {
+        settingsPatch.fastModelExternal = Boolean(
+          args.fastModel && externalProviders?.inspectExternalModel?.(args.fastModel)
+        );
+      }
+      store.updateSettings(settingsPatch);
       const snap = await buildUiSnapshot("");
       return okResult("settings_updated", snap);
     },
@@ -498,8 +556,32 @@ function createToolHandlers(deps) {
         actionResult = externalProviders.upsert(args);
       } else if (action === "enable" || action === "disable") {
         actionResult = externalProviders.setEnabled(args.id, action === "enable");
+      } else if (action === "set_codex_cli") {
+        if (typeof args.allowCodexCli !== "boolean") {
+          return errResult("Invalid argument 'allowCodexCli': boolean is required when action='set_codex_cli'.");
+        }
+        actionResult = externalProviders.setCodexCliEnabled(args.id, args.allowCodexCli);
       } else if (action === "remove") {
-        actionResult = { removed: externalProviders.remove(args.id) };
+        const removedId = String(args.id || "").trim().toLowerCase();
+        const removed = externalProviders.remove(removedId);
+        if (removed && removedId) {
+          const cur = store.getSettings();
+          const prefix = `${removedId}/`;
+          /** @type {Record<string, any>} */
+          const clearPatch = {};
+          if (cur.preferredModel && String(cur.preferredModel).toLowerCase().startsWith(prefix)) {
+            clearPatch.model = "";
+            clearPatch.preferredModelExternal = false;
+          }
+          if (cur.fastModel && String(cur.fastModel).toLowerCase().startsWith(prefix)) {
+            clearPatch.fastModel = "";
+            clearPatch.fastModelExternal = false;
+          }
+          if (Object.keys(clearPatch).length > 0) {
+            store.setModelSettings(clearPatch);
+          }
+        }
+        actionResult = { removed };
       } else if (action === "ping") {
         actionResult = await externalProviders.pingProvider(args.id);
       } else if (action === "ping_local") {
@@ -532,7 +614,18 @@ function createToolHandlers(deps) {
     async codex_ui_set_model(args) {
       const errMsg = validateCliDefaultModel(args.model);
       if (errMsg) return errResult(errMsg);
-      store.setModelSettings(args);
+      const modelPatch = { ...args };
+      if (Object.prototype.hasOwnProperty.call(args, "model")) {
+        modelPatch.preferredModelExternal = Boolean(
+          args.model && externalProviders?.inspectExternalModel?.(args.model)
+        );
+      }
+      if (Object.prototype.hasOwnProperty.call(args, "fastModel")) {
+        modelPatch.fastModelExternal = Boolean(
+          args.fastModel && externalProviders?.inspectExternalModel?.(args.fastModel)
+        );
+      }
+      store.setModelSettings(modelPatch);
       const snap = await buildUiSnapshot("");
       return okResult("model_updated", snap);
     },

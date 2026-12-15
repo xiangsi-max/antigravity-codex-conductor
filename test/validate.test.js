@@ -8,6 +8,8 @@ const path = require("node:path");
 
 const {
   assertProviderName,
+  assertSafeModelId,
+  normalizeReasoningEffort,
   assertSafeShellFallbackArgs,
   sliceTailCharsSafe,
   validateToolArguments,
@@ -220,5 +222,65 @@ test("MCP server rejects invalid tool argument types with isError + field name a
   } finally {
     await server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
+test("assertSafeModelId accepts raw and slash model IDs and blocks CLI flag or shell injection", () => {
+  for (const id of ["o3", "openrouter/openai/o3-mini", "gpt-6.3-astra", "qwen2.5-coder:32b"]) {
+    assert.equal(assertSafeModelId(id), id);
+  }
+  for (const id of [
+    "--dangerously-bypass-approvals-and-sandbox", "-m", "", "   ",
+    "gpt 6", "gpt\t6", "gpt\n6", 'gpt"6', "gpt'6", "gpt&calc", "gpt|calc",
+    "gpt;calc", "gpt>file", "gpt<file", "gpt^calc", "gpt%ENV%", "gpt!ENV!",
+    "gpt`cmd`", "$(calc)", "gpt\0x", null, 123,
+  ]) {
+    assert.throws(() => assertSafeModelId(id), /Invalid model identifier/, String(id));
+  }
+});
+
+test("Windows shell fallback strictly allowlists dynamic external Responses provider overrides", () => {
+  const provider = "cc_ext_catee_abc123";
+  for (const baseUrl of ["https://catbee.online/v1", "http://127.0.0.1:11434/v1", "http://[::1]:11434/v1"]) {
+    const assignments = [
+      `model_provider="${provider}"`,
+      `model_providers.${provider}.name="Catee-Relay"`,
+      `model_providers.${provider}.base_url="${baseUrl}"`,
+      `model_providers.${provider}.env_key="CODEX_CONDUCTOR_PROVIDER_API_KEY"`,
+      `model_providers.${provider}.wire_api="responses"`,
+      `model_providers.${provider}.requires_openai_auth=false`,
+    ];
+    assert.doesNotThrow(() => assertSafeShellFallbackArgs([
+      "exec", "-m", "gpt-6.3-astra", ...assignments.flatMap((a) => ["-c", a]), "-",
+    ]));
+  }
+  for (const expr of [
+    'model_providers.openai.base_url="https://catbee.online/v1"',
+    `model_providers.${provider}.experimental_bearer_token="sk-secret"`,
+    `model_providers.${provider}.wire_api="chat"`,
+    `model_providers.${provider}.requires_openai_auth=true`,
+    `model_providers.${provider}.base_url="https://catbee.online/v1?query&cmd"`,
+    `model_providers.${provider}.base_url="https://catbee.online/%ENV%"`,
+    `model_providers.${provider}.base_url="https://catbee.online/v1" & calc & ""`,
+    `model_providers.${provider}.env_key="OPENAI_API_KEY"`,
+    `model_providers.${provider}.env_key="ARBITRARY_SECRET"`,
+    `model_providers.${provider}.name="Relay & calc"`,
+    'model_providers.cc_ext_catee_abc123.extra="value"',
+  ]) {
+    assert.throws(() => assertSafeShellFallbackArgs(["exec", "-c", expr]), /Unsafe or disallowed '-c'/, expr);
+  }
+});
+
+test("normalizeReasoningEffort supports model-advertised levels (max/ultra/persistent) and blocks unsafe values", () => {
+  assert.equal(normalizeReasoningEffort(null), null);
+  assert.equal(normalizeReasoningEffort(undefined), null);
+  assert.equal(normalizeReasoningEffort(""), null);
+  assert.equal(normalizeReasoningEffort("  AUTO "), null);
+  for (const ok of ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "ULTRA", "custom_tier-2"]) {
+    assert.equal(normalizeReasoningEffort(ok), ok.toLowerCase());
+  }
+  for (const bad of ["-high", "high & calc", 'high"', "high low", "a;b", "a\nb", "a".repeat(33), 42]) {
+    assert.throws(() => normalizeReasoningEffort(bad), /Invalid reasoningEffort/, String(bad));
   }
 });

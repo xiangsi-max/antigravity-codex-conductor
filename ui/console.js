@@ -35,6 +35,7 @@
       tierColumn: "Speed Tiers",
       modelAuto: "Auto (Channel Default)",
       effortAuto: "Auto",
+      effortUnsupported: "unsupported by selected model",
       updateBanner: "New Codex Conductor v{latest} available (current v{current})",
       viewRelease: "View Release ↗",
       reworkBtn: "Rework",
@@ -135,6 +136,14 @@
       addProvider: "+ Add External Provider",
       saveProvider: "Save Provider",
       saveProviderFailed: "Could not confirm the provider was saved. Check the settings and retry.",
+      editProvider: "Edit",
+      extCliCheckbox: "Enable for Codex CLI execution (Default / Dispatch / Review via Responses API; keeps ~/.codex/config.toml read-only)",
+      extCliBadgeOn: "Codex CLI (Responses)",
+      extCliBadgeOff: "Ask-only",
+      extCliToggleOn: "CLI Mode: ON",
+      extCliToggleOff: "Enable CLI Mode",
+      askOnlyTip: "External Ask-only model. Enable CLI Mode on the provider card below to allow Set Default / Coding / Review.",
+      extModelInactive: "Ask-only / disabled",
       cancelEdit: "Cancel",
       testPing: "Test & Fetch Models",
       remove: "Remove",
@@ -220,6 +229,7 @@
       tierColumn: "可用速度档位",
       modelAuto: "自动 (跟随通道)",
       effortAuto: "自动",
+      effortUnsupported: "当前模型不支持",
       updateBanner: "发现新版本 Codex Conductor v{latest}（当前 v{current}）",
       viewRelease: "查看 Release ↗",
       reworkBtn: "打回返工",
@@ -320,6 +330,14 @@
       addProvider: "+ 添加外部模型源",
       saveProvider: "保存模型源",
       saveProviderFailed: "无法确认模型源已保存。请检查设置后重试。",
+      editProvider: "编辑",
+      extCliCheckbox: "启用为 Codex CLI 编程通道（支持设为默认 / 写代码 / 评审，需兼容 Responses API；不修改 config.toml）",
+      extCliBadgeOn: "Codex CLI (Responses)",
+      extCliBadgeOff: "仅限快问",
+      extCliToggleOn: "CLI 编程: 已开",
+      extCliToggleOff: "开启 CLI 编程",
+      askOnlyTip: "当前仅限快问（codex_ask）。在下方外部模型源卡片点击「开启 CLI 编程」后即可设为默认并执行写代码/评审。",
+      extModelInactive: "仅限快问/已停用",
       cancelEdit: "取消",
       testPing: "测速并拉取模型",
       remove: "删除",
@@ -397,15 +415,19 @@
   let lastKnownProvider = null;
   const PERSISTABLE_SERVICE_TIERS = new Set(["standard", "priority", "ultrafast", "flex"]);
   const dismissedUpdateVersions = new Set();
-  const defaultProviderDraft = { id: "deepseek", name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", apiKey: "", defaultModel: "deepseek-reasoner" };
+  const defaultProviderDraft = { id: "deepseek", name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", apiKey: "", defaultModel: "deepseek-reasoner", allowCodexCli: false };
   let formDraft = { ...defaultProviderDraft };
+  let editingProviderId = "";
   let savingProviderDraft = null;
   let providerSaveFailed = false;
+  let providerActionError = "";
 
   function resetProviderForm() {
     formDraft.apiKey = "";
     formDraft = { ...defaultProviderDraft };
+    editingProviderId = "";
     providerSaveFailed = false;
+    providerActionError = "";
     showAddForm = false;
   }
 
@@ -636,19 +658,49 @@
     `;
   }
 
+  function getSnapshotExternalCliModels() {
+    const extProviders = (snapshot && Array.isArray(snapshot.externalProviders)) ? snapshot.externalProviders : [];
+    const out = [];
+    for (const p of extProviders) {
+      if (!p || !p.enabled || !p.allowCodexCli) continue;
+      const ids = Array.from(new Set([p.defaultModel, ...(Array.isArray(p.models) ? p.models : [])].filter(Boolean)));
+      for (const modelId of ids) {
+        out.push({ id: `${p.id}/${modelId}`, source: "external", allowCodexCli: true, serviceTiers: [] });
+      }
+    }
+    return out;
+  }
+
   function renderModelSelect(settings) {
     const preferred = (settings && settings.preferredModel) || "";
     const merged = (modelsState && Array.isArray(modelsState.models)) ? modelsState.models : [];
-    const cliModels = merged.filter((m) => m && m.id && m.source !== "external");
+    const codexCliModels = merged.filter((m) => m && m.id && m.source !== "external");
+    const mergedExtCliModels = merged.filter((m) => m && m.id && m.source === "external" && m.allowCodexCli);
+    const extCliModels = mergedExtCliModels.length > 0 ? mergedExtCliModels : getSnapshotExternalCliModels();
+    const extProviders = (snapshot && Array.isArray(snapshot.externalProviders)) ? snapshot.externalProviders : [];
+    const prefExtProv = preferred && preferred.includes("/")
+      ? extProviders.find((p) => p && p.id === preferred.slice(0, preferred.indexOf("/")).toLowerCase()) || null
+      : null;
+    const isInactiveExtPref = Boolean(prefExtProv && (!prefExtProv.enabled || !prefExtProv.allowCodexCli));
+    const listedIds = new Set([
+      ...codexCliModels.slice(0, 32).map((m) => m.id),
+      ...extCliModels.slice(0, 24).map((m) => m.id),
+    ]);
     const seen = new Set();
     const options = [
       `<option value="" ${preferred === "" ? "selected" : ""}>${esc(t("modelAuto"))}</option>`,
     ];
-    if (preferred && !cliModels.some((m) => m.id === preferred)) {
+    if (preferred && !listedIds.has(preferred)) {
       seen.add(preferred);
-      options.push(`<option value="${esc(preferred)}" selected>${esc(preferred)}</option>`);
+      const label = isInactiveExtPref ? `${preferred} (${t("extModelInactive")})` : preferred;
+      options.push(`<option value="${esc(preferred)}" selected>${esc(label)}</option>`);
     }
-    for (const m of cliModels.slice(0, 32)) {
+    for (const m of codexCliModels.slice(0, 32)) {
+      if (seen.has(m.id)) continue;
+      seen.add(m.id);
+      options.push(`<option value="${esc(m.id)}" ${preferred === m.id ? "selected" : ""}>${esc(m.id)}</option>`);
+    }
+    for (const m of extCliModels.slice(0, 24)) {
       if (seen.has(m.id)) continue;
       seen.add(m.id);
       options.push(`<option value="${esc(m.id)}" ${preferred === m.id ? "selected" : ""}>${esc(m.id)}</option>`);
@@ -661,15 +713,67 @@
     `;
   }
 
+  function getAvailableEffortsForModel(modelInfo) {
+    const merged = (modelsState && Array.isArray(modelsState.models)) ? modelsState.models : [];
+    const normalizeList = (arr) => {
+      const out = [];
+      const seen = new Set();
+      for (const item of arr || []) {
+        const val = String(item || "").trim().toLowerCase();
+        if (!val || seen.has(val)) continue;
+        seen.add(val);
+        out.push(val);
+      }
+      return out;
+    };
+    if (modelInfo && modelInfo.source !== "external" && Array.isArray(modelInfo.reasoningEfforts)) {
+      return {
+        strict: true,
+        efforts: normalizeList(modelInfo.reasoningEfforts),
+      };
+    }
+    if (modelInfo && modelInfo.source === "external" && typeof modelInfo.id === "string" && modelInfo.id.includes("/")) {
+      const rawId = modelInfo.id.slice(modelInfo.id.indexOf("/") + 1);
+      const sibling = merged.find((m) => m && m.source !== "external" && m.id === rawId && Array.isArray(m.reasoningEfforts) && m.reasoningEfforts.length > 0);
+      if (sibling) {
+        return { strict: false, efforts: normalizeList(sibling.reasoningEfforts) };
+      }
+    }
+    const discoveredUnion = [];
+    for (const m of merged) {
+      if (m && m.source !== "external" && Array.isArray(m.reasoningEfforts)) {
+        discoveredUnion.push(...m.reasoningEfforts);
+      }
+    }
+    const unionNorm = normalizeList(discoveredUnion);
+    return {
+      strict: false,
+      efforts: unionNorm.length > 0 ? unionNorm : ["low", "medium", "high", "xhigh"],
+    };
+  }
+
   function renderEffortSelect(settings) {
-    const preferred = (settings && settings.preferredReasoningEffort) || "";
-    const choices = ["", "low", "medium", "high", "xhigh"];
+    const preferred = String((settings && settings.preferredReasoningEffort) || "").trim().toLowerCase();
+    const modelInfo = getSelectedModelInfo(settings);
+    const { strict, efforts } = getAvailableEffortsForModel(modelInfo);
+    const opts = [
+      `<option value="" ${preferred === "" ? "selected" : ""}>${esc(t("effortAuto"))}</option>`,
+    ];
+    const seen = new Set([""]);
+    for (const effort of efforts) {
+      if (seen.has(effort)) continue;
+      seen.add(effort);
+      opts.push(`<option value="${esc(effort)}" ${preferred === effort ? "selected" : ""}>${esc(effort)}</option>`);
+    }
+    const unsupportedSaved = Boolean(preferred && !seen.has(preferred) && strict);
+    if (preferred && !seen.has(preferred)) {
+      const label = unsupportedSaved ? `${preferred} (${t("effortUnsupported")})` : preferred;
+      opts.push(`<option value="${esc(preferred)}" selected>${esc(label)}</option>`);
+    }
     return `
-      <label class="cc-deck-select">
+      <label class="cc-deck-select" ${unsupportedSaved ? `title="${esc(t("effortUnsupported"))}"` : ""}>
         <span>${esc(t("effort"))}</span>
-        <select class="cc-select" id="cc-effort-select">
-          ${choices.map((c) => `<option value="${esc(c)}" ${preferred === c ? "selected" : ""}>${esc(c || t("effortAuto"))}</option>`).join("")}
-        </select>
+        <select class="cc-select" id="cc-effort-select">${opts.join("")}</select>
       </label>
     `;
   }
@@ -686,7 +790,18 @@
     const preferredModel = (settings && settings.preferredModel) || "";
     const merged = (modelsState && Array.isArray(modelsState.models)) ? modelsState.models : [];
     if (preferredModel) {
-      return merged.find((m) => m && m.id === preferredModel && m.source !== "external") || null;
+      const found = merged.find((m) => m && m.id === preferredModel) || null;
+      if (found && found.source === "external") {
+        return { ...found, serviceTiers: [] };
+      }
+      if (!found && preferredModel.includes("/")) {
+        const extProviders = (snapshot && Array.isArray(snapshot.externalProviders)) ? snapshot.externalProviders : [];
+        const provId = preferredModel.slice(0, preferredModel.indexOf("/")).toLowerCase();
+        if (extProviders.some((p) => p && p.id === provId)) {
+          return { id: preferredModel, source: "external", serviceTiers: [] };
+        }
+      }
+      return found;
     }
     return merged.find((m) => m && m.isDefault && m.source !== "external") || null;
   }
@@ -1455,19 +1570,21 @@
                      const isDefault = activeModel === m.id;
                      const isFast = fastModel === m.id;
                      const isExt = m.source === "external";
+                     const canBeDefault = !isExt || Boolean(m.allowCodexCli);
+                     const sourceLabel = isExt && m.allowCodexCli ? "external · CLI" : m.source;
                      const tierLabels = Array.isArray(m.serviceTiers) && m.serviceTiers.length > 0
                        ? m.serviceTiers.map((tier) => tier.name || tier.id).join(", ")
                        : t("tierStandard");
                      return `
                        <tr>
                          <td class="cc-mono"><strong>${esc(m.id)}</strong></td>
-                         <td><span class="cc-badge ${isExt ? "worktree" : "role"}">${esc(m.source)}</span></td>
+                         <td><span class="cc-badge ${isExt ? "worktree" : "role"}">${esc(sourceLabel)}</span></td>
                          <td class="cc-mono">${esc((m.reasoningEfforts || []).join(", ") || "—")}</td>
                          <td class="cc-mono">${esc(tierLabels)}</td>
                          <td style="text-align:right;white-space:nowrap">
-                           ${isExt
-                             ? `<span class="cc-badge" title="External models route via Fast Ask / codex_ask">Ask-only</span>`
-                             : `<button class="cc-btn ${isDefault ? "cc-btn-success" : "cc-btn-primary"}" data-set-default-model="${esc(m.id)}">${esc(isDefault ? t("isDefaultModel") : t("useDefaultModel"))}</button>`}
+                           ${canBeDefault
+                             ? `<button class="cc-btn ${isDefault ? "cc-btn-success" : "cc-btn-primary"}" data-set-default-model="${esc(m.id)}">${esc(isDefault ? t("isDefaultModel") : t("useDefaultModel"))}</button>`
+                             : `<span class="cc-badge" title="${esc(t("askOnlyTip"))}">Ask-only</span>`}
                            <button class="cc-btn ${isFast ? "cc-btn-success" : ""}" data-set-fast-model="${esc(m.id)}">${esc(isFast ? t("isFastModel") : t("useFastModel"))}</button>
                            <button class="cc-btn" data-copy-model="${esc(m.id)}">${copiedId === m.id ? esc(t("copied")) : esc(t("copy"))}</button>
                          </td>
@@ -1488,16 +1605,24 @@
 
           ${showAddForm ? `
             <div class="cc-form-grid">
-              <div class="cc-field"><label>ID (slug)</label><input class="cc-input" id="f-prov-id" value="${esc(formDraft.id)}" /></div>
+              <div class="cc-field"><label>ID (slug)${editingProviderId ? " · locked" : ""}</label><input class="cc-input" id="f-prov-id" value="${esc(editingProviderId || formDraft.id)}" ${editingProviderId ? "readonly disabled" : ""} /></div>
               <div class="cc-field"><label>Name</label><input class="cc-input" id="f-prov-name" value="${esc(formDraft.name)}" /></div>
               <div class="cc-field"><label>Base URL</label><input class="cc-input" id="f-prov-url" value="${esc(formDraft.baseUrl)}" /></div>
               <div class="cc-field"><label>Default Model</label><input class="cc-input" id="f-prov-model" value="${esc(formDraft.defaultModel)}" /></div>
-              <div class="cc-field"><label>API Key (stored masked, never sent to LLM)</label><input class="cc-input" type="password" id="f-prov-key" placeholder="sk-..." /></div>
+              <div class="cc-field"><label>API Key (stored masked, never sent to LLM; leave blank to keep existing on same origin)</label><input class="cc-input" type="password" id="f-prov-key" placeholder="sk-..." /></div>
+              <div class="cc-field" style="grid-column:1 / -1">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12px">
+                  <input type="checkbox" id="f-prov-cli" ${formDraft.allowCodexCli ? "checked" : ""} />
+                  <span>${esc(t("extCliCheckbox"))}</span>
+                </label>
+              </div>
               <div class="cc-field" style="justify-content:flex-end">
                 <button class="cc-btn cc-btn-primary" id="cc-save-prov">${esc(t("saveProvider"))}</button>
               </div>
               ${providerSaveFailed ? `<div role="alert" style="grid-column:1 / -1;color:var(--cc-warning)">${esc(t("saveProviderFailed"))}</div>` : ""}
             </div>` : ""}
+
+          ${providerActionError ? `<div role="alert" style="margin:6px 0;font-size:11.5px;color:var(--cc-warning)">${esc(providerActionError)}</div>` : ""}
 
           ${extProviders.length === 0
             ? `<div class="cc-empty" style="padding:14px">No external OpenAI-compatible endpoints configured yet. Click "+ DeepSeek" or "${esc(t("addProvider"))}" to enable direct routing & cost-saving ` + "`codex_ask`" + `.</div>`
@@ -1512,11 +1637,14 @@
                        </span>
                      </div>
                      <div class="cc-mono" style="font-size:10.5px;color:var(--cc-text-muted);word-break:break-all">${esc(ep.baseUrl)}</div>
-                     <div style="font-size:11px;color:var(--cc-text-muted)">
-                       model: <code>${esc(ep.defaultModel || "—")}</code> · key: <code>${esc(ep.apiKeyPreview || "none")}</code> · ${(ep.models || []).length} models
+                     <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--cc-text-muted)">
+                       <span>model: <code>${esc(ep.defaultModel || "—")}</code> · key: <code>${esc(ep.apiKeyPreview || "none")}</code> · ${(ep.models || []).length} models</span>
+                       <span class="cc-badge ${ep.allowCodexCli ? "worktree" : ""}">${esc(ep.allowCodexCli ? t("extCliBadgeOn") : t("extCliBadgeOff"))}</span>
                      </div>
                      ${ep.lastError ? `<div style="font-size:10.5px;color:var(--cc-danger)">${esc(ep.lastError)}</div>` : ""}
                      <div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;margin-top:4px">
+                       <button class="cc-btn ${ep.allowCodexCli ? "cc-btn-success" : ""}" data-toggle-ext-cli="${esc(ep.id)}" data-next-cli="${ep.allowCodexCli ? "false" : "true"}">${esc(ep.allowCodexCli ? t("extCliToggleOn") : t("extCliToggleOff"))}</button>
+                       <button class="cc-btn" data-edit-ext="${esc(ep.id)}">${esc(t("editProvider"))}</button>
                        <button class="cc-btn" data-toggle-ext="${esc(ep.id)}" data-next="${ep.enabled ? "disable" : "enable"}">${ep.enabled ? "Disable" : "Enable"}</button>
                        <button class="cc-btn cc-btn-primary" data-ping-ext="${esc(ep.id)}">${esc(t("testPing"))}</button>
                        <button class="cc-btn cc-btn-danger" data-del-ext="${esc(ep.id)}">${esc(t("remove"))}</button>
@@ -1872,36 +2000,37 @@
       providerSelect.onchange = () => void bridge.setProvider(/** @type {HTMLSelectElement} */ (providerSelect).value);
     }
 
+    const saveModelPatch = async (patch) => {
+      try {
+        const res = await bridge.setModel(patch);
+        if (res && res.isError) {
+          tierSaveError = (Array.isArray(res.content) && res.content[0] && res.content[0].text) || "Failed to update model settings.";
+          render();
+          return;
+        }
+        if (tierSaveError) {
+          tierSaveError = "";
+          render();
+        }
+      } catch (err) {
+        tierSaveError = (err && err.message) || "Failed to update model settings.";
+        render();
+      }
+    };
+
     const modelSelect = document.getElementById("cc-model-select");
     if (modelSelect) {
-      modelSelect.onchange = () => void bridge.setModel({ model: /** @type {HTMLSelectElement} */ (modelSelect).value });
+      modelSelect.onchange = () => saveModelPatch({ model: /** @type {HTMLSelectElement} */ (modelSelect).value });
     }
 
     const effortSelect = document.getElementById("cc-effort-select");
     if (effortSelect) {
-      effortSelect.onchange = () => void bridge.setModel({ reasoningEffort: /** @type {HTMLSelectElement} */ (effortSelect).value });
+      effortSelect.onchange = () => saveModelPatch({ reasoningEffort: /** @type {HTMLSelectElement} */ (effortSelect).value });
     }
 
     const tierSelect = document.getElementById("cc-tier-select");
     if (tierSelect) {
-      tierSelect.onchange = async () => {
-        const nextVal = /** @type {HTMLSelectElement} */ (tierSelect).value;
-        try {
-          const res = await bridge.setModel({ serviceTier: nextVal });
-          if (res && res.isError) {
-            tierSaveError = (Array.isArray(res.content) && res.content[0] && res.content[0].text) || "Failed to save speed tier.";
-            render();
-            return;
-          }
-          if (tierSaveError) {
-            tierSaveError = "";
-            render();
-          }
-        } catch (err) {
-          tierSaveError = (err && err.message) || "Failed to save speed tier.";
-          render();
-        }
-      };
+      tierSelect.onchange = () => saveModelPatch({ serviceTier: /** @type {HTMLSelectElement} */ (tierSelect).value });
     }
 
     bind("cc-edit-session", () => {
@@ -2017,9 +2146,7 @@
     });
 
     root.querySelectorAll("[data-set-default-model]").forEach((el) => {
-      el.addEventListener("click", () => {
-        void bridge.setModel({ model: el.getAttribute("data-set-default-model") || "" });
-      });
+      el.addEventListener("click", () => saveModelPatch({ model: el.getAttribute("data-set-default-model") || "" }));
     });
 
     root.querySelectorAll("[data-set-fast-model]").forEach((el) => {
@@ -2058,7 +2185,7 @@
         const pr = ((snapshot && snapshot.providerPresets) || {})[id];
         if (pr) {
           resetProviderForm();
-          formDraft = { id: pr.id, name: pr.name, baseUrl: pr.baseUrl, apiKey: "", defaultModel: pr.defaultModel };
+          formDraft = { id: pr.id, name: pr.name, baseUrl: pr.baseUrl, apiKey: "", defaultModel: pr.defaultModel, allowCodexCli: false };
           showAddForm = true;
           render();
         }
@@ -2083,9 +2210,14 @@
       keyDraft.value = formDraft.apiKey;
       keyDraft.oninput = () => { formDraft.apiKey = keyDraft.value; };
     }
+    const cliDraft = /** @type {HTMLInputElement | null} */ (document.getElementById("f-prov-cli"));
+    if (cliDraft) {
+      cliDraft.checked = Boolean(formDraft.allowCodexCli);
+      cliDraft.onchange = () => { formDraft.allowCodexCli = Boolean(cliDraft.checked); };
+    }
     const saveProviderButton = /** @type {HTMLButtonElement | null} */ (document.getElementById("cc-save-prov"));
     if (savingProviderDraft === formDraft) {
-      for (const field of [idDraft, nameDraft, urlDraft, modelDraft, keyDraft, saveProviderButton]) {
+      for (const field of [idDraft, nameDraft, urlDraft, modelDraft, keyDraft, cliDraft, saveProviderButton]) {
         if (field) field.disabled = true;
       }
     }
@@ -2093,15 +2225,17 @@
       const draft = formDraft;
       if (savingProviderDraft === draft) return;
       const provider = {
-        id: idDraft?.value ?? draft.id,
+        id: editingProviderId || (idDraft?.value ?? draft.id),
         name: nameDraft?.value ?? draft.name,
         baseUrl: urlDraft?.value ?? draft.baseUrl,
         defaultModel: modelDraft?.value ?? draft.defaultModel,
         apiKey: keyDraft?.value ?? draft.apiKey,
+        allowCodexCli: Boolean(cliDraft ? cliDraft.checked : draft.allowCodexCli),
       };
       Object.assign(draft, provider);
       savingProviderDraft = draft;
       providerSaveFailed = false;
+      providerActionError = "";
       render();
 
       let saved = false;
@@ -2118,7 +2252,57 @@
         else providerSaveFailed = true;
         if (activeTab === "providers") render();
       }
-      if (saved) void bridge.refresh();
+      if (saved) {
+        void bridge.refresh();
+        void bridge.getModels(false);
+      }
+    });
+
+    root.querySelectorAll("[data-edit-ext]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const targetId = el.getAttribute("data-edit-ext") || "";
+        const extList = (snapshot && Array.isArray(snapshot.externalProviders)) ? snapshot.externalProviders : [];
+        const existing = extList.find((p) => p && p.id === targetId);
+        if (!existing) return;
+        resetProviderForm();
+        editingProviderId = existing.id;
+        formDraft = {
+          id: existing.id,
+          name: existing.name || existing.id,
+          baseUrl: existing.baseUrl || "",
+          apiKey: "",
+          defaultModel: existing.defaultModel || "",
+          allowCodexCli: Boolean(existing.allowCodexCli),
+        };
+        showAddForm = true;
+        render();
+      });
+    });
+
+    root.querySelectorAll("[data-toggle-ext-cli]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const id = el.getAttribute("data-toggle-ext-cli") || "";
+        const nextCli = el.getAttribute("data-next-cli") === "true";
+        providerActionError = "";
+        try {
+          const res = await bridge.manageProviders({
+            action: "set_codex_cli",
+            id,
+            allowCodexCli: nextCli,
+          });
+          if (res && res.isError) {
+            providerActionError = (Array.isArray(res.content) && res.content[0] && res.content[0].text) || "Failed to update Codex CLI mode.";
+            render();
+            return;
+          }
+        } catch (err) {
+          providerActionError = (err && err.message) || "Failed to update Codex CLI mode.";
+          render();
+          return;
+        }
+        void bridge.refresh();
+        void bridge.getModels(false);
+      });
     });
 
     root.querySelectorAll("[data-toggle-ext]").forEach((el) => {
@@ -2128,6 +2312,7 @@
           id: el.getAttribute("data-toggle-ext") || "",
         });
         void bridge.refresh();
+        void bridge.getModels(false);
       });
     });
 
@@ -2149,6 +2334,7 @@
           id: el.getAttribute("data-del-ext") || "",
         });
         void bridge.refresh();
+        void bridge.getModels(false);
       });
     });
 

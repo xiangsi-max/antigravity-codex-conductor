@@ -150,7 +150,7 @@ test("tools/list filters app-only tools by client capability", async () => {
   });
 });
 
-test("tools/list preserves invariants (33 tools, 190 params, exact openWorld/destructive sets, TDQS sections) and matches readable tool-schema snapshot", async () => {
+test("tools/list preserves invariants (33 tools, 191 params, exact openWorld/destructive sets, TDQS sections) and matches readable tool-schema snapshot", async () => {
   await withToolFixture(async ({ server }) => {
     await server.handleMessage({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } } } });
     const { result: { tools } } = await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" });
@@ -170,7 +170,7 @@ test("tools/list preserves invariants (33 tools, 190 params, exact openWorld/des
     ];
 
     assert.equal(tools.length, 33);
-    assert.equal(tools.flatMap((tool) => Object.keys(tool.inputSchema.properties)).length, 190);
+    assert.equal(tools.flatMap((tool) => Object.keys(tool.inputSchema.properties)).length, 191);
     assert.deepEqual(tools.filter((tool) => tool.annotations.openWorldHint).map((t) => t.name).sort(), expectedOpenWorld);
     assert.deepEqual(tools.filter((tool) => tool.annotations.destructiveHint).map((t) => t.name).sort(), expectedDestructive);
     assert.equal(tools.filter((tool) => tool.annotations.title).length, 33);
@@ -708,16 +708,19 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
         parameterCount++;
       }
     }
-    assert.equal(parameterCount, 190);
+    assert.equal(parameterCount, 191);
     const properties = (name) => tools.find((tool) => tool.name === name).inputSchema.properties;
-    const efforts = ["low", "medium", "high", "xhigh"];
     for (const name of ["codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review", "codex_rework"]) {
-      assert.deepEqual(properties(name).reasoningEffort.enum, efforts, name);
+      assert.equal(properties(name).reasoningEffort.type, "string", name);
+      assert.equal(properties(name).reasoningEffort.enum, undefined, `${name}.reasoningEffort should accept model-advertised levels`);
       assert.equal(properties(name).serviceTier.type, "string", name);
     }
-    const uiEfforts = ["", "auto", ...efforts];
-    assert.deepEqual(properties("codex_ui_set_model").reasoningEffort.enum, uiEfforts);
-    assert.deepEqual(properties("codex_ui_update_settings").preferredReasoningEffort.enum, uiEfforts);
+    assert.equal(properties("codex_set_model").reasoningEffort.type, "string");
+    assert.equal(properties("codex_set_model").reasoningEffort.enum, undefined);
+    assert.equal(properties("codex_ui_set_model").reasoningEffort.type, "string");
+    assert.equal(properties("codex_ui_set_model").reasoningEffort.enum, undefined);
+    assert.equal(properties("codex_ui_update_settings").preferredReasoningEffort.type, "string");
+    assert.equal(properties("codex_ui_update_settings").preferredReasoningEffort.enum, undefined);
     assert.equal(isOpenWorldHintEnabled({}), true);
     for (const value of ["0", "false", "no", " NO ", " False "]) {
       assert.equal(isOpenWorldHintEnabled({ CODEX_OPEN_WORLD_HINT: value }), false);
@@ -1464,4 +1467,90 @@ test("N16 stdio dispatcher returns -32603 error and logs to stderr; unknown serv
   } finally {
     fs.rmSync(eofTmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
+});
+
+
+test("MCP external provider CLI opt-in gates model defaults, model metadata and doctor counts", async () => {
+  await withToolFixture(async ({ call, store }) => {
+    const model = "catee/gpt-6.3-astra";
+    const input = { id: "catee", name: "Catee", baseUrl: "https://catbee.online/v1", defaultModel: "gpt-6.3-astra", apiKey: "sk-topsecret-8888" };
+    const created = await call("codex_ui_providers", { action: "upsert", ...input });
+    assert.equal(created.isError, undefined);
+    assert.equal(created.structuredContent.actionResult.allowCodexCli, false);
+    await call("codex_ui_providers", { action: "upsert", id: "askrelay", baseUrl: "https://ask.example/v1", defaultModel: "o3" });
+    const defaultCalls = [
+      ["codex_set_model", { model }],
+      ["codex_ui_update_settings", { preferredModel: model }],
+    ];
+    const assertRejected = async (pattern) => {
+      const before = store.getSettings().preferredModel;
+      for (const [tool, args] of defaultCalls) {
+        const result = await call(tool, args);
+        assert.equal(result.isError, true, tool);
+        assert.match(result.content[0].text, pattern);
+        assert.equal(store.getSettings().preferredModel, before, "rejection must preserve saved defaults");
+      }
+    };
+    await assertRejected(/fastModel/i);
+    const enabled = await call("codex_ui_providers", { action: "set_codex_cli", id: "catee", allowCodexCli: true });
+    assert.equal(enabled.isError, undefined);
+    assert.equal(enabled.structuredContent.actionResult.allowCodexCli, true);
+    const omittedCliFlag = await call("codex_ui_providers", { action: "set_codex_cli", id: "catee" });
+    assert.equal(omittedCliFlag.isError, true);
+    assert.match(omittedCliFlag.content[0].text, /allowCodexCli/);
+    const afterOmitted = await call("codex_ui_providers", { action: "list" });
+    assert.equal(afterOmitted.structuredContent.providers.find((p) => p.id === "catee").allowCodexCli, true);
+    for (const [tool, args] of defaultCalls) {
+      const result = await call(tool, args);
+      assert.equal(result.isError, undefined, tool);
+      assert.equal(result.structuredContent.settings.preferredModel, model);
+    }
+    const models = await call("codex_list_models", { refresh: true });
+    assert.equal(models.isError, undefined);
+    assert.equal(models.structuredContent.models.find((m) => m.id === model).allowCodexCli, true);
+    assert.equal(models.structuredContent.models.find((m) => m.id === "askrelay/o3").allowCodexCli, false);
+    const doctor = await call("codex_doctor");
+    assert.equal(doctor.isError, undefined);
+    assert.equal(doctor.structuredContent.externalCliProvidersCount, 1);
+    assert.equal(doctor.structuredContent.externalProvidersCount, 2);
+    assert.match(doctor.content[0].text, /1 codex-cli enabled/);
+    for (const result of [created, enabled, models, doctor]) {
+      assert.equal(JSON.stringify(result).includes(input.apiKey), false, "MCP responses must not expose API keys");
+    }
+    await call("codex_ui_providers", { action: "disable", id: "catee" });
+    await assertRejected(/disabled/i);
+    assert.equal((await call("codex_doctor")).structuredContent.externalCliProvidersCount, 0);
+    const disabledModels = (await call("codex_list_models")).structuredContent.models;
+    assert.equal(disabledModels.some((m) => m.id === model), false);
+    await call("codex_ui_providers", { action: "enable", id: "catee" });
+    const ultraEffort = await call("codex_set_model", { reasoningEffort: "ultra" });
+    assert.equal(ultraEffort.isError, undefined);
+    assert.equal(ultraEffort.structuredContent.settings.preferredReasoningEffort, "ultra");
+    const persistentEffort = await call("codex_ui_set_model", { reasoningEffort: "persistent" });
+    assert.equal(persistentEffort.isError, undefined);
+    assert.equal(persistentEffort.structuredContent.settings.preferredReasoningEffort, "persistent");
+    const badEffort = await call("codex_set_model", { reasoningEffort: "high & calc" });
+    assert.equal(badEffort.isError, true);
+    assert.match(badEffort.content[0].text, /Invalid reasoningEffort/);
+
+    const off = await call("codex_ui_providers", { action: "set_codex_cli", id: "catee", allowCodexCli: false });
+    assert.equal(off.structuredContent.actionResult.allowCodexCli, false);
+    await assertRejected(/fastModel/i);
+    assert.equal((await call("codex_list_models")).structuredContent.models.find((m) => m.id === model).allowCodexCli, false);
+    assert.equal((await call("codex_doctor")).structuredContent.externalCliProvidersCount, 0);
+
+    // Removing a provider clears saved preferredModel and fastModel referencing that provider
+    await call("codex_ui_providers", { action: "set_codex_cli", id: "catee", allowCodexCli: true });
+    await call("codex_set_model", { model, fastModel: model });
+    assert.equal(store.getSettings().preferredModel, model);
+    assert.equal(store.getSettings().preferredModelExternal, true);
+    assert.equal(store.getSettings().fastModel, model);
+    assert.equal(store.getSettings().fastModelExternal, true);
+    const removed = await call("codex_ui_providers", { action: "remove", id: "catee" });
+    assert.equal(removed.structuredContent.actionResult.removed, true);
+    assert.equal(store.getSettings().preferredModel, null);
+    assert.equal(store.getSettings().preferredModelExternal, false);
+    assert.equal(store.getSettings().fastModel, null);
+    assert.equal(store.getSettings().fastModelExternal, false);
+  });
 });

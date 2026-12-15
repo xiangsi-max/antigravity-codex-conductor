@@ -1,11 +1,17 @@
 // @ts-check
 "use strict";
 
+const crypto = require("crypto");
 const fs = require("fs");
 const net = require("net");
 const os = require("os");
 const path = require("path");
 const { atomicWriteFileSync, withFileLockSync } = require("./file-lock");
+const { assertSafeModelId } = require("./validate");
+
+const DYNAMIC_PROVIDER_ENV_KEY = "CODEX_CONDUCTOR_PROVIDER_API_KEY";
+const UNSAFE_API_KEY_RE = /[\r\n\0]/;
+const UNSAFE_DYNAMIC_URL_RE = /[\s"'\\`\r\n\0]/;
 
 const PROVIDER_PRESETS = Object.freeze({
   deepseek: {
@@ -50,6 +56,30 @@ function maskApiKey(key) {
   if (!raw) return "";
   if (raw.length <= 6) return `***${raw.slice(-2)}`;
   return `${raw.slice(0, 3)}***${raw.slice(-4)}`;
+}
+
+/**
+ * Redact configured provider API keys and generic bearer/sk-* tokens from provider-controlled text
+ * before returning or persisting diagnostic errors or responses.
+ * @param {string} text
+ * @param {string} [apiKey]
+ * @param {{ redactPatterns?: boolean, minLiteralLength?: number }} [opts]
+ * @returns {string}
+ */
+function redactProviderSecrets(text, apiKey = "", opts = {}) {
+  let out = String(text || "");
+  if (!out) return "";
+  const minLiteralLength = typeof opts.minLiteralLength === "number" ? opts.minLiteralLength : 4;
+  const key = typeof apiKey === "string" ? apiKey.trim() : "";
+  if (key.length >= minLiteralLength) {
+    out = out.split(key).join("[REDACTED]");
+  }
+  if (opts.redactPatterns !== false) {
+    out = out
+      .replace(/\bBearer\s+(?!Bearer(?:\s|$))[^\s"'`]+/gi, "Bearer [REDACTED]")
+      .replace(/\bsk-[A-Za-z0-9_-]{4,}/g, "sk-[REDACTED]");
+  }
+  return out;
 }
 
 /**
@@ -109,6 +139,107 @@ function normalizeBaseUrl(rawUrl) {
 }
 
 /**
+ * Validate a provider `baseUrl` for dynamic Codex CLI `-c model_providers.<id>.base_url=...` injection.
+ * Disallows query parameters, hash fragments, quotes, backslashes, whitespace, and control chars
+ * because Codex CLI appends `/responses` directly to `base_url`.
+ * @param {string} rawUrl
+ * @returns {string}
+ */
+function validateDynamicCodexBaseUrl(rawUrl) {
+  const normalized = normalizeBaseUrl(rawUrl);
+  if (UNSAFE_DYNAMIC_URL_RE.test(normalized)) {
+    throw new Error(`Codex CLI provider baseUrl contains unsupported characters: ${rawUrl}`);
+  }
+  const parsed = new URL(normalized);
+  if (parsed.search || parsed.hash || normalized.includes("?") || normalized.includes("#")) {
+    throw new Error(
+      `Codex CLI provider baseUrl must not include query parameters or hash fragments: ${rawUrl}`
+    );
+  }
+  return normalized;
+}
+
+/**
+ * Build a collision-resistant, TOML-bare-key-safe Codex CLI provider ID for an external provider
+ * so dynamic overrides never clash with user sections in `~/.codex/config.toml` or across `-` vs `_`.
+ * @param {string} id
+ * @returns {string}
+ */
+function toDynamicCodexProviderId(id) {
+  const normalized = String(id || "").trim().toLowerCase();
+  if (!VALID_ID_RE.test(normalized)) {
+    throw new Error(`Invalid external provider id: ${String(id)}`);
+  }
+  const slug = normalized.replace(/[^a-z0-9]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "").slice(0, 24) || "ext";
+  const hash = crypto.createHash("sha256").update(normalized).digest("hex").slice(0, 6);
+  return `cc_ext_${slug}_${hash}`;
+}
+
+/**
+ * Produce an ASCII, TOML-safe and Windows-shell-safe display label for dynamic Codex CLI provider args.
+ * @param {string | undefined | null} name
+ * @param {string} fallbackId
+ * @returns {string}
+ */
+function sanitizeDynamicDisplayName(name, fallbackId) {
+  const cleaned = String(name || "")
+    .trim()
+    .replace(/[^A-Za-z0-9_.-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return cleaned || String(fallbackId || "external").trim().toLowerCase() || "external";
+}
+
+/**
+ * Build dynamic `codex exec` `-c model_providers.<cliId>.*` arguments and child-process `extraEnv`
+ * for an opt-in (`allowCodexCli: true`) external OpenAI-compatible provider.
+ * API keys are NEVER placed in CLI arguments; they are passed solely via `CODEX_CONDUCTOR_PROVIDER_API_KEY`.
+ * @param {Record<string, any>} provider
+ */
+function buildDynamicCodexProviderConfig(provider) {
+  if (!provider || typeof provider !== "object") {
+    throw new Error("External provider configuration is required.");
+  }
+  const cliProviderId = toDynamicCodexProviderId(provider.id);
+  const baseUrl = validateDynamicCodexBaseUrl(provider.baseUrl);
+  const safeName = sanitizeDynamicDisplayName(provider.name, provider.id);
+  const rawKey = typeof provider.apiKey === "string" ? provider.apiKey.trim() : "";
+  if (rawKey && UNSAFE_API_KEY_RE.test(rawKey)) {
+    throw new Error(`External provider "${provider.id}" API key contains invalid control characters.`);
+  }
+  const hasApiKey = Boolean(rawKey);
+  const cliArgs = [
+    "-c", `model_provider="${cliProviderId}"`,
+    "-c", `model_providers.${cliProviderId}.name="${safeName}"`,
+    "-c", `model_providers.${cliProviderId}.base_url="${baseUrl}"`,
+  ];
+  if (hasApiKey) {
+    cliArgs.push("-c", `model_providers.${cliProviderId}.env_key="${DYNAMIC_PROVIDER_ENV_KEY}"`);
+  }
+  cliArgs.push(
+    "-c", `model_providers.${cliProviderId}.wire_api="responses"`,
+    "-c", `model_providers.${cliProviderId}.requires_openai_auth=false`
+  );
+  /** @type {Record<string, string | undefined>} */
+  const extraEnv = hasApiKey
+    ? { [DYNAMIC_PROVIDER_ENV_KEY]: rawKey }
+    : { [DYNAMIC_PROVIDER_ENV_KEY]: undefined };
+  const routingHash = crypto
+    .createHash("sha256")
+    .update(`${baseUrl}\0${rawKey}`)
+    .digest("hex")
+    .slice(0, 16);
+  return {
+    cliProviderId,
+    baseUrl,
+    hasApiKey,
+    routingHash,
+    cliArgs,
+    extraEnv,
+  };
+}
+
+/**
  * Atomic, secret-hygienic store + HTTP client for external OpenAI-compatible providers
  * (DeepSeek, OpenRouter, Ollama, or third-party relays).
  */
@@ -128,11 +259,37 @@ class ExternalProviderStore {
     this.isPidAliveFn = opts.isPidAliveFn;
     /** @type {any[]} */
     this.providers = [];
+    this._diskStamp = "";
     this.load();
+  }
+
+  _statStamp() {
+    try {
+      const st = fs.statSync(this.providersPath);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return "";
+    }
+  }
+
+  _refreshIfChangedOnDisk() {
+    const stamp = this._statStamp();
+    if (!stamp) {
+      if (this._diskStamp) {
+        this.providers = [];
+        this._diskStamp = "";
+      }
+      return;
+    }
+    if (stamp !== this._diskStamp) {
+      this.providers = this._readDiskProviders();
+      this._diskStamp = stamp;
+    }
   }
 
   load() {
     this.providers = this._readDiskProviders();
+    this._diskStamp = this._statStamp();
   }
 
   _readDiskProviders() {
@@ -150,6 +307,7 @@ class ExternalProviderStore {
       encoding: "utf8",
       mode: 0o600,
     });
+    this._diskStamp = this._statStamp();
   }
 
   _sanitize(entry) {
@@ -159,6 +317,7 @@ class ExternalProviderStore {
       name: entry.name,
       baseUrl: entry.baseUrl,
       enabled: Boolean(entry.enabled),
+      allowCodexCli: Boolean(entry.allowCodexCli),
       defaultModel: entry.defaultModel || "",
       models: Array.isArray(entry.models) ? entry.models.slice() : [],
       hasApiKey: Boolean(rawKey),
@@ -171,11 +330,13 @@ class ExternalProviderStore {
 
   /** Return all configured external providers with raw secrets stripped. */
   listSanitized() {
+    this._refreshIfChangedOnDisk();
     return this.providers.map((p) => this._sanitize(p));
   }
 
   getRaw(id) {
-    return this.providers.find((p) => p.id === String(id || "").trim()) || null;
+    this._refreshIfChangedOnDisk();
+    return this.providers.find((p) => p.id === String(id || "").trim().toLowerCase()) || null;
   }
 
   /**
@@ -193,12 +354,15 @@ class ExternalProviderStore {
     }
     const name = String(input.name || id).trim();
     const baseUrl = normalizeBaseUrl(input.baseUrl);
+    const apiKeyInput = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+    if (apiKeyInput && UNSAFE_API_KEY_RE.test(apiKeyInput)) {
+      throw new Error("Provider apiKey must not contain newlines or null bytes.");
+    }
     return withFileLockSync(this.providersLockPath, () => {
       const latest = this._readDiskProviders();
       const existingIdx = latest.findIndex((p) => p.id === id);
       const existing = existingIdx >= 0 ? latest[existingIdx] : null;
 
-      const apiKeyInput = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
       const sameOrigin = (() => {
         if (!existing || !existing.baseUrl) return false;
         try {
@@ -216,6 +380,13 @@ class ExternalProviderStore {
         : (existing?.models || (defaultModel ? [defaultModel] : []));
       const enabled =
         typeof input.enabled === "boolean" ? input.enabled : (existing ? Boolean(existing.enabled) : true);
+      const allowCodexCli =
+        typeof input.allowCodexCli === "boolean"
+          ? input.allowCodexCli
+          : Boolean(existing?.allowCodexCli);
+      if (allowCodexCli) {
+        validateDynamicCodexBaseUrl(baseUrl);
+      }
 
       const record = {
         id,
@@ -223,6 +394,7 @@ class ExternalProviderStore {
         baseUrl,
         apiKey,
         enabled,
+        allowCodexCli,
         defaultModel,
         models: Array.from(new Set(models)).slice(0, 100),
         configRevision: Number(existing?.configRevision || 0) + 1,
@@ -242,12 +414,39 @@ class ExternalProviderStore {
   setEnabled(id, enabled) {
     return withFileLockSync(this.providersLockPath, () => {
       const latest = this._readDiskProviders();
-      const entry = latest.find((p) => p.id === String(id || "").trim());
+      const entry = latest.find((p) => p.id === String(id || "").trim().toLowerCase());
       if (!entry) {
         this.providers = latest;
         throw new Error(`Unknown external provider: ${id}`);
       }
       entry.enabled = Boolean(enabled);
+      entry.configRevision = Number(entry.configRevision || 0) + 1;
+      this._persist(latest);
+      this.providers = latest;
+      return this._sanitize(entry);
+    }, { timeoutMs: this.lockTimeoutMs, isPidAliveFn: this.isPidAliveFn, purpose: "external providers" });
+  }
+
+  /**
+   * Toggle whether an external provider may be dynamically injected into Codex CLI (`codex exec`)
+   * as a Responses-API execution provider without modifying `~/.codex/config.toml`.
+   * @param {string} id
+   * @param {boolean} allowCodexCli
+   */
+  setCodexCliEnabled(id, allowCodexCli) {
+    return withFileLockSync(this.providersLockPath, () => {
+      const latest = this._readDiskProviders();
+      const entry = latest.find((p) => p.id === String(id || "").trim().toLowerCase());
+      if (!entry) {
+        this.providers = latest;
+        throw new Error(`Unknown external provider: ${id}`);
+      }
+      const next = Boolean(allowCodexCli);
+      if (next) {
+        validateDynamicCodexBaseUrl(entry.baseUrl);
+      }
+      entry.allowCodexCli = next;
+      entry.configRevision = Number(entry.configRevision || 0) + 1;
       this._persist(latest);
       this.providers = latest;
       return this._sanitize(entry);
@@ -257,7 +456,8 @@ class ExternalProviderStore {
   remove(id) {
     return withFileLockSync(this.providersLockPath, () => {
       const latest = this._readDiskProviders();
-      const next = latest.filter((p) => p.id !== String(id || "").trim());
+      const targetId = String(id || "").trim().toLowerCase();
+      const next = latest.filter((p) => p.id !== targetId);
       const removed = next.length !== latest.length;
       if (removed) this._persist(next);
       this.providers = next;
@@ -354,20 +554,23 @@ class ExternalProviderStore {
       const latencyMs = Math.max(1, this.now() - started);
       if (!res.ok) {
         const bodyText = await res.text().catch(() => "");
-        const errMsg = `HTTP ${res.status} ${res.statusText}${bodyText ? `: ${bodyText.slice(0, 180)}` : ""}`;
+        const rawErr = `HTTP ${res.status} ${res.statusText}${bodyText ? `: ${bodyText}` : ""}`;
+        const errMsg = redactProviderSecrets(rawErr, providerSnapshot.apiKey).slice(0, 220);
         outcome = { ok: false, latencyMs, lastLatencyMs: latencyMs, checkedAt: new Date(this.now()).toISOString(), error: errMsg, discovered: null };
       } else {
         const json = await res.json();
         const rows = Array.isArray(json?.data) ? json.data : Array.isArray(json) ? json : [];
+        const rawKey = typeof providerSnapshot.apiKey === "string" ? providerSnapshot.apiKey.trim() : "";
         const discovered = rows
           .map((m) => String(m?.id || m?.name || "").trim())
-          .filter(Boolean)
+          .filter((id) => Boolean(id) && !(rawKey.length >= 6 && id.includes(rawKey)))
           .slice(0, 100);
         outcome = { ok: true, latencyMs, lastLatencyMs: latencyMs, checkedAt: new Date(this.now()).toISOString(), error: null, discovered };
       }
     } catch (err) {
       const latencyMs = Math.max(1, this.now() - started);
-      const errMsg = err && err.message ? err.message : String(err);
+      const rawErrMsg = err && err.message ? err.message : String(err);
+      const errMsg = redactProviderSecrets(rawErrMsg, providerSnapshot.apiKey);
       outcome = { ok: false, latencyMs, lastLatencyMs: null, checkedAt: new Date(this.now()).toISOString(), error: errMsg, discovered: null };
     }
 
@@ -390,6 +593,7 @@ class ExternalProviderStore {
         const current = latest[index];
         const unchangedConfig =
           current.baseUrl === providerSnapshot.baseUrl &&
+          String(current.apiKey || "") === String(providerSnapshot.apiKey || "") &&
           Number(current.configRevision || 0) === Number(providerSnapshot.configRevision || 0);
         if (unchangedConfig) {
           resultProvider = { ...current };
@@ -420,6 +624,7 @@ class ExternalProviderStore {
 
   /** List `<providerId>/<modelId>` choices across enabled external providers. */
   listAllExternalModels() {
+    this._refreshIfChangedOnDisk();
     const out = [];
     for (const p of this.providers) {
       if (!p.enabled) continue;
@@ -432,6 +637,7 @@ class ExternalProviderStore {
           providerName: p.name,
           displayName: `${p.name}: ${modelId}`,
           source: "external",
+          allowCodexCli: Boolean(p.allowCodexCli),
         });
       }
     }
@@ -439,16 +645,37 @@ class ExternalProviderStore {
   }
 
   /**
+   * Inspect a `<providerId>/<modelId>` string against all configured external providers
+   * (enabled or disabled, Ask-only or Codex CLI enabled), or return `null` if not an external provider ID.
+   * @param {string | undefined | null} modelString
+   */
+  inspectExternalModel(modelString) {
+    this._refreshIfChangedOnDisk();
+    const raw = String(modelString || "").trim();
+    const slash = raw.indexOf("/");
+    if (slash <= 0 || slash >= raw.length - 1) return null;
+    const providerId = raw.slice(0, slash).toLowerCase();
+    const modelId = raw.slice(slash + 1).trim();
+    if (!modelId) return null;
+    const provider = this.providers.find((p) => p.id === providerId) || null;
+    if (!provider) return null;
+    return {
+      provider,
+      providerId: provider.id,
+      modelId,
+      fullModelId: `${provider.id}/${modelId}`,
+      enabled: Boolean(provider.enabled),
+      allowCodexCli: Boolean(provider.allowCodexCli),
+    };
+  }
+
+  /**
    * Return true if `<providerId>/<modelId>` belongs to any configured external provider
-   * (whether currently enabled or disabled), preventing external IDs from being sent to Codex CLI.
+   * (whether currently enabled or disabled), preventing Ask-only external IDs from leaking to default Codex CLI.
    * @param {string | undefined | null} modelString
    */
   isExternalModelId(modelString) {
-    const raw = String(modelString || "").trim();
-    const slash = raw.indexOf("/");
-    if (slash <= 0 || slash >= raw.length - 1) return false;
-    const providerId = raw.slice(0, slash).toLowerCase();
-    return this.providers.some((p) => p.id === providerId);
+    return Boolean(this.inspectExternalModel(modelString));
   }
 
   /**
@@ -456,14 +683,26 @@ class ExternalProviderStore {
    * @param {string | undefined | null} modelString
    */
   resolveModelRoute(modelString) {
-    const raw = String(modelString || "").trim();
-    const slash = raw.indexOf("/");
-    if (slash <= 0 || slash >= raw.length - 1) return null;
-    const providerId = raw.slice(0, slash).toLowerCase();
-    const modelId = raw.slice(slash + 1).trim();
-    const provider = this.providers.find((p) => p.id === providerId && p.enabled);
-    if (!provider) return null;
-    return { provider, modelId };
+    const info = this.inspectExternalModel(modelString);
+    if (!info || !info.enabled) return null;
+    return { provider: info.provider, modelId: info.modelId };
+  }
+
+  /**
+   * Resolve `<providerId>/<modelId>` to an enabled external provider explicitly opted into
+   * Codex CLI execution (`allowCodexCli: true`), validating the raw model ID before CLI spawn.
+   * @param {string | undefined | null} modelString
+   */
+  resolveCodexCliRoute(modelString) {
+    const info = this.inspectExternalModel(modelString);
+    if (!info || !info.enabled || !info.allowCodexCli) return null;
+    const modelId = assertSafeModelId(info.modelId);
+    return {
+      provider: info.provider,
+      providerId: info.providerId,
+      modelId,
+      fullModelId: `${info.providerId}/${modelId}`,
+    };
   }
 
   /**
@@ -534,25 +773,44 @@ class ExternalProviderStore {
 
       if (!res.ok) {
         const errBody = await res.text().catch(() => "");
+        const safeErrBody = redactProviderSecrets(errBody, provider.apiKey).slice(0, 300);
         throw new Error(
-          `External provider ${provider.id} returned HTTP ${res.status}${errBody ? `: ${errBody.slice(0, 300)}` : ""}`
+          `External provider ${provider.id} returned HTTP ${res.status}${safeErrBody ? `: ${safeErrBody}` : ""}`
         );
       }
 
       const data = await res.json();
       const choiceMsg = data?.choices?.[0]?.message || {};
-      const content = String(choiceMsg.content || choiceMsg.reasoning_content || "");
+      const rawContent = String(choiceMsg.content || choiceMsg.reasoning_content || "");
+      const content = redactProviderSecrets(rawContent, provider.apiKey, {
+        redactPatterns: false,
+        minLiteralLength: 6,
+      });
       const rawUsage = data?.usage || {};
       const inputTokens = Number(rawUsage.prompt_tokens || 0);
       const cachedInputTokens = Number(rawUsage.prompt_tokens_details?.cached_tokens || 0);
       const outputTokens = Number(rawUsage.completion_tokens || 0);
 
+      const rawModel = String(data?.model || modelId);
+      const rawKey = typeof provider.apiKey === "string" ? provider.apiKey.trim() : "";
+      const safeModel = rawKey.length >= 6 && rawModel.includes(rawKey) ? modelId : rawModel;
+
       return {
         content,
-        model: String(data?.model || modelId),
+        model: safeModel,
         usage: { inputTokens, cachedInputTokens, outputTokens },
         latencyMs,
       };
+    } catch (err) {
+      if (err && typeof err === "object" && typeof err.message === "string") {
+        const redacted = redactProviderSecrets(err.message, provider.apiKey);
+        if (redacted !== err.message) {
+          const wrapped = new Error(redacted);
+          if (err.name) wrapped.name = err.name;
+          throw wrapped;
+        }
+      }
+      throw err;
     } finally {
       cleanupSignals();
     }
@@ -562,6 +820,12 @@ class ExternalProviderStore {
 module.exports = {
   ExternalProviderStore,
   PROVIDER_PRESETS,
+  DYNAMIC_PROVIDER_ENV_KEY,
   maskApiKey,
+  redactProviderSecrets,
   probeTcpLatency,
+  validateDynamicCodexBaseUrl,
+  toDynamicCodexProviderId,
+  sanitizeDynamicDisplayName,
+  buildDynamicCodexProviderConfig,
 };

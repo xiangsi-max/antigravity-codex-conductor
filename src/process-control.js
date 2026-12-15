@@ -29,16 +29,49 @@ function mergeLocalNoProxy(baseEnv = process.env) {
 }
 
 /**
+ * Delete an environment key from a copied env object, matching case-insensitively on Windows
+ * so stale casing variants (e.g. `codex_conductor_provider_api_key`) can never survive.
+ * @param {Record<string, string | undefined>} envObj
+ * @param {string} keyName
+ * @param {NodeJS.Platform} [platform]
+ */
+function stripEnvKey(envObj, keyName, platform = process.platform) {
+  if (!envObj || typeof envObj !== "object" || !keyName) return;
+  if (platform === "win32") {
+    const targetLower = String(keyName).toLowerCase();
+    for (const existing of Object.keys(envObj)) {
+      if (existing.toLowerCase() === targetLower) {
+        delete envObj[existing];
+      }
+    }
+    return;
+  }
+  delete envObj[keyName];
+}
+
+/**
  * Build cross-platform `child_process.spawn` options for Codex CLI workers.
  * On POSIX, spawns the worker as a new process-group leader (`detached: true`)
  * so `killProcessTree` can terminate the entire descendant tree (`-pid`).
- * @param {{ cwd: string, env?: Record<string, string | undefined>, platform?: NodeJS.Platform }} opts
+ * Optional `extraEnv` keys are applied to a shallow copy without mutating `env`
+ * (`undefined` or `null` values explicitly delete the key from the child env,
+ * case-insensitively on Windows).
+ * @param {{ cwd: string, env?: Record<string, string | undefined>, extraEnv?: Record<string, string | undefined | null> | null, platform?: NodeJS.Platform }} opts
  */
-function buildWorkerSpawnOptions({ cwd, env = process.env, platform = process.platform }) {
+function buildWorkerSpawnOptions({ cwd, env = process.env, extraEnv = null, platform = process.platform }) {
+  const mergedEnv = mergeLocalNoProxy(env);
+  if (extraEnv && typeof extraEnv === "object") {
+    for (const [key, value] of Object.entries(extraEnv)) {
+      stripEnvKey(mergedEnv, key, platform);
+      if (value !== undefined && value !== null) {
+        mergedEnv[key] = String(value);
+      }
+    }
+  }
   /** @type {import("child_process").SpawnOptions} */
   const spawnOpts = {
     cwd,
-    env: mergeLocalNoProxy(env),
+    env: mergedEnv,
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   };
@@ -199,6 +232,7 @@ async function killProcessTree(pid, child, opts = {}) {
 
 module.exports = {
   mergeLocalNoProxy,
+  stripEnvKey,
   buildWorkerSpawnOptions,
   signalProcessTreeSync,
   killProcessTree,

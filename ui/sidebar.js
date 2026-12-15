@@ -26,6 +26,7 @@
       tierFlex: "Flex",
       tierUnsupported: "unsupported",
       modelAuto: "Auto (Channel Default)",
+      extModelInactive: "Ask-only / disabled",
       providerAuto: "Auto (CC Switch)",
       localOnline: ":{port} online",
       localOffline: ":{port} offline",
@@ -73,6 +74,7 @@
       tierFlex: "Flex",
       tierUnsupported: "不支持",
       modelAuto: "自动 (通道默认)",
+      extModelInactive: "仅限快问/已停用",
       providerAuto: "跟随 CC Switch",
       localOnline: ":{port} 在线",
       localOffline: ":{port} 未启动",
@@ -184,17 +186,51 @@
     return `<label class="cs-field-inline"><span>${esc(t("channel"))}</span><select class="cs-select" id="cs-provider">${opts.join("")}</select></label>`;
   }
 
+  function getSnapshotExternalCliModels() {
+    const extProviders = (snapshot && Array.isArray(snapshot.externalProviders)) ? snapshot.externalProviders : [];
+    const out = [];
+    for (const p of extProviders) {
+      if (!p || !p.enabled || !p.allowCodexCli) continue;
+      const ids = Array.from(new Set([p.defaultModel, ...(Array.isArray(p.models) ? p.models : [])].filter(Boolean)));
+      for (const modelId of ids) {
+        out.push({ id: `${p.id}/${modelId}`, source: "external", allowCodexCli: true, serviceTiers: [] });
+      }
+    }
+    return out;
+  }
+
   function renderModelSelect(settings) {
     const preferred = (settings && settings.preferredModel) || "";
     const merged = (modelsState && Array.isArray(modelsState.models)) ? modelsState.models : [];
-    const cliModels = merged.filter((m) => m && m.id && m.source !== "external");
+    const codexCliModels = merged.filter((m) => m && m.id && m.source !== "external");
+    const mergedExtCliModels = merged.filter((m) => m && m.id && m.source === "external" && m.allowCodexCli);
+    const extCliModels = mergedExtCliModels.length > 0 ? mergedExtCliModels : getSnapshotExternalCliModels();
+    const listedIds = new Set([
+      ...codexCliModels.slice(0, 24).map((m) => m.id),
+      ...extCliModels.slice(0, 16).map((m) => m.id),
+    ]);
     const seen = new Set();
     const opts = [`<option value="" ${preferred === "" ? "selected" : ""}>${esc(t("modelAuto"))}</option>`];
-    if (preferred && !cliModels.some((m) => m.id === preferred)) {
+    if (preferred && !listedIds.has(preferred)) {
       seen.add(preferred);
-      opts.push(`<option value="${esc(preferred)}" selected>${esc(preferred)}</option>`);
+      let inactiveExternal = false;
+      if (preferred.includes("/")) {
+        const extProviders = (snapshot && Array.isArray(snapshot.externalProviders)) ? snapshot.externalProviders : [];
+        const provId = preferred.slice(0, preferred.indexOf("/")).toLowerCase();
+        const matchProv = extProviders.find((p) => p && p.id === provId);
+        if (matchProv && (!matchProv.enabled || !matchProv.allowCodexCli)) {
+          inactiveExternal = true;
+        }
+      }
+      const prefLabel = inactiveExternal ? `${preferred} (${t("extModelInactive")})` : preferred;
+      opts.push(`<option value="${esc(preferred)}" selected>${esc(prefLabel)}</option>`);
     }
-    for (const m of cliModels.slice(0, 24)) {
+    for (const m of codexCliModels.slice(0, 24)) {
+      if (seen.has(m.id)) continue;
+      seen.add(m.id);
+      opts.push(`<option value="${esc(m.id)}" ${preferred === m.id ? "selected" : ""}>${esc(m.id)}</option>`);
+    }
+    for (const m of extCliModels.slice(0, 16)) {
       if (seen.has(m.id)) continue;
       seen.add(m.id);
       opts.push(`<option value="${esc(m.id)}" ${preferred === m.id ? "selected" : ""}>${esc(m.id)}</option>`);
@@ -214,9 +250,18 @@
     const preferredTier = (settings && settings.preferredServiceTier) || "";
     const preferredModel = (settings && settings.preferredModel) || "";
     const merged = (modelsState && Array.isArray(modelsState.models)) ? modelsState.models : [];
-    const modelInfo = preferredModel
-      ? (merged.find((m) => m && m.id === preferredModel && m.source !== "external") || null)
+    let modelInfo = preferredModel
+      ? (merged.find((m) => m && m.id === preferredModel) || null)
       : (merged.find((m) => m && m.isDefault && m.source !== "external") || null);
+    if (modelInfo && modelInfo.source === "external") {
+      modelInfo = { ...modelInfo, serviceTiers: [] };
+    } else if (!modelInfo && preferredModel && preferredModel.includes("/")) {
+      const extProviders = (snapshot && Array.isArray(snapshot.externalProviders)) ? snapshot.externalProviders : [];
+      const provId = preferredModel.slice(0, preferredModel.indexOf("/")).toLowerCase();
+      if (extProviders.some((p) => p && p.id === provId)) {
+        modelInfo = { id: preferredModel, source: "external", serviceTiers: [] };
+      }
+    }
     const rawTiers = modelInfo
       ? (Array.isArray(modelInfo.serviceTiers) ? modelInfo.serviceTiers : [])
       : [{ id: "priority", name: "Fast" }, { id: "ultrafast", name: "Ultrafast" }, { id: "flex", name: "Flex" }];

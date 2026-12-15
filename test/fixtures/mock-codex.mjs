@@ -201,6 +201,8 @@ async function main() {
           stdinPrompt,
           startedAtMs,
           finishedAtMs,
+          providerApiKeyPresent: Object.prototype.hasOwnProperty.call(process.env, "CODEX_CONDUCTOR_PROVIDER_API_KEY"),
+          providerApiKeyValue: process.env.CODEX_CONDUCTOR_PROVIDER_API_KEY ?? null,
         }) + "\n",
         "utf8"
       );

@@ -6,6 +6,8 @@ const { StringDecoder } = require("string_decoder");
 const { resolveCodexBinary } = require("./codex-resolver");
 const { normalizeModelServiceTiers } = require("./service-tier");
 const { assertProviderName, assertSafeShellFallbackArgs, sliceTailCharsSafe } = require("./validate");
+const { stripEnvKey } = require("./process-control");
+const { DYNAMIC_PROVIDER_ENV_KEY } = require("./external-providers");
 const VERSION = require("./version");
 
 const CACHE_TTL_MS = 60 * 1000;
@@ -425,9 +427,11 @@ class AppServerClient {
       const isCmdWrapper =
         process.platform === "win32" &&
         /(?:^|[\\/])cmd(?:\.exe)?$/i.test(String(binary.spawnCommand || ""));
+      const appEnv = mergeLocalNoProxy(process.env);
+      stripEnvKey(appEnv, DYNAMIC_PROVIDER_ENV_KEY, process.platform);
       const child = this.spawnFn(binary.spawnCommand, args, {
         stdio: ["pipe", "pipe", "pipe"],
-        env: mergeLocalNoProxy(process.env),
+        env: appEnv,
         shell: useShell && !isCmdWrapper,
         windowsHide: true,
       });

@@ -12,6 +12,7 @@ function mountConsole() {
   const controls = new Map();
   const tabs = new Map();
   const taskCards = new Map();
+  const dataControls = new Map();
   let main;
   let emit;
   let save = async () => null;
@@ -25,6 +26,7 @@ function mountConsole() {
       controls.clear();
       tabs.clear();
       taskCards.clear();
+      dataControls.clear();
       for (const [, tag, id, attrs, inner] of markup.matchAll(/<(input|button|select|textarea)\b[^>]*\sid="([^"]+)"([^>]*)>(?:([\s\S]*?)<\/\1>)?/g)) {
         let value = attrs.match(/\bvalue="([^"]*)"/)?.[1] ?? "";
         if (tag === "textarea" && inner !== undefined) {
@@ -33,7 +35,7 @@ function mountConsole() {
           const selOpt = inner.match(/<option\b[^>]*\bvalue="([^"]*)"[^>]*\bselected\b/);
           value = selOpt ? selOpt[1] : "";
         }
-        controls.set(id, { value, disabled: /\bdisabled\b/.test(attrs) });
+        controls.set(id, { value, checked: /\bchecked\b/.test(attrs), disabled: /\bdisabled\b/.test(attrs) });
       }
       for (const [, tab] of markup.matchAll(/ data-tab="([^"]+)"/g)) {
         tabs.set(tab, {
@@ -47,6 +49,17 @@ function mountConsole() {
           addEventListener(_type, handler) { this.click = handler; },
         });
       }
+      for (const [, attrs] of markup.matchAll(/<button\b([^>]*)>/g)) {
+        const attributes = new Map([...attrs.matchAll(/(data-[a-z-]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+        for (const attribute of ["data-set-default-model", "data-edit-ext", "data-toggle-ext-cli"]) {
+          if (!attributes.has(attribute)) continue;
+          if (!dataControls.has(attribute)) dataControls.set(attribute, new Map());
+          dataControls.get(attribute).set(attributes.get(attribute), {
+            getAttribute: (name) => attributes.get(name) ?? null,
+            addEventListener(_type, handler) { this.click = handler; },
+          });
+        }
+      }
       this.markup = markup;
       main = { scrollTop: 0, scrollLeft: 0 };
     },
@@ -54,6 +67,8 @@ function mountConsole() {
       if (selector === ".cc-main") return [main];
       if (selector === "[data-tab]") return [...tabs.values()];
       if (selector === "[data-task-id]") return [...taskCards.values()];
+      const attribute = selector.match(/^\[(data-[a-z-]+)\]$/)?.[1];
+      if (attribute && dataControls.has(attribute)) return [...dataControls.get(attribute).values()];
       return [];
     },
   };
@@ -83,6 +98,11 @@ function mountConsole() {
     selectTask: (taskId) => taskCards.get(taskId).click(),
     control: (id) => controls.get(id),
     click: (id) => controls.get(id).onclick(),
+    clickData: (attribute, value) => dataControls.get(attribute).get(value).click(),
+    check(id, checked) {
+      controls.get(id).checked = checked;
+      return controls.get(id).onchange();
+    },
     input(id, value) {
       controls.get(id).value = value;
       controls.get(id).oninput();
@@ -501,4 +521,196 @@ test("Console and Sidebar CSS explicitly set dark/light color-scheme and opaque 
     assert.match(css, /--cc-select-menu-bg:\s*#ffffff;/, `${label} must define opaque light select popup bg`);
     assert.match(css, /\.(cc|cs)-select option,\s*\n\.(cc|cs)-select optgroup\s*\{[\s\S]*?background-color:\s*var\(--cc-select-menu-bg\);[\s\S]*?color:\s*var\(--cc-select-menu-text\);/, `${label} must style select option/optgroup contrast`);
   }
+});
+
+
+test("Console external CLI opt-in unlocks Use Default and the top model selector while preserving Ask-only", async () => {
+  const ui = mountConsole();
+  const cliModel = "catee/gpt-6.3-astra";
+  const askModel = "askrelay/o3";
+  ui.models({ ok: true, models: [
+    { id: "o3", source: "codex", serviceTiers: [] },
+    { id: askModel, source: "external", allowCodexCli: false, serviceTiers: [] },
+    { id: cliModel, source: "external", allowCodexCli: true, serviceTiers: [] },
+  ] });
+  ui.tab("providers");
+  const rows = ui.markup.match(/<tr>[\s\S]*?<\/tr>/g);
+  const askRow = rows.find((row) => row.includes(askModel));
+  const cliRow = rows.find((row) => row.includes(cliModel));
+  assert.match(askRow, /Ask-only/);
+  assert.doesNotMatch(askRow, /data-set-default-model=/);
+  assert.match(cliRow, /external \u00b7 CLI/);
+  assert.match(cliRow, /data-set-default-model="catee\/gpt-6\.3-astra"[^>]*>Use Default/);
+  const select = ui.markup.match(/<select\b[^>]*id="cc-model-select"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(select, /<option value="catee\/gpt-6\.3-astra"/);
+  assert.doesNotMatch(select, /askrelay\/o3/);
+  await ui.clickData("data-set-default-model", cliModel);
+  assert.deepEqual({ ...ui.setModelCalls.at(-1) }, { model: cliModel });
+  await ui.change("cc-model-select", cliModel);
+  assert.deepEqual({ ...ui.setModelCalls.at(-1) }, { model: cliModel });
+});
+
+test("Console treats external serviceTiers as empty and flags saved priority as unsupported", () => {
+  const ui = mountConsole();
+  const model = "catee/gpt-6.3-astra";
+  ui.models({ ok: true, models: [
+    { id: "o3", source: "codex", isDefault: true, serviceTiers: [{ id: "priority", name: "Fast" }, { id: "ultrafast", name: "Ultrafast" }] },
+    { id: model, source: "external", allowCodexCli: true, serviceTiers: [{ id: "priority", name: "Fast" }, { id: "flex", name: "Flex" }] },
+  ] });
+  ui.snapshot({ settings: { preferredModel: model, preferredServiceTier: "priority" }, tasks: [] });
+  const select = ui.markup.match(/<select\b[^>]*id="cc-tier-select"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(select, /<option value="priority"[^>]*selected[^>]*>[^<]*unsupported/);
+  assert.doesNotMatch(select, /<option value="(?:ultrafast|flex)"/);
+  assert.match(select, /<option value="standard"/);
+});
+
+test("Console provider Edit pre-fills current CLI mode with a blank key and upsert saves checkbox changes", async () => {
+  for (const allowCodexCli of [false, true]) {
+    const ui = mountConsole();
+    const provider = { id: "catee", name: "Catee Relay", baseUrl: "https://catbee.online/v1", defaultModel: "gpt-6.3-astra", enabled: true, allowCodexCli, apiKeyPreview: "sk-***8888", hasApiKey: true, models: ["gpt-6.3-astra"] };
+    ui.snapshot({ externalProviders: [provider], tasks: [] });
+    ui.tab("providers");
+    assert.match(ui.markup, /data-edit-ext="catee"[^>]*>Edit/);
+    ui.click("cc-toggle-add-prov");
+    ui.input("f-prov-key", "discard-this-draft-key");
+    ui.clickData("data-edit-ext", "catee");
+    for (const [id, value] of Object.entries({ "f-prov-id": provider.id, "f-prov-name": provider.name, "f-prov-url": provider.baseUrl, "f-prov-model": provider.defaultModel, "f-prov-key": "" })) {
+      assert.equal(ui.control(id).value, value, id);
+    }
+    assert.match(ui.markup, /id="f-prov-id"[^>]*readonly disabled/);
+    assert.equal(ui.control("f-prov-cli").checked, allowCodexCli);
+    ui.check("f-prov-cli", !allowCodexCli);
+    const calls = [];
+    ui.setSave(async (args) => { calls.push({ ...args }); return { action: "upsert", actionResult: { id: args.id } }; });
+    const modelsBefore = ui.getModelsCalls.length;
+    await ui.click("cc-save-prov");
+    assert.deepEqual(calls, [{ action: "upsert", id: provider.id, name: provider.name, baseUrl: provider.baseUrl, defaultModel: provider.defaultModel, apiKey: "", allowCodexCli: !allowCodexCli }]);
+    assert.equal(ui.control("f-prov-cli"), undefined);
+    assert.equal(ui.refreshes, 1);
+    assert.equal(ui.getModelsCalls.length, modelsBefore + 1);
+    assert.equal(ui.getModelsCalls.at(-1), false);
+    ui.click("cc-toggle-add-prov");
+    assert.doesNotMatch(ui.markup, /id="f-prov-id"[^>]*readonly disabled/);
+  }
+});
+
+test("Console model selector shows active external CLI models before modelsState loads and without 32-item Codex truncation", () => {
+  const ui = mountConsole();
+  const activeExt = { id: "catee", name: "Catee", baseUrl: "https://catbee.online/v1", defaultModel: "gpt-6.3-astra", enabled: true, allowCodexCli: true, models: ["gpt-6.3-astra"] };
+  ui.snapshot({ externalProviders: [activeExt], settings: { preferredModel: "catee/gpt-6.3-astra", preferredServiceTier: "priority" }, tasks: [] });
+  let select = ui.markup.match(/<select\b[^>]*id="cc-model-select"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(select, /<option value="catee\/gpt-6\.3-astra" selected>catee\/gpt-6\.3-astra<\/option>/);
+  assert.doesNotMatch(select, /Ask-only \/ disabled/);
+  const tierSelect = ui.markup.match(/<select\b[^>]*id="cc-tier-select"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(tierSelect, /unsupported/);
+
+  // Turning off allowCodexCli flags saved preferredModel as inactive cleanly
+  ui.snapshot({ externalProviders: [{ ...activeExt, allowCodexCli: false }], settings: { preferredModel: "catee/gpt-6.3-astra" }, tasks: [] });
+  select = ui.markup.match(/<select\b[^>]*id="cc-model-select"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(select, /Ask-only \/ disabled/);
+
+  // 35 Codex models must not truncate external CLI models out of the dropdown
+  const manyCodex = Array.from({ length: 35 }, (_, i) => ({ id: `codex-m-${i}`, source: "codex", serviceTiers: [] }));
+  ui.models({ ok: true, models: [...manyCodex, { id: "catee/gpt-6.3-astra", source: "external", allowCodexCli: true, serviceTiers: [] }] });
+  ui.snapshot({ externalProviders: [activeExt], settings: { preferredModel: "" }, tasks: [] });
+  select = ui.markup.match(/<select\b[^>]*id="cc-model-select"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(select, /<option value="catee\/gpt-6\.3-astra"/);
+});
+
+test("Console reasoning effort selector dynamically matches selected model's advertised reasoningEfforts", () => {
+  const ui = mountConsole();
+  ui.models({
+    ok: true,
+    models: [
+      { id: "gpt-6.1-sol", source: "codex", isDefault: true, reasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"], serviceTiers: [] },
+      { id: "gpt-6.3-astra", source: "codex", reasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], serviceTiers: [] },
+      { id: "catee/gpt-6.3-astra", source: "external", allowCodexCli: true, serviceTiers: [] },
+    ],
+  });
+
+  // gpt-6.1-sol shows exact low..ultra without persistent
+  ui.snapshot({ settings: { preferredModel: "gpt-6.1-sol", preferredReasoningEffort: "ultra" }, tasks: [] });
+  let effortSelect = ui.markup.match(/<select\b[^>]*id="cc-effort-select"[^>]*>([\s\S]*?)<\/select>/)[1];
+  for (const level of ["low", "medium", "high", "xhigh", "max", "ultra"]) {
+    assert.match(effortSelect, new RegExp(`<option value="${level}"`), level);
+  }
+  assert.doesNotMatch(effortSelect, /<option value="persistent"/);
+
+  // Switching to gpt-6.3-astra exposes persistent
+  ui.snapshot({ settings: { preferredModel: "gpt-6.3-astra", preferredReasoningEffort: "persistent" }, tasks: [] });
+  effortSelect = ui.markup.match(/<select\b[^>]*id="cc-effort-select"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(effortSelect, /<option value="persistent" selected>persistent<\/option>/);
+
+  // Saved persistent effort on gpt-6.1-sol is explicitly flagged as unsupported
+  ui.snapshot({ settings: { preferredModel: "gpt-6.1-sol", preferredReasoningEffort: "persistent" }, tasks: [] });
+  effortSelect = ui.markup.match(/<select\b[^>]*id="cc-effort-select"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(effortSelect, /<option value="persistent" selected>persistent \(unsupported by selected model\)<\/option>/);
+
+  // External catee/gpt-6.3-astra inherits matching sibling model efforts cleanly without false unsupported label
+  ui.snapshot({ settings: { preferredModel: "catee/gpt-6.3-astra", preferredReasoningEffort: "persistent" }, tasks: [] });
+  effortSelect = ui.markup.match(/<select\b[^>]*id="cc-effort-select"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(effortSelect, /<option value="persistent" selected>persistent<\/option>/);
+  assert.doesNotMatch(effortSelect, /unsupported by selected model/);
+});
+
+test("Console one-click CLI mode toggle sends set_codex_cli and refreshes models in both directions", async () => {
+  for (const allowCodexCli of [false, true]) {
+    const ui = mountConsole();
+    ui.snapshot({ externalProviders: [{ id: "catee", name: "Catee", baseUrl: "https://catbee.online/v1", enabled: true, allowCodexCli, models: [] }], tasks: [] });
+    ui.tab("providers");
+    const calls = [];
+    ui.setSave(async (args) => { calls.push({ ...args }); return { action: "set_codex_cli", actionResult: { id: args.id, allowCodexCli: args.allowCodexCli } }; });
+    const modelsBefore = ui.getModelsCalls.length;
+    await ui.clickData("data-toggle-ext-cli", "catee");
+    assert.deepEqual(calls, [{ action: "set_codex_cli", id: "catee", allowCodexCli: !allowCodexCli }]);
+    assert.equal(ui.refreshes, 1);
+    assert.equal(ui.getModelsCalls.length, modelsBefore + 1);
+    assert.equal(ui.getModelsCalls.at(-1), false);
+    for (const handler of [
+      async () => ({ isError: true, content: [{ text: "CLI mode rejected" }] }),
+      async () => { throw new Error("CLI mode rejected"); },
+    ]) {
+      ui.setSave(handler);
+      await ui.clickData("data-toggle-ext-cli", "catee");
+      assert.match(ui.markup, /role="alert"/);
+      assert.match(ui.markup, /CLI mode rejected/);
+      assert.equal(ui.refreshes, 1, "failed toggles must not appear successful");
+      assert.equal(ui.getModelsCalls.length, modelsBefore + 1);
+    }
+  }
+});
+
+test("Sidebar labels inactive saved external preferredModel consistently with console", () => {
+  const sidebarScript = fs.readFileSync(path.join(__dirname, "../ui/sidebar.js"), "utf8");
+  let emit;
+  const root = {
+    markup: "",
+    set innerHTML(html) { this.markup = html; },
+    querySelectorAll() { return []; },
+  };
+  const bridge = {
+    onEvent: (fn) => { emit = fn; },
+    connect() {},
+    setSelectedTaskId() {},
+    getModels() {},
+    getQuota() {},
+    setModel() { return Promise.resolve(null); },
+    setProvider() {},
+    setCollabMode() {},
+    refresh() {},
+  };
+  vm.runInNewContext(sidebarScript, {
+    window: { CodexConductorBridge: bridge },
+    navigator: { language: "en" },
+    document: { getElementById: (id) => (id === "app" ? root : null) },
+  });
+  const activeExt = { id: "catee", name: "Catee", baseUrl: "https://catbee.online/v1", enabled: true, allowCodexCli: true, defaultModel: "gpt-6.3-astra", models: ["gpt-6.3-astra"] };
+  emit({ type: "snapshot", data: { externalProviders: [activeExt], settings: { preferredModel: "catee/gpt-6.3-astra" }, tasks: [] } });
+  let select = root.markup.match(/<select\b[^>]*id="cs-model"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(select, /<option value="catee\/gpt-6\.3-astra" selected>catee\/gpt-6\.3-astra<\/option>/);
+  assert.doesNotMatch(select, /Ask-only \/ disabled/);
+
+  emit({ type: "snapshot", data: { externalProviders: [{ ...activeExt, allowCodexCli: false }], settings: { preferredModel: "catee/gpt-6.3-astra" }, tasks: [] } });
+  select = root.markup.match(/<select\b[^>]*id="cs-model"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(select, /<option value="catee\/gpt-6\.3-astra" selected>catee\/gpt-6\.3-astra \(Ask-only \/ disabled\)<\/option>/);
 });
