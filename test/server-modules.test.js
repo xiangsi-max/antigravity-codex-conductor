@@ -267,3 +267,24 @@ test("P3-2: safetyAudit clarifies standard Codex install dir overrides without w
   assert.match(lines[0], /officialCliOnly=false, provenance=custom-override, provenanceVerified=false, shellFallback=false, protocolOnly=true/);
   assert.ok(lines.some((l) => l.includes("Binary override: ACTIVE") && l.includes("standard Codex install path")));
 });
+
+test("sanitizeTaskSummary repairs legacy 'undefined (<provider>)' roleLabel on external_ask records", () => {
+  const { sanitizeTaskSummary } = require("../src/snapshot-builder");
+  const repaired = sanitizeTaskSummary({
+    taskId: "cdx_legacy_ext",
+    kind: "external_ask",
+    role: "reviewer",
+    roleLabel: "undefined (catee)",
+    status: "completed",
+  });
+  assert.equal(repaired.roleLabel, "Cross-Model Reviewer (catee)");
+
+  const intact = sanitizeTaskSummary({
+    taskId: "cdx_new_ext",
+    kind: "external_ask",
+    role: "second_opinion",
+    roleLabel: "Second Opinion Architect (catee)",
+    status: "completed",
+  });
+  assert.equal(intact.roleLabel, "Second Opinion Architect (catee)");
+});

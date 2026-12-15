@@ -721,12 +721,15 @@ test("TaskManager ask() routes <provider>/<model> to enabled external provider w
   });
 
   try {
+    let capturedSystemPrompt = "";
     const store = new TaskStore({ dataDir });
+    store.setModelSettings({ reasoningEffort: "max" });
     const telemetry = new TelemetryStore({ dataDir });
     const externalProviders = new ExternalProviderStore({
       dataDir,
       fetchFn: async (_url, init) => {
         const body = JSON.parse(init.body);
+        capturedSystemPrompt = body.messages[0]?.role === "system" ? body.messages[0].content : "";
         capturedPrompt = body.messages[body.messages.length - 1].content;
         return mockFetch();
       },
@@ -751,6 +754,9 @@ test("TaskManager ask() routes <provider>/<model> to enabled external provider w
     assert.equal(res.settled, true);
     assert.equal(res.task.kind, "external_ask");
     assert.equal(res.task.provider, "deepseek");
+    assert.equal(res.task.roleLabel, "Second Opinion Architect (DeepSeek)");
+    assert.equal(res.task.reasoningEffort, null, "external_ask does not transmit reasoning_effort");
+    assert.match(capturedSystemPrompt, /architectural second opinion/i);
     assert.equal(res.task.status, "completed");
     assert.equal(res.task.serviceTierDegraded, false);
     assert.match(res.task.lastMessage, /HMAC signature/);

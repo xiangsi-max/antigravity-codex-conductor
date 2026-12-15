@@ -2,6 +2,7 @@
 "use strict";
 
 const { truncateText } = require("./event-parser");
+const { resolveRoleOptions } = require("./roles");
 
 const MAX_RESULT_TEXT_CHARS = 24000;
 const COMPACT_HANDOFF_CHARS = 4000;
@@ -151,11 +152,20 @@ function sanitizeTaskSummary(task, opts = {}) {
       ? task.reworkHistory
       : [];
   const includeReworkHistory = opts.includeReworkHistory === true;
+  let roleLabel = task.roleLabel;
+  if (
+    task.kind === "external_ask" &&
+    typeof roleLabel === "string" &&
+    roleLabel.startsWith("undefined (")
+  ) {
+    const resolvedLabel = resolveRoleOptions(task.role || "second_opinion").roleLabel;
+    roleLabel = `${resolvedLabel}${roleLabel.slice("undefined".length)}`;
+  }
   const out = {
     taskId: task.taskId,
     kind: task.kind,
     role: task.role,
-    roleLabel: task.roleLabel,
+    roleLabel,
     title: task.title,
     status: task.status,
     phase: task.phase || task.status,

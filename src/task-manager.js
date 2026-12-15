@@ -9,7 +9,7 @@ const { spawn, execFile } = require("child_process");
 const { StringDecoder } = require("string_decoder");
 
 const { resolveCodexBinary } = require("./codex-resolver");
-const { STRUCTURED_REVIEW_SCHEMA, buildRolePrompt, resolveRoleOptions } = require("./roles");
+const { ROLE_PRESETS, STRUCTURED_REVIEW_SCHEMA, buildRolePrompt, resolveRoleOptions } = require("./roles");
 const { createStreamParser, truncateText } = require("./event-parser");
 const { TERMINAL_STATES } = require("./store");
 const {
@@ -823,11 +823,9 @@ class TaskManager extends EventEmitter {
       provider: route.provider.id,
       isExternal: true,
     });
-    const effortInfo = await this._resolveEffectiveEffort(args.reasoningEffort, {
-      model: `${route.provider.id}/${route.modelId}`,
-      provider: route.provider.id,
-      isExternal: true,
-    });
+    if (args.reasoningEffort !== null && args.reasoningEffort !== undefined && String(args.reasoningEffort).trim() !== "") {
+      normalizeReasoningEffort(args.reasoningEffort);
+    }
     const roleCfg = resolveRoleOptions(args.role || "second_opinion", {
       sandbox: "read-only",
       autoApprove: false,
@@ -861,7 +859,7 @@ class TaskManager extends EventEmitter {
       taskId,
       kind: "external_ask",
       role: roleCfg.role,
-      roleLabel: `${roleCfg.label} (${route.provider.name})`,
+      roleLabel: `${roleCfg.roleLabel} (${route.provider.name})`,
       title: args.title || `Ask ${route.provider.name}: ${truncateText(args.prompt, 56)}`,
       promptSummary: truncateText(args.prompt, 300),
       cwd,
@@ -871,7 +869,7 @@ class TaskManager extends EventEmitter {
       ephemeral: true,
       worktreePath: null,
       model: `${route.provider.id}/${route.modelId}`,
-      reasoningEffort: effortInfo.effectiveEffort || null,
+      reasoningEffort: null,
       serviceTier: tierInfo.effectiveTier,
       requestedServiceTier: tierInfo.requestedTier,
       serviceTierDegraded: tierInfo.degraded,
@@ -953,7 +951,9 @@ class TaskManager extends EventEmitter {
             const res = await this.externalProviders.chatCompletion({
               provider: route.provider,
               modelId: route.modelId,
-              systemPrompt: roleCfg.preamble || "You are an expert technical advisor. Answer concisely and accurately.",
+              systemPrompt:
+                ROLE_PRESETS[roleCfg.role]?.preamble ||
+                "You are an expert technical advisor. Answer concisely and accurately.",
               userPrompt,
               timeoutMs: typeof args.idleTimeoutMs === "number" && args.idleTimeoutMs > 0 ? args.idleTimeoutMs : 120000,
               signal: controller.signal,
