@@ -4,6 +4,28 @@ All notable changes to **Antigravity × Codex Conductor** will be documented in 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.3] - 2026-12-14
+
+### Added
+- **Opt-In External Codex CLI Execution Channels (`src/external-providers.js`, `src/task-manager.js`, `src/process-control.js`, `src/validate.js`, `src/tool-handlers.js`, `src/tool-definitions.js`, `ui/console.js`, `ui/sidebar.js`)**:
+  - External OpenAI-compatible providers in `<dataDir>/providers.json` can now explicitly opt in via `allowCodexCli: true` (default `false`; preserving Ask-only safety by default) to act as full Codex CLI execution channels (Default model, `codex_dispatch`, `codex_review`, `codex_resume`, `codex_fork`, `codex_rework`) via dynamic `-c model_provider="cc_ext_<slug>_<hash6>"` + `-c model_providers.<id>.*` (`wire_api="responses"`, `requires_openai_auth=false`) without modifying `~/.codex/config.toml` or `~/.codex/auth.json`.
+  - Provider API keys are injected exclusively through child-process `CODEX_CONDUCTOR_PROVIDER_API_KEY` (never in `argv`, `state.json`, telemetry, or logs) and explicitly deleted case-insensitively on Windows (`stripEnvKey`) from `codex app-server`, keyless, and standard CLI spawns.
+  - Added 1-click **CLI Mode** toggle (`set_codex_cli`), ID-locked provider **Edit**, **Use Default** unlock, and snapshot-hydrated external CLI model pickers in Console & Sidebar (with consistent inactive external model badges), plus `externalCliProvidersCount` in `codex_doctor` / `--doctor`.
+- **Model-Aware Dynamic `reasoningEffort` (`src/validate.js`, `src/store.js`, `src/task-manager.js`, `src/tool-definitions.js`, `ui/console.js`)**:
+  - Replaced the rigid 4-value `low/medium/high/xhigh` enum with `normalizeReasoningEffort()`, unlocking model-advertised levels (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent`, etc.) across settings, MCP tools, and UI.
+  - Console `#cc-effort-select` now dynamically matches the selected model's advertised `reasoningEfforts` (inheriting matching sibling Codex efforts for external models and flagging incompatible saved efforts).
+  - `TaskManager._resolveEffectiveEffort` validates against `appServerClient.listModels()`, rejecting unsupported explicit efforts before spawn and gracefully degrading incompatible saved preferences to model default with a warning event.
+
+### Fixed
+- **External Routing, Secret Hygiene & Lane Isolation (`src/external-providers.js`, `src/store.js`, `src/task-manager.js`, `src/tool-handlers.js`)**:
+  - Scoped external warm-thread lanes by a 64-bit routing fingerprint (`ext:<providerId>@<sha256_16(baseUrl + NUL + apiKey)>`) so changing a provider's endpoint or API key starts a fresh thread instead of replaying prior conversations onto a new host/account.
+  - Redacted configured provider API keys and Bearer/`sk-` tokens from `/models` and `/chat/completions` HTTP errors, fetch errors, echoed chat responses, and echoed model IDs (`redactProviderSecrets`), and hardened `pingProvider` merge checks against credential swaps.
+  - Auto-cleared saved external `preferredModel` / `fastModel` when removing a provider (`codex_ui_providers` `action="remove"`), tracked `preferredModelExternal` / `fastModelExternal` for out-of-band deletions, and blocked stale removed-provider `resume`/`fork`/`rework` from silently falling back to the default backend.
+  - Enforced `assertSafeModelId` (blocking leading `-` CLI flag injection) and extended the Windows `.cmd` shell-fallback allowlist to accept safe dynamic Responses provider overrides (including IPv6 loopback URLs) while rejecting query/hash/unknown keys.
+
+### Changed
+- **Updated `tools/list` Payload Measurements (`src/tool-definitions.js`, `test/fixtures/tool-schema-snapshot.json`)**: Kept 33 tools (191 documented parameters) cleanly within budget — non-UI `tools/list` is **`45,723 B`** (`−40.4%` vs `v0.8.0` baseline `76,774 B`, leaving `6,277 B` headroom under the `52,000 B` ceiling) and UI `tools/list` is **`71,389 B`**.
+
 ## [0.10.2] - 2026-12-14
 
 ### Fixed

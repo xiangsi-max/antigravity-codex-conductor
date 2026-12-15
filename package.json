@@ -1,7 +1,7 @@
 {
   "name": "antigravity-codex-conductor",
   "mcpName": "io.github.xiangsi-max/antigravity-codex-conductor",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "description": "Quota-Saver Antigravity + OpenAI Codex orchestration plugin: warm-thread prompt cache reuse, fastModel routing, 1-click acceptance rework, model-aware service_tier speed tiers, parallel worktrees & 33-tool MCP App console.",
   "main": "src/server.js",
   "bin": {
