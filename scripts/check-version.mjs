@@ -54,6 +54,11 @@ function main() {
     process.exit(1);
   }
 
+  if (typeof server.description !== "string" || !server.description.trim() || server.description.length > 100) {
+    console.error(`server.json:description must be 1-100 chars (got ${typeof server.description === "string" ? server.description.length : typeof server.description})`);
+    process.exit(1);
+  }
+
   console.log(`check:version OK (${expected}) — package.json, plugin.json, server.json in sync.`);
 }
 

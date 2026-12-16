@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.xiangsi-max/antigravity-codex-conductor",
   "title": "Antigravity × Codex Conductor",
-  "description": "Orchestrate OpenAI Codex CLI from Antigravity with worktree workers, session sync, redacted invocation transcript export, and reviews.",
+  "description": "Orchestrate OpenAI Codex CLI with worktree workers, session sync, transcript export, and reviews.",
   "version": "0.11.0",
   "websiteUrl": "https://github.com/xiangsi-max/antigravity-codex-conductor#readme",
   "repository": {
