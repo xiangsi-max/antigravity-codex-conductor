@@ -555,6 +555,7 @@ test("Windows .cmd shim execution handles paths with spaces, empty YAML variants
     if (createdDangling) {
       assert.throws(() => withFileLockSync(danglingLock, () => "x", { timeoutMs: 200 }), /Refusing symlink lock file/);
       await assert.rejects(() => withFileLockAsync(danglingLock, async () => "x", { timeoutMs: 200 }), /Refusing symlink lock file/);
+      assert.equal(fs.existsSync(path.join(tmpDir, "does-not-exist")), false);
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -670,9 +671,14 @@ test("detectRecommendedEnvKeys honors effectiveEnvKeyName overrides and bounds s
       getHealth: () => new Promise(() => {}),
     });
     const t0 = Date.now();
-    const res = await mgrSlow.inspect({ deadlineMs: Date.now() + 250 });
-    assert.ok(Date.now() - t0 < 2000, "inspect must respect deadlineMs when getHealth stalls");
-    assert.deepEqual(res.recommendedEnvKeys, []);
+    const keepAlive = setTimeout(() => {}, 5000);
+    try {
+      const res = await mgrSlow.inspect({ deadlineMs: Date.now() + 250 });
+      assert.ok(Date.now() - t0 < 2000, "inspect must respect deadlineMs when getHealth stalls");
+      assert.deepEqual(res.recommendedEnvKeys, []);
+    } finally {
+      clearTimeout(keepAlive);
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

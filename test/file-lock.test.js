@@ -10,6 +10,7 @@ const { execFileSync } = require("node:child_process");
 const {
   LockTimeoutError,
   withFileLockSync,
+  withFileLockAsync,
   resolveWorkspaceLockPath,
   acquireWorkspaceLock,
 } = require("../src/file-lock");
@@ -186,6 +187,55 @@ test("stale lock reclamation uses atomic .reclaim guard and preserves mutual exc
     assert.equal(peakActive, 1, "peak concurrent holders across competing stale-lock reclaimers must be 1");
     assert.equal(fs.existsSync(reclaimPath), false, ".reclaim guard must be cleaned up");
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 80 });
+  }
+});
+
+test("withFileLockSync and withFileLockAsync refuse junction/symlink lock paths without invoking fn or creating target", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-lock-link-"));
+  const targetDir = path.join(tmpDir, "missing-target");
+  const linkPath = path.join(tmpDir, "link.lock");
+  let madeLink = false;
+  try {
+    // Directory junctions work on Windows without admin/developer mode.
+    fs.symlinkSync(targetDir, linkPath, "junction");
+    madeLink = true;
+  } catch {
+    try {
+      fs.symlinkSync(targetDir, linkPath);
+      madeLink = true;
+    } catch {
+      // Fall back to a stubbed lstatSync below when symlinks are unavailable.
+    }
+  }
+  const origLstatSync = fs.lstatSync;
+  if (!madeLink) {
+    fs.lstatSync = function (p, opts) {
+      if (p === linkPath) {
+        return {
+          isSymbolicLink: () => true,
+          isFile: () => false,
+          isDirectory: () => false,
+          mtimeMs: Date.now(),
+        };
+      }
+      return origLstatSync.call(fs, p, opts);
+    };
+  }
+  let fnCalled = 0;
+  try {
+    assert.throws(
+      () => withFileLockSync(linkPath, () => { fnCalled += 1; return "x"; }, { timeoutMs: 200 }),
+      /Refusing symlink lock file/
+    );
+    await assert.rejects(
+      () => withFileLockAsync(linkPath, async () => { fnCalled += 1; return "x"; }, { timeoutMs: 200 }),
+      /Refusing symlink lock file/
+    );
+    assert.equal(fnCalled, 0, "fn must not run for symlink/junction lock paths");
+    assert.equal(fs.existsSync(targetDir), false, "must not create the missing symlink/junction target");
+  } finally {
+    fs.lstatSync = origLstatSync;
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 80 });
   }
 });

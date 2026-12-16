@@ -345,6 +345,8 @@ function tryReclaimStaleLock(lockPath, opts = {}) {
  */
 function tryCreateLockFile(lockPath, payload) {
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  const existing = fs.lstatSync(lockPath, { throwIfNoEntry: false });
+  if (existing) return false;
   let fd;
   try {
     fd = fs.openSync(lockPath, "wx", 0o600);

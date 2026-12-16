@@ -208,8 +208,8 @@ test("periodic auto-refresh reschedules cleanly and abort clears timers", async 
     const checker = new UpdateChecker({
       dataDir,
       currentVersion: "1.2.0",
-      cacheTtlMs: 25,
-      minAutoRefreshDelayMs: 5,
+      cacheTtlMs: 150,
+      minAutoRefreshDelayMs: 120,
       fetchFn: async () => {
         calls += 1;
         return releaseResponse({ tag_name: `1.2.${calls + 2}` });
@@ -233,7 +233,7 @@ test("periodic auto-refresh reschedules cleanly and abort clears timers", async 
     assert.equal(checker.autoRefreshTimer, null);
     assert.equal(checker._autoRefreshActive, false);
     const callsAtStop = calls;
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await new Promise((resolve) => setTimeout(resolve, 180));
     assert.equal(calls, callsAtStop);
   });
 });
