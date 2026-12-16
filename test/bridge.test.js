@@ -179,3 +179,39 @@ test("Bridge rejects postMessage events whose source is not window.parent, syncs
   host.respondId(openReq.id, {});
   assert.equal(await openPromise, true);
 });
+
+test("toFileUri emits RFC 8089 UNC URIs while preserving Windows drive and POSIX encoding", async () => {
+  const host = mountBridge();
+  const cases = [
+    ["\\\\server\\share\\dir #1\\file.md", "C:\\other", "file://server/share/dir%20%231/file.md"],
+    ["//server/share/dir #1/file.md", "/other", "file://server/share/dir%20%231/file.md"],
+    ["dir #1\\file.md", "\\\\server\\share", "file://server/share/dir%20%231/file.md"],
+    ["C:\\foo#1\\bar.md", "\\\\server\\share", "file:///C:/foo%231/bar.md"],
+    ["/tmp/a#1.md", "C:\\other", "file:///tmp/a%231.md"],
+  ];
+  for (const [filePath, cwd, expectedUri] of cases) {
+    const pending = host.bridge.openFileInAntigravity(filePath, cwd);
+    const rpc = host.requests.at(-1);
+    assert.equal(rpc.method, "com.google.antigravity/toggle-aux-pane");
+    assert.equal(rpc.params.tabType, "fileView");
+    assert.equal(rpc.params.uri, expectedUri);
+    host.respondId(rpc.id, {});
+    assert.equal(await pending, true);
+  }
+});
+
+test("openFileInAntigravity reports explicit false and error responses as failure", async () => {
+  const host = mountBridge();
+  const cases = [
+    [false, false],
+    [{ error: "denied" }, false],
+    [{ isError: true }, false],
+    [{}, true],
+  ];
+  for (const [result, expected] of cases) {
+    const pending = host.bridge.openFileInAntigravity("/tmp/a.md");
+    const rpc = host.requests.at(-1);
+    host.respondId(rpc.id, result);
+    assert.equal(await pending, expected);
+  }
+});

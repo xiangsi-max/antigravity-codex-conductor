@@ -38,6 +38,56 @@ test("TaskStore persists tasks atomically, appends events, and reconciles stale 
   }
 });
 
+test("TaskStore.ensureTaskDir rejects symlinked or non-directory task paths", (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-dir-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const store = new TaskStore({ dataDir: path.join(tmpDir, "data") });
+  const outside = path.join(tmpDir, "outside");
+  fs.mkdirSync(outside, { recursive: true });
+  fs.mkdirSync(store.tasksDir, { recursive: true });
+  const linkDir = store.getTaskDir("t_link");
+  try {
+    fs.symlinkSync(outside, linkDir, process.platform === "win32" ? "junction" : "dir");
+  } catch (err) {
+    if (process.platform === "win32") {
+      t.skip("Windows symlink or junction creation unavailable: " + err.message);
+      return;
+    }
+    throw err;
+  }
+  assert.throws(() => store.ensureTaskDir("t_link"), /symlink|non-directory/i);
+  const fileTask = store.getTaskDir("t_file");
+  fs.writeFileSync(fileTask, "not a dir");
+  assert.throws(() => store.ensureTaskDir("t_file"));
+});
+
+test("TaskStore.ensureTaskDir rejects a symlinked tasks directory and allows aliases above dataDir", (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-tasks-link-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const store = new TaskStore({ dataDir: path.join(tmpDir, "data") });
+  const outside = path.join(tmpDir, "outside-tasks");
+  fs.mkdirSync(outside, { recursive: true });
+  fs.rmSync(store.tasksDir, { recursive: true, force: true });
+  try {
+    fs.symlinkSync(outside, store.tasksDir, process.platform === "win32" ? "junction" : "dir");
+  } catch (err) {
+    if (process.platform === "win32") {
+      t.skip("Windows symlink or junction creation unavailable: " + err.message);
+      return;
+    }
+    throw err;
+  }
+  assert.throws(() => store.ensureTaskDir("t_escaped"), /symlink|non-directory/i);
+  assert.equal(fs.existsSync(path.join(outside, "t_escaped")), false);
+
+  const realParent = path.join(tmpDir, "real-parent");
+  fs.mkdirSync(realParent, { recursive: true });
+  const aliasParent = path.join(tmpDir, "alias-parent");
+  fs.symlinkSync(realParent, aliasParent, process.platform === "win32" ? "junction" : "dir");
+  const aliasedStore = new TaskStore({ dataDir: path.join(aliasParent, "data") });
+  assert.doesNotThrow(() => aliasedStore.ensureTaskDir("t_alias"));
+});
+
 test("TaskStore preserves unreadable state.json and reports its load and save errors", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-corrupt-"));
   try {

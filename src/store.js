@@ -762,7 +762,28 @@ class TaskStore {
   /** @param {string} taskId */
   ensureTaskDir(taskId) {
     const dir = this.getTaskDir(taskId);
-    fs.mkdirSync(dir, { recursive: true });
+    const relative = path.relative(this.dataDir, dir);
+    if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
+      throw new Error("Refusing task directory outside data directory");
+    }
+    const assertNoLinkedComponent = () => {
+      let cursor = this.dataDir;
+      for (const component of relative.split(path.sep).filter(Boolean)) {
+        cursor = path.join(cursor, component);
+        const entry = fs.lstatSync(cursor, { throwIfNoEntry: false });
+        if (entry?.isSymbolicLink()) {
+          throw new Error("Refusing symlinked or non-directory task directory");
+        }
+      }
+    };
+    assertNoLinkedComponent();
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    assertNoLinkedComponent();
+    const stat = fs.lstatSync(dir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error("Refusing symlinked or non-directory task directory");
+    }
+    if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
     return dir;
   }
 

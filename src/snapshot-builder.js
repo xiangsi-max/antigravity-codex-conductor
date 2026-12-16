@@ -1,6 +1,8 @@
 // @ts-check
 "use strict";
 
+const { inferSourceTool, redactTranscriptText, safeSlice } = require("./transcript-export");
+
 const { truncateText } = require("./event-parser");
 const { resolveRoleOptions } = require("./roles");
 
@@ -163,6 +165,10 @@ function sanitizeTaskSummary(task, opts = {}) {
   }
   const out = {
     taskId: task.taskId,
+    sourceTool: inferSourceTool(task),
+    invocationFiles: Array.isArray(task.invocationFiles) ? task.invocationFiles.slice(0, 12) : [],
+    promptSummary: task.promptSummary ? safeSlice(redactTranscriptText(task.promptSummary), 300) : "",
+    hasInvocationTranscript: Boolean(task.hasInvocationTranscript),
     kind: task.kind,
     role: task.role,
     roleLabel,

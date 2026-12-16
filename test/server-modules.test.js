@@ -29,11 +29,11 @@ const { ExternalProviderStore, PROVIDER_PRESETS } = require("../src/external-pro
 test("R07-C: tool-definitions, snapshot-builder, and tool-handlers operate independently with full legacy compatibility", async () => {
   const tools = buildToolDefinitions({ openWorld: true });
   const resources = buildResources();
-  assert.equal(tools.length, 35);
+  assert.equal(tools.length, 36);
   assert.equal(resources.length, 2);
   assert.equal(filterToolsForClient(tools, { supportsUi: false }).length, 19);
-  assert.equal(filterToolsForClient(tools, { supportsUi: true }).length, 35);
-  assert.equal(tools.filter(isAppOnlyTool).length, 16);
+  assert.equal(filterToolsForClient(tools, { supportsUi: true }).length, 36);
+  assert.equal(tools.filter(isAppOnlyTool).length, 17);
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-r07c-"));
   try {

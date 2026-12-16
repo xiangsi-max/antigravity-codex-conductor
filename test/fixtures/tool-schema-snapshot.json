@@ -690,6 +690,53 @@
       "required": false
     }
   },
+  "codex_ui_export_transcript": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "inspect",
+        "export",
+        "save"
+      ],
+      "required": true
+    },
+    "format": {
+      "type": "string",
+      "enum": [
+        "markdown",
+        "json"
+      ],
+      "required": false
+    },
+    "includeAssembledPrompt": {
+      "type": "boolean",
+      "required": false
+    },
+    "includeEvents": {
+      "type": "boolean",
+      "required": false
+    },
+    "limit": {
+      "type": "integer",
+      "required": false
+    },
+    "query": {
+      "type": "string",
+      "required": false
+    },
+    "sourceTool": {
+      "type": "string",
+      "required": false
+    },
+    "taskId": {
+      "type": "string",
+      "required": false
+    },
+    "taskIds": {
+      "type": "array",
+      "required": false
+    }
+  },
   "codex_ui_models": {
     "refresh": {
       "type": "boolean",

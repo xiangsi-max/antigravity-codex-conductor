@@ -149,14 +149,14 @@ async function main() {
     if (metrics.nonUi.bytes > nonUiMaxBytes) {
       failures.push(`non-UI tools/list bytes ${metrics.nonUi.bytes} > ceiling ${nonUiMaxBytes}`);
     }
-    if (metrics.ui.toolCount !== 35) {
-      failures.push(`UI toolCount ${metrics.ui.toolCount} !== 35`);
+    if (metrics.ui.toolCount !== 36) {
+      failures.push(`UI toolCount ${metrics.ui.toolCount} !== 36`);
     }
     if (metrics.nonUi.toolCount !== 19) {
       failures.push(`non-UI toolCount ${metrics.nonUi.toolCount} !== 19`);
     }
-    if (metrics.exposeAll.toolCount !== 35) {
-      failures.push(`exposeAll toolCount ${metrics.exposeAll.toolCount} !== 35`);
+    if (metrics.exposeAll.toolCount !== 36) {
+      failures.push(`exposeAll toolCount ${metrics.exposeAll.toolCount} !== 36`);
     }
     if (failures.length > 0) {
       console.error("measure-tools-list --check FAILED:\n- " + failures.join("\n- "));

@@ -61,6 +61,23 @@ function createMcpClient(proc) {
   return { request, notify };
 }
 
+function waitForChildExit(child, timeoutMs) {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (exited) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.off("exit", onExit);
+      resolve(exited);
+    };
+    const onExit = () => finish(true);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    child.once("exit", onExit);
+  });
+}
+
 async function main() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-smoke-"));
   const dataDir = path.join(tmpDir, "data");
@@ -134,7 +151,7 @@ async function main() {
     client.notify("notifications/initialized", {});
 
     const toolList = await client.request("tools/list");
-    assert.equal(toolList.tools.length, 35);
+    assert.equal(toolList.tools.length, 36);
 
     const resList = await client.request("resources/list");
     const uris = resList.resources.map((r) => r.uri);
@@ -354,18 +371,40 @@ async function main() {
     });
     assert.ok(snap.structuredContent.selectedTask);
 
+    const uiTranscriptInspect = await client.request("tools/call", {
+      name: "codex_ui_export_transcript",
+      arguments: { action: "inspect", taskId },
+    });
+    assert.equal(uiTranscriptInspect.structuredContent.transcript.taskId, taskId);
+    assert.equal(uiTranscriptInspect.structuredContent.transcript.sourceTool, "codex_dispatch");
+    assert.ok(uiTranscriptInspect.structuredContent.transcript.invocation.rawPrompt.includes("Implement helper"));
+
+    const uiTranscriptExport = await client.request("tools/call", {
+      name: "codex_ui_export_transcript",
+      arguments: { action: "export", format: "markdown", taskIds: [taskId, revId] },
+    });
+    assert.equal(uiTranscriptExport.structuredContent.format, "markdown");
+    assert.equal(uiTranscriptExport.structuredContent.count, 2);
+    assert.ok(uiTranscriptExport.structuredContent.content.includes("# Codex Transcript Export"));
+    assert.ok(uiTranscriptExport.structuredContent.content.includes("Implement helper"));
+
     const collabOff = await client.request("tools/call", {
       name: "codex_set_collab_mode",
       arguments: { enabled: false },
     });
     assert.equal(collabOff.structuredContent.settings.collaborationEnabled, false);
 
-    console.log("Smoke test passed: all 35 tools, rework loop, service_tier routing, shared session sync, 1-click model switch, dual-engine app-server + exec, dual UI resources, codex_ask, collaboration toggle, and Codex lifecycle verified.");
+    console.log("Smoke test passed: all 36 tools, rework loop, service_tier routing, shared session sync, 1-click model switch, dual-engine app-server + exec, dual UI resources, codex_ask, collaboration toggle, invocation transcript inspect/export, and Codex lifecycle verified.");
   } finally {
     try { proc.stdin.end(); } catch {}
-    await new Promise((r) => setTimeout(r, 150));
-    proc.kill();
-    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
+    if (!(await waitForChildExit(proc, 2000))) {
+      try { proc.kill(); } catch {}
+      if (!(await waitForChildExit(proc, 2000))) {
+        try { proc.kill("SIGKILL"); } catch {}
+        await waitForChildExit(proc, 1000);
+      }
+    }
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch {}
   }
 }
 

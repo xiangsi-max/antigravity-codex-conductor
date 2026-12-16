@@ -177,8 +177,53 @@
       warmThreadLabel: "Warm Codex Thread",
       recentHandoffs: "Recent Shared Handoffs",
       workers: "Workers",
+      allTools: "All Tools",
+      sourceTool: "Source Tool",
+      referenceFiles: "Referenced files",
+      copyFiltered: "Copy Filtered MD",
+      saveFilteredMd: "Save Filtered MD",
+      saveFilteredJson: "Save Filtered JSON",
+      first50: "First 50 matches only",
+      invocationTitle: "Antigravity Invocation & Export",
+      sessionKey: "Session key",
+      acceptanceCriteria: "Acceptance criteria",
+      feedback: "Feedback",
+      extraContext: "Extra context",
+      reviewScope: "Review scope",
+      legacyPrompt: "Legacy task. Only the 300-character prompt summary is available.",
+      rawPrompt: "Raw Invocation Prompt / Keywords",
+      assembledPrompt: "Full Assembled Prompt Sent to Codex",
+      loadInvocation: "Load Full Invocation Prompt",
+      copyRaw: "Copy Raw Prompt",
+      copyTranscript: "Copy Transcript MD",
+      saveMd: "Save Transcript MD",
+      saveJson: "Save Transcript JSON",
+      copyChainMd: "Copy Thread Chain ({n})",
+      saveChainMd: "Save Thread Chain ({n})",
+      threadChainLabel: "Thread / Rework Chain",
+      exportSessionMd: "Export Session ({n})",
+      copySessionMd: "Copy Session ({n})",
+      saveSessionMd: "Save Session ({n})",
+      openFile: "Open File",
+      matchCount: "{shown} / {total}",
+      clearFilters: "Clear Filters",
+      exportOpenFailed: "Could not open exported file",
+      openExport: "Open File",
+      exportPending: "Loading…",
+      exportBusy: "Server busy. Try again.",
+      exportError: "Transcript request failed",
+      exportEmpty: "No tasks matched this export.",
+      missingTasks: "{n} task(s) missing/omitted",
+      exportSaved: "Saved",
+      exportBytes: "bytes",
+      exportManual: "Clipboard unavailable. Press Ctrl+C to copy.",
+      exportShort: "Content truncated.",
+      includeEvents: "Include events",
+      exportTooLarge: "Export exceeds {limit} MiB. Select fewer tasks or retry without events.",
+      exportTooLargeNoEvents: "Export exceeds {limit} MiB. Select fewer tasks.",
+      retryWithoutEvents: "Retry without events",
       running: "running",
-      searchPlaceholder: "Search title, thread, model, or file…",
+      searchPlaceholder: "Search tool, prompt, file, or task…",
       filterAll: "All",
       filterRunning: "Running",
       filterDone: "Completed",
@@ -471,8 +516,53 @@
       warmThreadLabel: "复用热线程 ID",
       recentHandoffs: "近期双方交接记录",
       workers: "任务历史",
+      allTools: "全部调用",
+      sourceTool: "调用工具",
+      referenceFiles: "引用文件",
+      copyFiltered: "复制筛选 MD",
+      saveFilteredMd: "保存筛选 MD",
+      saveFilteredJson: "保存筛选 JSON",
+      first50: "仅导出前 50 条匹配结果",
+      invocationTitle: "Antigravity 调用关键词与会话导出",
+      sessionKey: "会话标识",
+      acceptanceCriteria: "验收标准",
+      feedback: "反馈",
+      extraContext: "补充上下文",
+      reviewScope: "审查范围",
+      legacyPrompt: "旧任务仅保留最多 300 个字符的提示词摘要。",
+      rawPrompt: "原始调用提示词 / 关键词",
+      assembledPrompt: "发送给 Codex 的完整拼装提示词",
+      loadInvocation: "查看完整调用关键词",
+      copyRaw: "复制原始提示词",
+      copyTranscript: "复制会话 MD",
+      saveMd: "保存会话 MD",
+      saveJson: "保存会话 JSON",
+      copyChainMd: "复制调用链 ({n})",
+      saveChainMd: "保存调用链 ({n})",
+      threadChainLabel: "线程 / 返工调用链",
+      exportSessionMd: "导出会话 ({n})",
+      copySessionMd: "复制会话 ({n})",
+      saveSessionMd: "保存会话 ({n})",
+      openFile: "打开文件",
+      matchCount: "{shown} / {total} 匹配",
+      clearFilters: "清空筛选",
+      openExport: "在编辑器打开",
+      exportPending: "加载中…",
+      exportBusy: "服务繁忙，请重试。",
+      exportOpenFailed: "无法打开导出的文件",
+      exportError: "会话请求失败",
+      exportEmpty: "没有可导出的匹配任务。",
+      missingTasks: "缺失 {n} 条任务",
+      exportSaved: "已保存",
+      exportBytes: "字节",
+      exportManual: "剪贴板不可用，请按 Ctrl+C 复制。",
+      exportShort: "内容已截断。",
+      includeEvents: "包含过程事件",
+      exportTooLarge: "导出超过 {limit} MiB，请减少任务数或点击「不含事件重试」。",
+      exportTooLargeNoEvents: "导出超过 {limit} MiB，请减少任务数后再试。",
+      retryWithoutEvents: "不含事件重试",
       running: "运行中",
-      searchPlaceholder: "搜索标题、线程 ID、模型或文件路径…",
+      searchPlaceholder: "搜索调用工具、提示词、文件或任务…",
       filterAll: "全部",
       filterRunning: "运行中",
       filterDone: "已完成",
@@ -820,6 +910,7 @@
   let selectedTaskId = "";
   let capabilities = {};
   let copiedId = "";
+  let clipboardSeq = 0;
   const bridge = /** @type {any} */ (window).CodexConductorBridge;
 
   function t(key) {
@@ -836,7 +927,7 @@
 
   function getScrollPositions(root) {
     const positions = [];
-    const selectors = [".cc-main", ".cc-task-list", ".cc-inspector", ".cc-pre", ".cc-timeline"];
+    const selectors = [".cc-main", ".cc-sidebar", ".cc-task-list", ".cc-inspector", ".cc-pre", ".cc-timeline"];
     for (const selector of selectors) {
       const elements = root.querySelectorAll(selector);
       elements.forEach((el, index) => {
@@ -861,7 +952,8 @@
       active &&
       root.contains(active) &&
       active.matches("input, textarea, select") &&
-      active.closest("form, .cc-form-grid, .cc-dsh-options")
+      (["cc-worker-search", "task-tool-filter", "task-search", "transcript-copy-fallback", "batch-copy-fallback", "chain-copy-fallback", "session-copy-fallback", "cc-export-include-events", "cc-session-export-include-events"].includes(active.id) ||
+       active.closest("form, .cc-form-grid, .cc-dsh-options, .cc-filter-box"))
     );
   }
 
@@ -870,8 +962,19 @@
     if ((activeTab === "overview" && editingSession) ||
         (activeTab === "workers" && reworkOpen) ||
         (activeTab === "providers" && showAddForm) ||
-        (root && hasFocusedFormInput(root))) return;
+        (root && hasFocusedFormInput(root))) return false;
     render();
+    return true;
+  }
+
+  function renderExportCompletion(ownerTab, fallbackId = "") {
+    if (ownerTab && activeTab !== ownerTab) return;
+    if (!renderFromBridge()) return;
+    if (!fallbackId) return;
+    const fallback = /** @type {HTMLTextAreaElement | null} */ (document.getElementById(fallbackId));
+    if (!fallback) return;
+    if (typeof fallback.focus === "function") fallback.focus();
+    if (typeof fallback.select === "function") fallback.select();
   }
 
   function fmtTokens(num) {
@@ -1362,8 +1465,19 @@
   }
 
   function normWsPath(p) {
-    const s = String(p || "").trim().replace(/[\\/]+$/, "");
-    return /^[A-Za-z]:[\\/]/.test(s) ? s.replace(/\\/g, "/").toLowerCase() : s;
+    const raw = String(p || "").trim();
+    if (!raw) return "";
+    if (/^[\\/]{2}/.test(raw)) {
+      let s = raw.replace(/\\/g, "/").replace(/^\/+/, "//");
+      while (s.length > 2 && s.endsWith("/")) s = s.slice(0, -1);
+      return s.toLowerCase();
+    }
+    if (/^[A-Za-z]:(?:[\\/]|$)/.test(raw)) {
+      const s = raw.replace(/\\/g, "/").replace(/\/+$/, "");
+      return s.toLowerCase();
+    }
+    const s = raw.replace(/\/+$/, "");
+    return s || "/";
   }
 
   function getActiveSession() {
@@ -1581,6 +1695,669 @@
     `;
   }
 
+  const sourceTools = ["codex_ask", "codex_dispatch", "codex_review", "codex_rework", "codex_resume", "codex_fork", "codex_ui_rework"];
+  let toolFilter = "";
+  const transcriptCache = new Map();
+  let exportStatus = null;
+  let batchExportStatus = null;
+  let batchExportReqId = 0;
+  let chainExportStatus = null;
+  let chainExportReqId = 0;
+  let sessionExportStatus = null;
+  let sessionExportReqId = 0;
+  let exportIncludeEvents = true;
+  let expandedPromptId = "";
+
+  function cacheStatusOf(task) {
+    return String((task && task.status) || "");
+  }
+
+  function getCachedTranscript(task) {
+    if (!task || !task.taskId) return null;
+    const entry = transcriptCache.get(task.taskId);
+    if (!entry || !entry.transcript) return null;
+    if (entry.cachedStatus !== cacheStatusOf(task)) return null;
+    return entry.transcript;
+  }
+
+  function setCachedTranscript(taskId, transcript, cachedStatus) {
+    transcriptCache.delete(taskId);
+    transcriptCache.set(taskId, { transcript, cachedStatus });
+    if (transcriptCache.size > 20) transcriptCache.delete(transcriptCache.keys().next().value);
+  }
+
+  function taskTool(task) {
+    if (task.sourceTool) return task.sourceTool;
+    if (task.executionMode === "external_api" || ["ask", "external_ask"].includes(task.kind)) return "codex_ask";
+    if (task.kind === "fork" || task.forkedFromTaskId) return "codex_fork";
+    if (task.kind === "resume" || task.resumedFromTaskId) return "codex_resume";
+    if (task.kind === "rework") return "codex_rework";
+    if (task.role === "second_opinion" && task.ephemeral) return "codex_ask";
+    if (task.kind === "review" || task.reviewResult || task.role === "reviewer") return "codex_review";
+    return "codex_dispatch";
+  }
+
+  function compareTasksChronologically(a, b) {
+    const ta = Date.parse(a && a.createdAt);
+    const tb = Date.parse(b && b.createdAt);
+    const na = Number.isFinite(ta) ? ta : 0;
+    const nb = Number.isFinite(tb) ? tb : 0;
+    if (na !== nb) return na - nb;
+    const ia = String((a && a.taskId) || "");
+    const ib = String((b && b.taskId) || "");
+    return ia < ib ? -1 : (ia > ib ? 1 : 0);
+  }
+
+  function collectTaskChain(selectedTask, allTasks) {
+    const selectedId = selectedTask && selectedTask.taskId ? String(selectedTask.taskId) : "";
+    if (!selectedId) return [];
+    const byId = new Map();
+    for (const task of Array.isArray(allTasks) ? allTasks : []) {
+      if (task && task.taskId) byId.set(String(task.taskId), task);
+    }
+    if (!byId.has(selectedId)) byId.set(selectedId, selectedTask);
+    const adjacency = new Map();
+    const threadGroups = new Map();
+    const addEdge = (a, b) => {
+      const from = String(a || "").trim();
+      const to = String(b || "").trim();
+      if (!from || !to || from === to || !byId.has(from) || !byId.has(to)) return;
+      if (!adjacency.has(from)) adjacency.set(from, new Set());
+      if (!adjacency.has(to)) adjacency.set(to, new Set());
+      adjacency.get(from).add(to);
+      adjacency.get(to).add(from);
+    };
+    for (const task of byId.values()) {
+      const id = String(task.taskId);
+      addEdge(id, task.parentTaskId);
+      addEdge(id, task.reworkRootTaskId);
+      if (Array.isArray(task.reworkHistory)) {
+        for (const entry of task.reworkHistory) {
+          if (!entry || typeof entry !== "object") continue;
+          if (entry.taskId) {
+            addEdge(id, entry.taskId);
+            if (entry.parentTaskId) addEdge(entry.taskId, entry.parentTaskId);
+          }
+          if (entry.parentTaskId) addEdge(id, entry.parentTaskId);
+        }
+      }
+      const threadId = task.codexThreadId ? String(task.codexThreadId).trim() : "";
+      if (threadId) {
+        if (!threadGroups.has(threadId)) threadGroups.set(threadId, []);
+        threadGroups.get(threadId).push(id);
+      }
+    }
+    for (const ids of threadGroups.values()) {
+      for (let i = 1; i < ids.length; i += 1) addEdge(ids[0], ids[i]);
+    }
+    const visited = new Set([selectedId]);
+    const queue = [selectedId];
+    while (queue.length > 0) {
+      const current = queue.shift();
+      const neighbors = adjacency.get(current);
+      if (!neighbors) continue;
+      for (const next of neighbors) {
+        if (visited.has(next)) continue;
+        visited.add(next);
+        queue.push(next);
+      }
+    }
+    const ordered = [...visited]
+      .map((id) => byId.get(id))
+      .filter(Boolean)
+      .sort(compareTasksChronologically);
+    if (ordered.length <= 50) return ordered;
+    const capped = ordered.slice(-50);
+    if (capped.some((task) => String(task.taskId) === selectedId)) return capped;
+    const selected = byId.get(selectedId);
+    if (!selected) return capped;
+    return [selected, ...capped.slice(1)].sort(compareTasksChronologically);
+  }
+
+  function highlightQueryHtml(rawText, query) {
+    const text = String(rawText ?? "");
+    const needle = String(query ?? "").trim();
+    if (!needle) return esc(text);
+    const lowerNeedle = needle.toLowerCase();
+    if (!lowerNeedle) return esc(text);
+    let lowered = "";
+    const offsetMap = [];
+    let origPos = 0;
+    for (const cp of text) {
+      const cpLower = cp.toLowerCase();
+      const origEnd = origPos + cp.length;
+      lowered += cpLower;
+      for (let i = 0; i < cpLower.length; i += 1) offsetMap.push([origPos, origEnd]);
+      origPos = origEnd;
+    }
+    const ranges = [];
+    let searchFrom = 0;
+    let matchIndex = lowered.indexOf(lowerNeedle, searchFrom);
+    while (matchIndex !== -1) {
+      const matchEnd = matchIndex + lowerNeedle.length;
+      const startOrig = offsetMap[matchIndex][0];
+      const endOrig = offsetMap[matchEnd - 1][1];
+      if (ranges.length > 0 && startOrig <= ranges[ranges.length - 1][1]) {
+        ranges[ranges.length - 1][1] = Math.max(ranges[ranges.length - 1][1], endOrig);
+      } else {
+        ranges.push([startOrig, endOrig]);
+      }
+      searchFrom = matchEnd;
+      matchIndex = lowered.indexOf(lowerNeedle, searchFrom);
+    }
+    let html = "";
+    let cursor = 0;
+    for (const [start, end] of ranges) {
+      html += esc(text.slice(cursor, start));
+      html += `<mark class="cc-hl">${esc(text.slice(start, end))}</mark>`;
+      cursor = end;
+    }
+    html += esc(text.slice(cursor));
+    return html;
+  }
+
+  function sessionKeyOf(session) {
+    return String((session && (session.key || session.sessionKey || session.cwd || session.canonicalCwd)) || "").trim();
+  }
+
+  function normSessionKey(value) {
+    const raw = String(value || "").trim();
+    if (!raw) return "";
+    if (/^[A-Za-z0-9_-]{2,64}$/.test(raw)) return raw.toLowerCase();
+    return normWsPath(raw);
+  }
+
+  function collectSessionTasks(session, allTasks) {
+    const sessionKeys = new Set();
+    for (const value of [session && session.sessionKey, session && session.key]) {
+      const raw = String(value || "").trim();
+      if (!raw) continue;
+      sessionKeys.add(raw);
+      const normalized = normSessionKey(raw);
+      if (normalized) sessionKeys.add(normalized);
+    }
+    const cwdKeys = new Set();
+    for (const value of [session && session.cwd, session && session.canonicalCwd]) {
+      const raw = String(value || "").trim();
+      if (!raw) continue;
+      cwdKeys.add(raw);
+      const normalized = normWsPath(raw);
+      if (normalized) cwdKeys.add(normalized);
+    }
+    if (sessionKeys.size === 0 && cwdKeys.size === 0) return [];
+    return (Array.isArray(allTasks) ? allTasks : [])
+      .filter((task) => {
+        if (!task) return false;
+        const taskSessionKey = String(task.sessionKey || "").trim();
+        if (taskSessionKey) {
+          if (sessionKeys.size === 0) return false;
+          const normalizedTaskKey = normSessionKey(taskSessionKey);
+          return sessionKeys.has(taskSessionKey) || (Boolean(normalizedTaskKey) && sessionKeys.has(normalizedTaskKey));
+        }
+        const taskCwd = String(task.cwd || "").trim();
+        if (!taskCwd || cwdKeys.size === 0) return false;
+        const normalizedCwd = normWsPath(taskCwd);
+        return cwdKeys.has(taskCwd) || (Boolean(normalizedCwd) && cwdKeys.has(normalizedCwd));
+      })
+      .sort(compareTasksChronologically)
+      .slice(-50);
+  }
+
+  function transcriptButton(id, label, disabled = false) {
+    return `<button class="cc-btn" id="btn-${esc(id)}"${disabled ? " disabled" : ""}>${esc(t(label))}</button>`;
+  }
+
+  const EXPORT_STATUS_SCOPES = {
+    transcript: {
+      statusId: "transcript-export-status",
+      fallbackId: "transcript-copy-fallback",
+      openButtonId: "open-exported-file",
+      openLabel: "openExport",
+    },
+    batch: {
+      statusId: "batch-export-status",
+      fallbackId: "batch-copy-fallback",
+      openButtonId: "open-batch-exported-file",
+      openLabel: "openExport",
+    },
+    chain: {
+      statusId: "chain-export-status",
+      fallbackId: "chain-copy-fallback",
+      openButtonId: "open-chain-exported-file",
+      openLabel: "openFile",
+    },
+    session: {
+      statusId: "session-export-status",
+      fallbackId: "session-copy-fallback",
+      openButtonId: "open-session-exported-file",
+      openLabel: "openFile",
+    },
+  };
+
+  function renderTranscriptStatus(status, scopeOrBatch = "transcript") {
+    if (!status) return "";
+    const scope = typeof scopeOrBatch === "string"
+      ? scopeOrBatch
+      : (scopeOrBatch ? "batch" : "transcript");
+    const ids = EXPORT_STATUS_SCOPES[scope] || EXPORT_STATUS_SCOPES.transcript;
+    const retryScope = scope === "transcript" ? "single" : scope;
+    const errorText = status.errorCode === "EXPORT_TOO_LARGE"
+      ? formatExportTooLargeError(status.limitMiB, status.includeEvents !== false)
+      : (status.error || "");
+    return `<div id="${ids.statusId}" role="status" class="${errorText ? "cc-warn-callout" : ""}">
+        ${esc(errorText || (status.message && t(status.message)))}
+        ${Number(status.missing) > 0 ? esc(t("missingTasks").replace("{n}", String(status.missing))) : ""}
+        ${status.truncated ? esc(t("exportShort")) : ""}
+        ${status.filePath ? `<code>${esc(status.filePath)}</code> (${esc(status.bytes)} ${esc(t("exportBytes"))})
+          ${transcriptButton(ids.openButtonId, ids.openLabel)}` : ""}
+        ${status.retryWithoutEvents ? `<button class="cc-btn cc-retry-no-events" id="cc-retry-no-events-${esc(retryScope)}" data-retry-no-events="${esc(retryScope)}">${esc(t("retryWithoutEvents"))}</button>` : ""}
+        ${status.fallback != null ? `<textarea class="cc-textarea" id="${ids.fallbackId}" readonly rows="6">${esc(status.fallback)}</textarea>` : ""}
+      </div>`;
+  }
+
+  function isPendingClipboardCopyStatus(status) {
+    return Boolean(status && status.clipboardCopy
+      && (status.message === "exportPending" || status.message === "")
+      && !status.error && !status.errorCode && status.fallback == null && !status.filePath);
+  }
+
+  function clearPendingClipboardStatuses(keepStatus = null) {
+    let changed = false;
+    if (exportStatus && exportStatus !== keepStatus && isPendingClipboardCopyStatus(exportStatus)) {
+      exportStatus = null;
+      changed = true;
+    }
+    if (batchExportStatus && batchExportStatus !== keepStatus && isPendingClipboardCopyStatus(batchExportStatus)) {
+      batchExportStatus = null;
+      changed = true;
+    }
+    if (chainExportStatus && chainExportStatus !== keepStatus && isPendingClipboardCopyStatus(chainExportStatus)) {
+      chainExportStatus = null;
+      changed = true;
+    }
+    if (sessionExportStatus && sessionExportStatus !== keepStatus && isPendingClipboardCopyStatus(sessionExportStatus)) {
+      sessionExportStatus = null;
+      changed = true;
+    }
+    return changed;
+  }
+
+  async function openExportFile(status) {
+    try {
+      const opened = await bridge.openFileInAntigravity(status.filePath, status.cwd);
+      status.error = opened === false ? t("exportOpenFailed") : "";
+    } catch {
+      status.error = t("exportOpenFailed");
+    }
+    if (status === exportStatus || status === batchExportStatus || status === chainExportStatus || status === sessionExportStatus) {
+      renderExportCompletion(status.tab || "workers");
+    }
+  }
+
+  function renderInvocation(task) {
+    const transcript = getCachedTranscript(task);
+    const inv = transcript?.invocation || {};
+    const files = Array.isArray(inv.files) ? inv.files.filter(file => typeof file === "string" && file) :
+      (Array.isArray(task.invocationFiles) ? task.invocationFiles.filter(file => typeof file === "string" && file) : []);
+    const legacy = transcript ? transcript.legacyFallback || inv.legacyFallback : task.hasInvocationTranscript === false;
+    const status = exportStatus?.taskId === task.taskId ? exportStatus : {};
+    const chain = collectTaskChain(task, (snapshot && Array.isArray(snapshot.tasks)) ? snapshot.tasks : []);
+    const chainStatus = chainExportStatus && chainExportStatus.taskId === task.taskId ? chainExportStatus : null;
+    const metadata = [
+      ["sourceTool", inv.sourceTool || transcript?.sourceTool || taskTool(task)],
+      ["cwd", inv.cwd || task.cwd], ["sessionKey", inv.sessionKey || task.sessionKey],
+      ["threadId", transcript?.codexThreadId || task.codexThreadId],
+    ];
+    return `<div class="cc-card cc-invocation">
+      <h3 class="cc-section-title">${esc(t("invocationTitle"))}</h3>
+      <div class="cc-meta-grid">${metadata.map(([key, value]) => `<div class="cc-meta-item">
+        <span class="cc-meta-k">${esc(t(key))}</span><span class="cc-meta-v">${esc(value || "—")}</span></div>`).join("")}</div>
+      ${files.length ? `<div class="cc-badge-row">${esc(t("referenceFiles"))}
+        ${files.map(file => `<span class="cc-badge">${esc(file)}</span>`).join("")}</div>` : ""}
+      <strong>${esc(t("rawPrompt"))}</strong>
+      ${legacy ? `<div class="cc-warn-callout">${esc(t("legacyPrompt"))}</div>` : ""}
+      <pre class="cc-pre">${esc(inv.rawPrompt ?? task.promptSummary ?? "—")}</pre>
+      ${inv.rawPromptTruncated || inv.assembledPromptTruncated ? esc(t("exportShort")) : ""}
+      ${["acceptanceCriteria", "feedback", "extraContext", "reviewScope"].map(key => inv[key]
+        ? `<strong>${esc(t(key))}</strong><pre class="cc-pre">${esc(inv[key])}</pre>` : "").join("")}
+      ${inv.assembledPrompt ? `<details id="assembled-prompt"${expandedPromptId === task.taskId ? " open" : ""}><summary>${esc(t("assembledPrompt"))}</summary><pre class="cc-pre">${esc(inv.assembledPrompt)}</pre></details>` : ""}
+      <div class="cc-badge-row">
+        ${transcriptButton("inspect-invocation", "loadInvocation")}
+        ${transcriptButton("copy-raw-prompt", "copyRaw")}
+        ${transcriptButton("copy-transcript-md", "copyTranscript")}
+        ${transcriptButton("save-transcript-md", "saveMd")}
+        ${transcriptButton("save-transcript-json", "saveJson")}
+      </div>
+      ${chain.length >= 2 ? `<div class="cc-chain-export">
+        <div class="cc-badge-row">
+          <span class="cc-chain-export-label">${esc(t("threadChainLabel"))} (${chain.length})</span>
+          <button class="cc-btn cc-chain-btn" id="btn-copy-chain-md">${esc(t("copyChainMd").replace("{n}", String(chain.length)))}</button>
+          <button class="cc-btn cc-chain-btn" id="btn-save-chain-md">${esc(t("saveChainMd").replace("{n}", String(chain.length)))}</button>
+        </div>
+        ${renderTranscriptStatus(chainStatus, "chain")}
+      </div>` : ""}
+      ${renderTranscriptStatus(status)}
+    </div>`;
+  }
+
+  async function requestTranscript(args) {
+    const res = await bridge.exportTranscript(args);
+    if (!res) throw new Error(t("exportBusy"));
+    if (res.isError) {
+      const message = res.content?.[0]?.text || res.error?.message || res.message || t("exportError");
+      const err = new Error(message);
+      const sc = res.structuredContent && typeof res.structuredContent === "object" ? res.structuredContent : null;
+      if (sc) err.structuredContent = sc;
+      if ((sc && sc.code === "EXPORT_TOO_LARGE") || /exceeds\s+(\d+)\s*MiB/i.test(String(message))) {
+        err.code = "EXPORT_TOO_LARGE";
+      }
+      throw err;
+    }
+    return res.structuredContent || res;
+  }
+
+  function exportTooLargeLimitMiB(err) {
+    if (!err) return null;
+    const sc = err.structuredContent && typeof err.structuredContent === "object" ? err.structuredContent : null;
+    const message = String(err.message || err);
+    const match = /exceeds\s+(\d+)\s*MiB/i.exec(message);
+    if (err.code !== "EXPORT_TOO_LARGE" && (!sc || sc.code !== "EXPORT_TOO_LARGE") && !match) return null;
+    const maxBytes = sc && Number(sc.maxBytes) > 0 ? Number(sc.maxBytes) : 0;
+    if (maxBytes > 0) {
+      const mib = maxBytes / (1024 * 1024);
+      return Number.isInteger(mib) ? mib : Math.round(mib * 10) / 10;
+    }
+    return match ? Number(match[1]) : 16;
+  }
+
+  function formatExportTooLargeError(limitMiB, includeEvents) {
+    return t(includeEvents ? "exportTooLarge" : "exportTooLargeNoEvents").replace("{limit}", String(limitMiB));
+  }
+
+  function retryTranscriptWithoutEvents(scope) {
+    if (scope === "single") {
+      const status = exportStatus;
+      if (!status || !status.retryWithoutEvents || selectedTaskId !== status.taskId) return;
+      return status.retryWithoutEvents();
+    }
+    if (scope === "batch") {
+      const status = batchExportStatus;
+      if (!status || !status.retryWithoutEvents) return;
+      return status.retryWithoutEvents();
+    }
+    if (scope === "chain") {
+      const status = chainExportStatus;
+      if (!status || !status.retryWithoutEvents || selectedTaskId !== status.taskId) return;
+      return status.retryWithoutEvents();
+    }
+    if (scope === "session") {
+      const status = sessionExportStatus;
+      if (!status || !status.retryWithoutEvents) return;
+      return status.retryWithoutEvents();
+    }
+  }
+
+  async function runTranscript(task, action, format, filtered = false, includeEventsOverride) {
+    const taskId = task.taskId;
+    const isClipboardCopy = action === "raw" || action === "export";
+    const myClipboardSeq = isClipboardCopy ? ++clipboardSeq : 0;
+    const includeEvents = typeof includeEventsOverride === "boolean" ? includeEventsOverride : exportIncludeEvents;
+    let target = { taskId };
+    let batch = false;
+    if (filtered === true) {
+      const taskIds = filteredTasks().slice(0, 50).map(item => item.taskId);
+      if (!taskIds.length) return;
+      target = { taskIds, limit: Math.min(50, taskIds.length) };
+      batch = true;
+    } else if (filtered && typeof filtered === "object" && Array.isArray(filtered.taskIds)) {
+      const taskIds = filtered.taskIds.filter(id => typeof id === "string" && id).slice(0, 50);
+      if (!taskIds.length) return;
+      const retryLimit = Number(filtered.limit) > 0 ? Math.min(50, Number(filtered.limit)) : Math.min(50, taskIds.length);
+      target = { taskIds, limit: retryLimit };
+      batch = true;
+    }
+    const status = { taskId, cwd: task.cwd, tab: "workers", message: "exportPending", includeEvents, clipboardCopy: isClipboardCopy };
+    const reqId = batch ? ++batchExportReqId : 0;
+    if (batch) batchExportStatus = status;
+    else exportStatus = status;
+    if (isClipboardCopy) clearPendingClipboardStatuses(status);
+    const current = () => batch ? batchExportReqId === reqId && batchExportStatus === status : selectedTaskId === taskId && exportStatus === status;
+    const abandonSupersededCopy = () => {
+      if (!isClipboardCopy || myClipboardSeq === clipboardSeq) return false;
+      if (current()) {
+        if (batch) batchExportStatus = null;
+        else exportStatus = null;
+        renderExportCompletion("workers");
+      }
+      return true;
+    };
+    render();
+    try {
+      let text;
+      if (action === "inspect" || action === "raw") {
+        let transcript = getCachedTranscript(task);
+        if (!transcript || action === "inspect") {
+          const data = await requestTranscript({ action: "inspect", taskId });
+          transcript = data.transcript;
+          if (!transcript?.invocation || (transcript.taskId && transcript.taskId !== taskId)) throw new Error(t("exportError"));
+          if (selectedTaskId === taskId && !current()) return;
+          setCachedTranscript(taskId, transcript, cacheStatusOf(task));
+        }
+        status.message = "";
+        if (action === "raw") text = transcript.invocation.rawPrompt ?? task.promptSummary;
+      } else {
+        const data = await requestTranscript({ action, ...target, format, includeEvents });
+        if (batch && !current()) return;
+        if (!(Number(data && data.count) > 0)) throw new Error(t("exportEmpty"));
+        status.missing = Array.isArray(data.missingTaskIds) ? data.missingTaskIds.length : 0;
+        status.truncated = data.truncated;
+        if (action === "save") {
+          if (batch && !current()) return;
+          if (!data.filePath) throw new Error(t("exportError"));
+          Object.assign(status, { message: "exportSaved", filePath: data.filePath, bytes: data.bytes });
+        } else {
+          if (!current()) return;
+          text = data.content;
+        }
+      }
+      if (action === "raw" || action === "export") {
+        if (!current()) return;
+        if (typeof text !== "string") throw new Error(t("exportError"));
+        try {
+          if (abandonSupersededCopy()) return;
+          await navigator.clipboard.writeText(text);
+          if (abandonSupersededCopy()) return;
+          if (!current()) return;
+          status.message = "copied";
+        } catch {
+          if (abandonSupersededCopy()) return;
+          if (!current()) return;
+          status.message = "exportManual";
+          status.fallback = text;
+        }
+      }
+    } catch (err) {
+      if (abandonSupersededCopy()) return;
+      if (!current()) return;
+      const tooLargeLimit = exportTooLargeLimitMiB(err);
+      if (tooLargeLimit != null) {
+        status.errorCode = "EXPORT_TOO_LARGE";
+        status.limitMiB = tooLargeLimit;
+        if (includeEvents && (action === "export" || action === "save")) {
+          const retryTarget = batch
+            ? { taskIds: [...target.taskIds], limit: target.limit }
+            : { taskId };
+          status.retryWithoutEvents = () => runTranscript(
+            { taskId, cwd: task.cwd },
+            action,
+            format,
+            batch ? retryTarget : false,
+            false
+          );
+        }
+      } else {
+        status.error = (err && err.message) || String(err);
+      }
+    }
+    if (!current()) return;
+    if (abandonSupersededCopy()) return;
+    renderExportCompletion("workers", status.fallback != null ? (batch ? "batch-copy-fallback" : "transcript-copy-fallback") : "");
+  }
+
+  async function runChainTranscript(task, action, chain, includeEventsOverride) {
+    if (!task || !Array.isArray(chain) || chain.length < 2) return;
+    const taskIds = chain.map((item) => item && item.taskId).filter(Boolean);
+    if (taskIds.length < 2) return;
+    const includeEvents = typeof includeEventsOverride === "boolean" ? includeEventsOverride : exportIncludeEvents;
+    const isClipboardCopy = action !== "save";
+    const myClipboardSeq = isClipboardCopy ? ++clipboardSeq : 0;
+    const reqId = ++chainExportReqId;
+    const status = {
+      taskId: task.taskId,
+      cwd: task.cwd || (chain[0] && chain[0].cwd) || "",
+      tab: "workers",
+      message: "exportPending",
+      includeEvents,
+      clipboardCopy: isClipboardCopy,
+    };
+    chainExportStatus = status;
+    if (isClipboardCopy) clearPendingClipboardStatuses(status);
+    const current = () => chainExportReqId === reqId && chainExportStatus === status;
+    const abandonSupersededCopy = () => {
+      if (!isClipboardCopy || myClipboardSeq === clipboardSeq) return false;
+      if (current()) {
+        chainExportStatus = null;
+        renderExportCompletion("workers");
+      }
+      return true;
+    };
+    render();
+    try {
+      const data = await requestTranscript({ action, taskIds, limit: taskIds.length, format: "markdown", includeEvents });
+      if (!current()) return;
+      if (!(Number(data && data.count) > 0)) throw new Error(t("exportEmpty"));
+      status.missing = Array.isArray(data.missingTaskIds) ? data.missingTaskIds.length : 0;
+      status.truncated = data.truncated;
+      if (action === "save") {
+        if (!data.filePath) throw new Error(t("exportError"));
+        Object.assign(status, { message: "exportSaved", filePath: data.filePath, bytes: data.bytes });
+      } else {
+        const text = data.content;
+        if (!current()) return;
+        if (typeof text !== "string") throw new Error(t("exportError"));
+        try {
+          if (abandonSupersededCopy()) return;
+          await navigator.clipboard.writeText(text);
+          if (abandonSupersededCopy()) return;
+          if (!current()) return;
+          status.message = "copied";
+        } catch {
+          if (abandonSupersededCopy()) return;
+          if (!current()) return;
+          status.message = "exportManual";
+          status.fallback = text;
+        }
+      }
+    } catch (err) {
+      if (abandonSupersededCopy()) return;
+      if (!current()) return;
+      const tooLargeLimit = exportTooLargeLimitMiB(err);
+      if (tooLargeLimit != null) {
+        status.errorCode = "EXPORT_TOO_LARGE";
+        status.limitMiB = tooLargeLimit;
+        if (includeEvents && (action === "export" || action === "save")) {
+          status.retryWithoutEvents = () => runChainTranscript(task, action, chain, false);
+        }
+      } else {
+        status.error = (err && err.message) || String(err);
+      }
+    }
+    if (!current()) return;
+    if (abandonSupersededCopy()) return;
+    renderExportCompletion("workers", status.fallback != null ? "chain-copy-fallback" : "");
+  }
+
+  async function runSessionTranscript(session, action, sessionTasks, includeEventsOverride) {
+    if (!session || !Array.isArray(sessionTasks) || sessionTasks.length === 0) return;
+    const taskIds = sessionTasks.map((item) => item && item.taskId).filter(Boolean);
+    if (taskIds.length === 0) return;
+    const includeEvents = typeof includeEventsOverride === "boolean" ? includeEventsOverride : exportIncludeEvents;
+    const isClipboardCopy = action !== "save";
+    const myClipboardSeq = isClipboardCopy ? ++clipboardSeq : 0;
+    const reqId = ++sessionExportReqId;
+    const status = {
+      sessionKey: sessionKeyOf(session),
+      cwd: (session && session.cwd) || (sessionTasks[0] && sessionTasks[0].cwd) || "",
+      tab: "threads",
+      message: "exportPending",
+      includeEvents,
+      clipboardCopy: isClipboardCopy,
+    };
+    sessionExportStatus = status;
+    if (isClipboardCopy) clearPendingClipboardStatuses(status);
+    const current = () => sessionExportReqId === reqId && sessionExportStatus === status;
+    const abandonSupersededCopy = () => {
+      if (!isClipboardCopy || myClipboardSeq === clipboardSeq) return false;
+      if (current()) {
+        sessionExportStatus = null;
+        renderExportCompletion("threads");
+      }
+      return true;
+    };
+    render();
+    try {
+      const data = await requestTranscript({ action, taskIds, limit: taskIds.length, format: "markdown", includeEvents });
+      if (!current()) return;
+      if (!(Number(data && data.count) > 0)) throw new Error(t("exportEmpty"));
+      status.missing = Array.isArray(data.missingTaskIds) ? data.missingTaskIds.length : 0;
+      status.truncated = data.truncated;
+      if (action === "save") {
+        if (!data.filePath) throw new Error(t("exportError"));
+        Object.assign(status, { message: "exportSaved", filePath: data.filePath, bytes: data.bytes });
+      } else {
+        const text = data.content;
+        if (!current()) return;
+        if (typeof text !== "string") throw new Error(t("exportError"));
+        try {
+          if (abandonSupersededCopy()) return;
+          await navigator.clipboard.writeText(text);
+          if (abandonSupersededCopy()) return;
+          if (!current()) return;
+          status.message = "copied";
+        } catch {
+          if (abandonSupersededCopy()) return;
+          if (!current()) return;
+          status.message = "exportManual";
+          status.fallback = text;
+        }
+      }
+    } catch (err) {
+      if (abandonSupersededCopy()) return;
+      if (!current()) return;
+      const tooLargeLimit = exportTooLargeLimitMiB(err);
+      if (tooLargeLimit != null) {
+        status.errorCode = "EXPORT_TOO_LARGE";
+        status.limitMiB = tooLargeLimit;
+        if (includeEvents && (action === "export" || action === "save")) {
+          status.retryWithoutEvents = () => runSessionTranscript(session, action, sessionTasks, false);
+        }
+      } else {
+        status.error = (err && err.message) || String(err);
+      }
+    }
+    if (!current()) return;
+    if (abandonSupersededCopy()) return;
+    renderExportCompletion("threads", status.fallback != null ? "session-copy-fallback" : "");
+  }
+
+  function runSessionExportByKey(sessionKey, action) {
+    const sessions = (snapshot && Array.isArray(snapshot.sessions)) ? snapshot.sessions : [];
+    const tasks = (snapshot && Array.isArray(snapshot.tasks)) ? snapshot.tasks : [];
+    const session = sessions.find((item) => sessionKeyOf(item) === sessionKey) || { key: sessionKey };
+    const sessionTasks = collectSessionTasks(session, tasks);
+    return runSessionTranscript(session, action, sessionTasks);
+  }
+
   function renderTaskCard(task) {
     const active = task.taskId === selectedTaskId ? "active" : "";
     const statusCls = "status-" + (task.status || "running");
@@ -1604,10 +2381,13 @@
     return `
       <button class="cc-task-card ${active}" data-task-id="${esc(task.taskId)}">
         <div class="cc-task-top">
-          <span class="cc-task-title">${esc(task.title || task.taskId)}</span>
-          <span class="cc-badge ${statusCls}">${esc(task.phase || task.status)}</span>
+          <span class="cc-task-title">${highlightQueryHtml(task.title || task.taskId, searchQuery)}</span>
+          <span class="cc-badge ${esc(statusCls)}">${esc(task.phase || task.status)}</span>
         </div>
+        ${task.promptSummary ? `<div class="cc-prompt-preview">${highlightQueryHtml(task.promptSummary, searchQuery)}</div>` : ""}
         <div class="cc-badge-row">
+          <span class="cc-badge cc-source-tool">${esc(taskTool(task))}</span>
+          ${task.invocationFiles?.length ? `<span class="cc-badge">${esc(t("referenceFiles"))} · ${esc(task.invocationFiles.length)}</span>` : ""}
           <span class="cc-badge role">${esc(task.roleLabel || task.role)}</span>
           ${reworkBadge}
           ${reused}
@@ -1622,18 +2402,25 @@
     `;
   }
 
-  function renderWorkersTab(selectedTask, selectedDiff) {
+  function filteredTasks() {
     const allTasks = (snapshot && snapshot.tasks) || [];
     const q = searchQuery.trim().toLowerCase();
-    const tasks = allTasks.filter((tk) => {
+    return allTasks.filter((tk) => {
+      if (toolFilter && taskTool(tk) !== toolFilter) return false;
       if (statusFilter === "running" && tk.status !== "running" && tk.status !== "queued") return false;
       if (statusFilter === "completed" && tk.status !== "completed") return false;
       if (statusFilter === "failed" && tk.status !== "failed") return false;
       if (!q) return true;
-      const hay = `${tk.title || ""} ${tk.taskId || ""} ${tk.codexThreadId || ""} ${tk.provider || ""} ${tk.model || ""}`.toLowerCase();
-      return hay.includes(q);
+      return [tk.title, tk.taskId, tk.codexThreadId, tk.provider, tk.model, taskTool(tk), tk.promptSummary,
+        tk.invocationFiles, tk.role, tk.cwd].some(value => String(value || "").toLowerCase().includes(q));
     });
+  }
+
+  function renderWorkersTab(selectedTask, selectedDiff) {
+    const tasks = filteredTasks();
+    const allTasks = (snapshot && Array.isArray(snapshot.tasks)) ? snapshot.tasks : [];
     const runningCount = (snapshot && snapshot.stats && snapshot.stats.running) || 0;
+    const filtersActive = statusFilter !== "all" || (Boolean(toolFilter) && toolFilter !== "all") || searchQuery.trim() !== "";
 
     let inspectorHtml = `<div class="cc-empty">${esc(t("inspectorEmpty"))}</div>`;
     if (selectedTask) {
@@ -1647,7 +2434,7 @@
       const tokenText = u ? `${u.inputTokens || 0} / ${u.cachedInputTokens || 0} / ${u.outputTokens || 0}` : "—";
       const diffCwd = selectedTask.worktreePath || selectedTask.cwd || "";
       const modelEff = `${selectedTask.model || "auto"}${selectedTask.reasoningEffort ? ` (${selectedTask.reasoningEffort})` : ""}${selectedTask.serviceTier ? ` · ${selectedTask.serviceTier}` : ""}`;
-      const reworkableTasks = getReworkableTasks(allTasks);
+      const reworkableTasks = getReworkableTasks(snapshot?.tasks);
       const canReworkSelected = selectedTask.status === "completed" && Boolean(selectedTask.codexThreadId) && !selectedTask.ephemeral;
       const canReworkFromReview = reworkableTasks.length > 0;
 
@@ -1796,6 +2583,7 @@
           </div>
         </div>
         ${reworkDrawerHtml}
+        ${renderInvocation(selectedTask)}
         ${reworkHistorySection}
         ${reviewSection}
         ${files.length > 0 ? `
@@ -1854,13 +2642,32 @@
           </div>
           <div class="cc-filter-box">
             <input class="cc-input" id="cc-worker-search" type="search" value="${esc(searchQuery)}" placeholder="${esc(t("searchPlaceholder"))}" />
+            <select class="cc-input" id="task-tool-filter" aria-label="${esc(t("sourceTool"))}">
+              <option value="">${esc(t("allTools"))}</option>
+              ${sourceTools.map(tool => `<option value="${esc(tool)}" ${tool === toolFilter ? "selected" : ""}>${esc(tool)}</option>`).join("")}
+            </select>
             <div class="cc-filter-pills">
               <button class="cc-filter-pill ${statusFilter === "all" ? "active" : ""}" data-status-filter="all">${esc(t("filterAll"))}</button>
               <button class="cc-filter-pill ${statusFilter === "running" ? "active" : ""}" data-status-filter="running">${esc(t("filterRunning"))}</button>
               <button class="cc-filter-pill ${statusFilter === "completed" ? "active" : ""}" data-status-filter="completed">${esc(t("filterDone"))}</button>
               <button class="cc-filter-pill ${statusFilter === "failed" ? "active" : ""}" data-status-filter="failed">${esc(t("filterFailed"))}</button>
             </div>
+            ${filtersActive ? `<div class="cc-filter-summary">
+              <span class="cc-filter-count" id="cc-worker-filter-count">${esc(t("matchCount").replace("{shown}", String(tasks.length)).replace("{total}", String(allTasks.length)))}</span>
+              <button class="cc-btn cc-filter-clear" id="btn-clear-worker-filters">${esc(t("clearFilters"))}</button>
+            </div>` : ""}
+            <div class="cc-badge-row cc-batch-export">
+              <label class="cc-export-events-toggle" for="cc-export-include-events">
+                <input type="checkbox" id="cc-export-include-events" ${exportIncludeEvents ? "checked" : ""}>
+                <span>${esc(t("includeEvents"))}</span>
+              </label>
+              ${transcriptButton("export-filtered-md", "copyFiltered", !tasks.length)}
+              ${transcriptButton("save-filtered-md", "saveFilteredMd", !tasks.length)}
+              ${transcriptButton("save-filtered-json", "saveFilteredJson", !tasks.length)}
+              ${tasks.length > 50 ? esc(t("first50")) : ""}
+            </div>
           </div>
+          ${renderTranscriptStatus(batchExportStatus, true)}
           <div class="cc-task-list">
             ${tasks.length === 0 ? `<div class="cc-empty">${esc(t("emptyWorkers"))}</div>` : tasks.map(renderTaskCard).join("")}
           </div>
@@ -2062,27 +2869,42 @@
       ? threadsState.localTasks
       : ((snapshot && snapshot.tasks) || []);
     const sharedSessions = (snapshot && Array.isArray(snapshot.sessions)) ? snapshot.sessions : [];
+    const allTasks = (snapshot && Array.isArray(snapshot.tasks)) ? snapshot.tasks : [];
 
     return `
       <div class="cc-page">
         <div class="cc-card cc-session-card">
           <div class="cc-card-head">
             <h3 class="cc-section-title">Shared Workspace Sessions (${sharedSessions.length})</h3>
+            <label class="cc-export-events-toggle" for="cc-session-export-include-events">
+              <input type="checkbox" id="cc-session-export-include-events" ${exportIncludeEvents ? "checked" : ""}>
+              <span>${esc(t("includeEvents"))}</span>
+            </label>
           </div>
+          ${renderTranscriptStatus(sessionExportStatus, "session")}
           ${sharedSessions.length === 0
             ? `<div class="cc-empty" style="padding:12px">No shared workspace contexts recorded yet.</div>`
             : `<table class="cc-table">
                  <thead><tr><th>Workspace</th><th>Goal</th><th>Warm Thread</th><th>Turns</th><th></th></tr></thead>
                  <tbody>
-                   ${sharedSessions.map((s) => `
+                   ${sharedSessions.map((s) => {
+                     const sessionKey = sessionKeyOf(s);
+                     const sessionTasks = collectSessionTasks(s, allTasks);
+                     const clearKey = String(s.key || s.sessionKey || sessionKey || "").trim();
+                     return `
                      <tr>
-                       <td class="cc-mono">${esc(s.label || s.cwd || s.key)}</td>
+                       <td class="cc-mono">${esc(s.label || s.cwd || s.key || sessionKey)}</td>
                        <td>${esc(String(s.goal || "—").slice(0, 72))}</td>
                        <td class="cc-mono" style="font-size:11px">${esc(s.activeThreadId || "—")}</td>
                        <td class="cc-mono">${esc(s.turnCount || 0)}</td>
-                       <td style="text-align:right"><button class="cc-btn cc-btn-danger" data-clear-sess="${esc(s.key)}">${esc(t("clearBrief"))}</button></td>
+                       <td style="text-align:right;white-space:nowrap">
+                         ${sessionTasks.length > 0 ? `<button class="cc-btn" data-export-session-md="${esc(sessionKey)}">${esc(t("copySessionMd").replace("{n}", String(sessionTasks.length)))}</button>
+                         <button class="cc-btn cc-btn-primary" data-save-session-md="${esc(sessionKey)}">${esc(t("saveSessionMd").replace("{n}", String(sessionTasks.length)))}</button>` : ""}
+                         <button class="cc-btn cc-btn-danger" data-clear-sess="${esc(clearKey)}">${esc(t("clearBrief"))}</button>
+                       </td>
                      </tr>
-                   `).join("")}
+                   `;
+                   }).join("")}
                  </tbody>
                </table>`}
         </div>
@@ -2565,6 +3387,10 @@
       bridge.setSelectedTaskId(selectedTaskId, { fromSnapshot: true });
     }
 
+    if (exportStatus && exportStatus.taskId !== selectedTaskId) exportStatus = null;
+    if (chainExportStatus && chainExportStatus.taskId !== selectedTaskId && chainExportStatus.retryWithoutEvents) {
+      chainExportStatus = null;
+    }
     const hasSelectedTaskDetail = snapshot?.selectedTask?.taskId === selectedTaskId;
     const selectedTask = (hasSelectedTaskDetail
       ? snapshot.selectedTask
@@ -2682,6 +3508,8 @@
     bind("cc-refresh", () => void bridge.refresh());
     bind("cc-copy-dsh-config", async () => {
       if (!snapshot) return;
+      const myClipboardSeq = ++clipboardSeq;
+      clearPendingClipboardStatuses();
       const parsedEnv = parseDshEnvKeys(dshEnvKeysText);
       if (!parsedEnv.ok) {
         dshConfigCopied = false;
@@ -2698,11 +3526,14 @@
         return;
       }
       try {
+        if (myClipboardSeq !== clipboardSeq) return;
         await navigator.clipboard.writeText(dshCordisPatch);
+        if (myClipboardSeq !== clipboardSeq) return;
         dshConfigCopied = true;
         dshCopyUnavailable = false;
         render();
       } catch {
+        if (myClipboardSeq !== clipboardSeq) return;
         dshConfigCopied = false;
         dshCopyUnavailable = true;
         render();
@@ -3007,6 +3838,20 @@
       });
     });
 
+    root.querySelectorAll("[data-export-session-md]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const key = el.getAttribute("data-export-session-md") || "";
+        return runSessionExportByKey(key, "export");
+      });
+    });
+
+    root.querySelectorAll("[data-save-session-md]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const key = el.getAttribute("data-save-session-md") || "";
+        return runSessionExportByKey(key, "save");
+      });
+    });
+
     root.querySelectorAll("[data-tab]").forEach((el) => {
       el.addEventListener("click", () => {
         const nextTab = el.getAttribute("data-tab") || "overview";
@@ -3041,6 +3886,69 @@
         hoveredDayIdx = Number(el.getAttribute("data-chart-idx") || -1);
         render();
       });
+    });
+
+    const toolSelect = /** @type {HTMLSelectElement | null} */ (document.getElementById("task-tool-filter"));
+    if (toolSelect) toolSelect.onchange = () => {
+      toolFilter = toolSelect.value;
+      render();
+    };
+    if (selectedTask) {
+      const details = /** @type {HTMLDetailsElement | null} */ (document.getElementById("assembled-prompt"));
+      if (details) details.ontoggle = () => {
+        if (details.isConnected) expandedPromptId = details.open ? selectedTask.taskId : "";
+      };
+      bind("btn-inspect-invocation", () => runTranscript(selectedTask, "inspect"));
+      bind("btn-copy-raw-prompt", () => runTranscript(selectedTask, "raw"));
+      bind("btn-copy-transcript-md", () => runTranscript(selectedTask, "export", "markdown"));
+      bind("btn-save-transcript-md", () => runTranscript(selectedTask, "save", "markdown"));
+      bind("btn-save-transcript-json", () => runTranscript(selectedTask, "save", "json"));
+      bind("btn-export-filtered-md", () => runTranscript(selectedTask, "export", "markdown", true));
+      bind("btn-save-filtered-md", () => runTranscript(selectedTask, "save", "markdown", true));
+      bind("btn-save-filtered-json", () => runTranscript(selectedTask, "save", "json", true));
+      bind("btn-copy-chain-md", () => {
+        const chain = collectTaskChain(selectedTask, (snapshot && Array.isArray(snapshot.tasks)) ? snapshot.tasks : []);
+        return runChainTranscript(selectedTask, "export", chain);
+      });
+      bind("btn-save-chain-md", () => {
+        const chain = collectTaskChain(selectedTask, (snapshot && Array.isArray(snapshot.tasks)) ? snapshot.tasks : []);
+        return runChainTranscript(selectedTask, "save", chain);
+      });
+      if (exportStatus?.filePath) bind("btn-open-exported-file", () => openExportFile(exportStatus));
+    }
+    if (batchExportStatus?.filePath) bind("btn-open-batch-exported-file", () => openExportFile(batchExportStatus));
+    if (chainExportStatus?.filePath && selectedTask && chainExportStatus.taskId === selectedTask.taskId) {
+      bind("btn-open-chain-exported-file", () => openExportFile(chainExportStatus));
+    }
+    if (sessionExportStatus?.filePath) bind("btn-open-session-exported-file", () => openExportFile(sessionExportStatus));
+
+    const exportEventsIds = ["cc-export-include-events", "cc-session-export-include-events"];
+    for (const id of exportEventsIds) {
+      const cb = /** @type {HTMLInputElement | null} */ (document.getElementById(id));
+      if (!cb) continue;
+      cb.checked = exportIncludeEvents;
+      cb.onchange = () => {
+        exportIncludeEvents = Boolean(cb.checked);
+        for (const otherId of exportEventsIds) {
+          if (otherId === id) continue;
+          const other = /** @type {HTMLInputElement | null} */ (document.getElementById(otherId));
+          if (other) other.checked = exportIncludeEvents;
+        }
+      };
+    }
+
+    root.querySelectorAll("[data-retry-no-events]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const scope = el.getAttribute("data-retry-no-events") || "";
+        return retryTranscriptWithoutEvents(scope);
+      });
+    });
+
+    bind("btn-clear-worker-filters", () => {
+      statusFilter = "all";
+      toolFilter = "";
+      searchQuery = "";
+      render();
     });
 
     const searchInput = /** @type {HTMLInputElement | null} */ (document.getElementById("cc-worker-search"));
@@ -3271,8 +4179,11 @@
 
     root.querySelectorAll("[data-copy-model]").forEach((el) => {
       el.addEventListener("click", () => {
+        const myClipboardSeq = ++clipboardSeq;
+        clearPendingClipboardStatuses();
         const val = el.getAttribute("data-copy-model") || "";
         if (navigator.clipboard && navigator.clipboard.writeText) {
+          if (myClipboardSeq !== clipboardSeq) return;
           navigator.clipboard.writeText(val).catch(() => {});
         }
         copiedId = val;
@@ -3310,7 +4221,10 @@
 
     bind("cc-copy-thread", () => {
       if (!selectedTask || !selectedTask.codexThreadId) return;
+      const myClipboardSeq = ++clipboardSeq;
+      clearPendingClipboardStatuses();
       if (navigator.clipboard && navigator.clipboard.writeText) {
+        if (myClipboardSeq !== clipboardSeq) return;
         navigator.clipboard.writeText(selectedTask.codexThreadId).catch(() => {});
       }
       copiedId = selectedTask.codexThreadId;

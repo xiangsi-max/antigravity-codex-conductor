@@ -1069,6 +1069,27 @@ function buildToolDefinitions({ openWorld = true } = {}) {
       _meta: { ui: { visibility: ["app"] } },
     },
     {
+      name: "codex_ui_export_transcript",
+      title: "UI Task Transcripts",
+      description: "Inspect, export or save redacted task transcripts. " + appOnly,
+      inputSchema: {
+        type: "object", additionalProperties: false, required: ["action"],
+        properties: {
+          action: { type: "string", enum: ["inspect", "export", "save"], description: "Inspect one task, return text, or save locally." },
+          taskId: { type: "string", description: "Single task ID, required for inspect." },
+          taskIds: { type: "array", items: { type: "string" }, maxItems: 50, description: "Task IDs in export order." },
+          format: { type: "string", enum: ["markdown", "json"], default: "markdown", description: "Export format." },
+          includeAssembledPrompt: { type: "boolean", default: true, description: "Include the prompt sent to Codex." },
+          includeEvents: { type: "boolean", default: true, description: "Include timeline events." },
+          sourceTool: { type: "string", description: "Filter by invoking tool." },
+          query: { type: "string", description: "Filter by keyword." },
+          limit: { type: "integer", minimum: 1, maximum: 50, default: 20, description: "Maximum tasks to export." },
+        },
+      },
+      annotations: { title: "UI Task Transcripts", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
       name: "codex_ui_rework",
       title: "UI Rework Completed Task",
       description:

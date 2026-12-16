@@ -816,6 +816,11 @@ test("TaskManager ask() routes <provider>/<model> to enabled external provider w
     assert.equal(res.task.serviceTierDegraded, false);
     assert.match(res.task.lastMessage, /HMAC signature/);
     assert.match(capturedPrompt, /verifyToken/);
+    const invocation = JSON.parse(fs.readFileSync(path.join(store.getTaskDir(res.task.taskId), "invocation.json"), "utf8"));
+    assert.equal(res.task.hasInvocationTranscript, true);
+    assert.equal(invocation.sourceTool, "codex_ask");
+    assert.equal(invocation.assembledPrompt, capturedPrompt);
+    assert.deepEqual(res.task.invocationFiles, ["auth.js"]);
 
     const tel = telemetry.summarize({ days: 7 });
     assert.equal(tel.totalRuns, 1);
@@ -1848,5 +1853,49 @@ test("read-only file context handles exact serialized and raw byte boundaries an
   } finally {
     fs.readSync = originalReadSync;
     fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("TaskManager removes task directories when a spawned task is rejected for capacity", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-capacity-cleanup-"));
+  const cwd = path.join(tmpDir, "cwd");
+  fs.mkdirSync(cwd);
+  try {
+    const store = new TaskStore({ dataDir: path.join(tmpDir, "data") });
+    const manager = new TaskManager({
+      store,
+      resolver: () => ({
+        ok: true,
+        executable: process.execPath,
+        spawnCommand: process.execPath,
+        spawnPrefixArgs: [],
+        needsShellFallback: false,
+        source: "test",
+      }),
+    });
+    manager.scheduler.schedule = async (opts) => {
+      opts.onCreate({ queued: false });
+      opts.onCapacityRejected();
+      throw new Error("Max concurrent Codex workers (1) reached. Wait for or cancel an active task first.");
+    };
+    const taskId = "cdx_capacity_rejected";
+    store.ensureTaskDir(taskId);
+    await assert.rejects(manager._spawnTask({
+      taskId,
+      kind: "exec",
+      role: "implementer",
+      title: "Rejected",
+      promptSummary: "Rejected prompt",
+      cwd,
+      sandbox: "read-only",
+      sourceTool: "codex_dispatch",
+      invocationArgs: { prompt: "secret prompt" },
+      cliArgs: ["exec", "--json", "-"],
+      stdinText: "secret prompt",
+    }), /Max concurrent/);
+    assert.equal(fs.existsSync(store.getTaskDir(taskId)), false);
+    assert.equal(store.getTask(taskId), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

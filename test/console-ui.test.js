@@ -8,12 +8,12 @@ const vm = require("node:vm");
 
 const script = fs.readFileSync(path.join(__dirname, "../ui/console.js"), "utf8");
 
-function mountConsole({ clipboardAvailable = true, enableDshBridge = false } = {}) {
+function mountConsole({ clipboardAvailable = true, enableDshBridge = false, locale = "en" } = {}) {
   const controls = new Map();
   const tabs = new Map();
   const taskCards = new Map();
   const dataControls = new Map();
-  let main;
+  let main, sidebar, activeElement;
   let emit;
   let save = async () => null;
   let setModelCalls = [];
@@ -28,8 +28,11 @@ function mountConsole({ clipboardAvailable = true, enableDshBridge = false } = {
   let reworkHandler = async () => null;
   let refreshes = 0;
   let clipboardText = "";
+  let focusCalls = [];
+  let renderCount = 0;
   const root = {
     set innerHTML(markup) {
+      renderCount += 1;
       controls.clear();
       tabs.clear();
       taskCards.clear();
@@ -42,7 +45,18 @@ function mountConsole({ clipboardAvailable = true, enableDshBridge = false } = {
           const selOpt = inner.match(/<option\b[^>]*\bvalue="([^"]*)"[^>]*\bselected\b/);
           value = selOpt ? selOpt[1] : "";
         }
-        controls.set(id, { value, checked: /\bchecked\b/.test(attrs), disabled: /\bdisabled\b/.test(attrs) });
+        const control = {
+          id,
+          matches: () => true,
+          closest: () => null,
+          value,
+          focus() { activeElement = control; focusCalls.push(`focus:${id}`); },
+          select() { focusCalls.push(`select:${id}`); },
+          setSelectionRange() {},
+          checked: /\bchecked\b/.test(attrs),
+          disabled: /\bdisabled\b/.test(attrs),
+        };
+        controls.set(id, control);
       }
       for (const [, tab] of markup.matchAll(/ data-tab="([^"]+)"/g)) {
         tabs.set(tab, {
@@ -58,19 +72,27 @@ function mountConsole({ clipboardAvailable = true, enableDshBridge = false } = {
       }
       for (const [, attrs] of markup.matchAll(/<button\b([^>]*)>/g)) {
         const attributes = new Map([...attrs.matchAll(/(data-[a-z-]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
-        for (const attribute of ["data-set-default-model", "data-edit-ext", "data-toggle-ext-cli"]) {
+        const node = {
+          getAttribute: (name) => attributes.get(name) ?? null,
+          addEventListener(_type, handler) { this.click = handler; },
+        };
+        for (const attribute of [
+          "data-set-default-model", "data-edit-ext", "data-toggle-ext-cli",
+          "data-status-filter", "data-export-session-md", "data-save-session-md",
+          "data-retry-no-events",
+        ]) {
           if (!attributes.has(attribute)) continue;
           if (!dataControls.has(attribute)) dataControls.set(attribute, new Map());
-          dataControls.get(attribute).set(attributes.get(attribute), {
-            getAttribute: (name) => attributes.get(name) ?? null,
-            addEventListener(_type, handler) { this.click = handler; },
-          });
+          dataControls.get(attribute).set(attributes.get(attribute), node);
         }
       }
       this.markup = markup;
+      sidebar = { scrollTop: 0, scrollLeft: 0 };
       main = { scrollTop: 0, scrollLeft: 0 };
     },
+    contains: el => controls.get(el.id) === el,
     querySelectorAll(selector) {
+      if (selector === ".cc-sidebar") return [sidebar];
       if (selector === ".cc-main") return [main];
       if (selector === "[data-tab]") return [...tabs.values()];
       if (selector === "[data-task-id]") return [...taskCards.values()];
@@ -90,17 +112,25 @@ function mountConsole({ clipboardAvailable = true, enableDshBridge = false } = {
     checkUpdates: (force) => checkUpdatesHandler(force),
     reworkTask: (args) => reworkHandler(args),
     manageProviders: (args) => save(args),
+    manageThreads: () => {},
     ...(enableDshBridge ? { dshSetup: (args) => dshSetupHandler(args) } : {}),
     refresh: () => { refreshes += 1; },
   };
   vm.runInNewContext(script, {
     window: { CodexConductorBridge: bridge },
-    navigator: { language: "en", ...(clipboardAvailable ? { clipboard: { writeText: async (value) => { clipboardText = value; } } } : {}) },
-    document: { getElementById: (id) => id === "app" ? root : controls.get(id) || null },
+    navigator: { language: locale, ...(clipboardAvailable ? { clipboard: { writeText: async (value) => { clipboardText = value; } } } : {}) },
+    document: { get activeElement() { return activeElement; }, getElementById: (id) => id === "app" ? root : controls.get(id) || null },
   });
   return {
+    bridge,
+    focus(id) { activeElement = controls.get(id); },
+    get sidebar() { return sidebar; },
     get main() { return main; },
     get markup() { return root.markup; },
+    get activeElement() { return activeElement; },
+    get focusCalls() { return focusCalls; },
+    clearFocusCalls() { focusCalls = []; },
+    get renders() { return renderCount; },
     get refreshes() { return refreshes; },
     get setModelCalls() { return setModelCalls; },
     get updateSettingsCalls() { return updateSettingsCalls; },
@@ -1293,4 +1323,1500 @@ test("bridge.js dshSetup sends codex_ui_dsh_setup, uses extended install timeout
   // collabUpdated=true should kick off a snapshot refresh
   const snapRpc = posted.find((m) => m.method === "tools/call" && m.params.name === "codex_ui_snapshot");
   assert.ok(snapRpc, "collabUpdated=true must trigger snapshot refresh");
+});
+
+
+function mountTranscripts(options) {
+  const ui = mountConsole(options);
+  ui.tab("workers");
+  ui.snapshot({ tasks: [
+    { taskId: "a", sourceTool: "codex_ask", promptSummary: "Summarize <notes>", cwd: "/work", invocationFiles: ["lib/foo.js"] },
+    { taskId: "b", kind: "review", promptSummary: "Check coverage", invocationFiles: ["bar.ts"] },
+  ] });
+  return ui;
+}
+
+test("Worker cards preview prompts, tool and file badges and combine tool and keyword filters", () => {
+  const ui = mountTranscripts();
+  assert.match(ui.markup, /cc-prompt-preview">Summarize &lt;notes&gt;/);
+  assert.match(ui.markup, /cc-source-tool">codex_ask/);
+  assert.match(ui.markup, /cc-source-tool">codex_review/);
+  assert.match(ui.markup, /Referenced files · 1/);
+  ui.change("task-tool-filter", "codex_review");
+  assert.doesNotMatch(ui.markup, /data-task-id="a"/);
+  ui.input("cc-worker-search", "COVERAGE");
+  assert.match(ui.markup, /data-task-id="b"/);
+  ui.input("cc-worker-search", "foo.js");
+  assert.equal(ui.control("btn-save-filtered-md").disabled, true);
+  ui.change("task-tool-filter", "");
+  assert.match(ui.markup, /data-task-id="a"/);
+  assert.doesNotMatch(ui.markup, /data-task-id="b"/);
+});
+
+test("Inspection escapes invocation data, caches by requested ID and ignores late results on switch", async () => {
+  const ui = mountTranscripts();
+  let resolve, request;
+  ui.bridge.exportTranscript = args => new Promise(done => { resolve = done; request = { ...args }; });
+  const pending = ui.click("btn-inspect-invocation");
+  assert.deepEqual(request, { action: "inspect", taskId: "a" });
+  ui.selectTask("b");
+  const before = ui.control("btn-inspect-invocation");
+  const invocation = { rawPrompt: "<script>alert(1)</script>", assembledPrompt: "<img onerror=bad>",
+    files: ["<bad>"], acceptanceCriteria: "pass tests", feedback: "redo", extraContext: "context", reviewScope: "scope" };
+  resolve({ structuredContent: { transcript: { taskId: "a", invocation } } });
+  await pending;
+  assert.equal(ui.control("btn-inspect-invocation"), before);
+  assert.doesNotMatch(ui.markup, /alert\(1\)/);
+  ui.selectTask("a");
+  assert.match(ui.markup, /&lt;script&gt;alert/);
+  assert.match(ui.markup, /<details id="assembled-prompt"><summary>Full Assembled Prompt[^]*?&lt;img onerror=bad&gt;/);
+  assert.match(ui.markup, /&lt;bad&gt;[^]*pass tests[^]*redo[^]*context[^]*scope/);
+  assert.doesNotMatch(ui.markup, /<script>|<img onerror|<bad>/);
+  ui.bridge.exportTranscript = () => { throw Error("unexpected refresh"); };
+  await ui.click("btn-copy-raw-prompt");
+  assert.equal(ui.clipboardText, invocation.rawPrompt);
+});
+
+test("Raw copy loads the invocation first and identifies legacy summaries", async () => {
+  const ui = mountTranscripts();
+  ui.bridge.exportTranscript = async ({ action, taskId }) => action === "inspect" && ({ structuredContent: {
+    transcript: { taskId, legacyFallback: true, invocation: { rawPrompt: "legacy summary" } },
+  } });
+  await ui.click("btn-copy-raw-prompt");
+  assert.equal(ui.clipboardText, "legacy summary");
+  assert.match(ui.markup, /300-character/);
+});
+
+test("Markdown export copies content or presents an escaped read-only fallback with truncation warning", async () => {
+  for (const clipboardAvailable of [true, false]) {
+    const ui = mountTranscripts({ clipboardAvailable });
+    const content = "# Transcript\n</textarea><script>";
+    let request;
+    ui.bridge.exportTranscript = async args => {
+      request = { ...args };
+      return { structuredContent: { count: 1, content, truncated: true } };
+    };
+    await ui.click("btn-copy-transcript-md");
+    assert.deepEqual(request, { action: "export", taskId: "a", format: "markdown", includeEvents: true });
+    assert.match(ui.markup, /Content truncated/);
+    if (clipboardAvailable) assert.equal(ui.clipboardText, content);
+    else {
+      assert.match(ui.markup, /id="transcript-copy-fallback" readonly/);
+      assert.equal(ui.control("transcript-copy-fallback").value, content);
+      assert.doesNotMatch(ui.markup, /<script>/);
+    }
+  }
+});
+
+test("Single and filtered saves open the original escaped path in the task workspace", async () => {
+  const ui = mountTranscripts();
+  ui.change("task-tool-filter", "codex_review");
+  ui.input("cc-worker-search", "bar.ts");
+  let request, opened;
+  const filePath = '/exports/"<file>&';
+  ui.bridge.exportTranscript = async args => {
+    request = JSON.parse(JSON.stringify(args));
+    return { structuredContent: args.action === "export" ? { count: 1, content: "filtered" } : { count: 1, filePath, bytes: 501 } };
+  };
+  ui.bridge.openFileInAntigravity = (...args) => { opened = args; };
+  const filters = { taskIds: ["b"], limit: 1 };
+  for (const [suffix, format] of [["md", "markdown"], ["json", "json"]]) {
+    for (const scope of ["transcript", "filtered"]) {
+      await ui.click(`btn-save-${scope}-${suffix}`);
+      assert.deepEqual(request, { action: "save", format, ...(scope === "filtered" ? filters : { taskId: "a" }), includeEvents: true });
+      assert.match(ui.markup, /&quot;&lt;file&gt;&amp;[^]*501 bytes/);
+      opened = null;
+      await ui.click(scope === "filtered" ? "btn-open-batch-exported-file" : "btn-open-exported-file");
+      assert.deepEqual(opened, [filePath, "/work"]);
+    }
+  }
+  await ui.click("btn-export-filtered-md");
+  assert.deepEqual(request, { action: "export", format: "markdown", ...filters, includeEvents: true });
+  assert.equal(ui.clipboardText, "filtered");
+});
+
+test("Batch export caps IDs at 50, reports saturation and escapes server errors", async () => {
+  const ui = mountTranscripts();
+  ui.snapshot({ tasks: Array.from({ length: 55 }, (_, i) => ({ taskId: String(i) })) });
+  let request;
+  ui.bridge.exportTranscript = async args => { request = args; return null; };
+  await ui.click("btn-save-filtered-md");
+  assert.equal(request.taskIds.length, 50);
+  assert.equal(request.limit, 50);
+  assert.match(ui.markup, /Server busy/);
+  ui.bridge.exportTranscript = async () => ({ isError: true, structuredContent: { count: 0 }, content: [{ text: "<error>" }] });
+  await ui.click("btn-save-filtered-json");
+  assert.match(ui.markup, /&lt;error&gt;/);
+  assert.doesNotMatch(ui.markup, /<error>/);
+  ui.bridge.exportTranscript = async () => ({ structuredContent: { count: 0, filePath: "/empty" } });
+  await ui.click("btn-save-filtered-json");
+  assert.match(ui.markup, /No tasks matched this export\./);
+  assert.equal(ui.control("btn-open-batch-exported-file"), undefined);
+});
+
+test("Transcript bridge preserves the MCP envelope and emits only successful inspections", async () => {
+  const posted = [], events = [], listeners = new Map();
+  const parent = { postMessage: msg => posted.push(msg) };
+  const win = { parent, addEventListener: (type, fn) => listeners.set(type, fn) };
+  let timeout;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../ui/bridge.js"), "utf8"), {
+    window: win, document: { visibilityState: "visible" },
+    setTimeout(_fn, ms) { timeout = ms; return 1; }, clearTimeout() {},
+  });
+  const bridge = win.CodexConductorBridge;
+  bridge.onEvent(evt => events.push(evt));
+  const opening = bridge.openFileInAntigravity("/work/a#b/c#d.md", "/work");
+  const openRpc = posted.at(-1);
+  assert.equal(openRpc.params.uri, "file:///work/a%23b/c%23d.md");
+  listeners.get("message")({ source: parent, data: { jsonrpc: "2.0", id: openRpc.id, result: { isError: true } } });
+  assert.equal(await opening, false);
+  for (const [action, isError] of [["inspect", false], ["inspect", true], ["save", false], ["export", false]]) {
+    const args = { action, taskId: "a" };
+    const pending = bridge.exportTranscript(args);
+    const rpc = posted.at(-1);
+    assert.equal(rpc.params.name, "codex_ui_export_transcript");
+    assert.deepEqual(rpc.params.arguments, args);
+    assert.equal(timeout, 30000);
+    const result = { isError, structuredContent: { action } };
+    listeners.get("message")({ source: parent, data: { jsonrpc: "2.0", id: rpc.id, result } });
+    assert.equal(await pending, result);
+  }
+  assert.equal(events.length, 1);
+  assert.deepEqual({ ...events[0] }, { type: "transcript", data: { action: "inspect" } });
+});
+
+test("Sanitized snapshot prompts appear on cards and support keyword filtering", () => {
+  const { sanitizeTaskSummary } = require("../src/snapshot-builder");
+  const task = sanitizeTaskSummary({ taskId: "safe", title: "Audit", status: "completed",
+    promptSummary: "Telescope Bearer secretToken123456789" });
+  assert.doesNotMatch(task.promptSummary, /secretToken/);
+  const ui = mountConsole();
+  ui.tab("workers");
+  ui.snapshot({ tasks: [task, { taskId: "other" }] });
+  assert.match(ui.markup, /cc-prompt-preview">Telescope/);
+  assert.doesNotMatch(ui.markup, /secretToken/);
+  ui.input("cc-worker-search", "telescope");
+  assert.match(ui.markup, /data-task-id="safe"/);
+  assert.doesNotMatch(ui.markup, /data-task-id="other"/);
+});
+
+test("Filtered save survives selection changes and reports file open failures", async () => {
+  const ui = mountTranscripts();
+  let finish, opened;
+  ui.bridge.exportTranscript = () => new Promise(resolve => { finish = resolve; });
+  const pending = ui.click("btn-save-filtered-md");
+  ui.selectTask("b");
+  finish({ structuredContent: { count: 2, filePath: "/work/a#b.md", bytes: 17 } });
+  await pending;
+  assert.equal(ui.control("btn-open-exported-file"), undefined);
+  ui.bridge.openFileInAntigravity = async (...args) => { opened = args; return false; };
+  await ui.click("btn-open-batch-exported-file");
+  assert.deepEqual(opened, ["/work/a#b.md", "/work"]);
+  assert.match(ui.markup, /Could not open exported file/);
+});
+
+test("Inspection ignores malformed invocation file lists", async () => {
+  const ui = mountTranscripts();
+  ui.bridge.exportTranscript = async () => ({ transcript: { invocation: { files: "not-an-array", rawPrompt: "Still visible" } } });
+  await ui.click("btn-inspect-invocation");
+  assert.match(ui.markup, /Still visible/);
+  assert.doesNotMatch(ui.markup, /not-an-array/);
+});
+
+test("Polling preserves sidebar scroll and focused search and copy controls", async () => {
+  const ui = mountTranscripts({ clipboardAvailable: false });
+  const snapshot = { tasks: [{ taskId: "a" }] };
+  const sidebar = ui.sidebar;
+  sidebar.scrollTop = 87;
+  ui.snapshot(snapshot);
+  assert.notEqual(ui.sidebar, sidebar);
+  assert.equal(ui.sidebar.scrollTop, 87);
+  ui.bridge.exportTranscript = async () => ({ content: "manual copy", count: 1 });
+  await ui.click("btn-copy-transcript-md");
+  await ui.click("btn-export-filtered-md");
+  for (const id of ["cc-worker-search", "transcript-copy-fallback", "batch-copy-fallback"]) {
+    const control = ui.control(id);
+    assert.ok(control, id);
+    ui.focus(id);
+    ui.snapshot(snapshot);
+    assert.equal(ui.control(id), control);
+  }
+});
+
+test("Thread chain export follows lineage and shared threads chronologically with cycle safety", async () => {
+  const ui = mountConsole();
+  ui.tab("workers");
+  const tasks = [
+    { taskId: "t-cycle", title: "Cycle", cwd: "/work", createdAt: "2026-01-01T00:00:00Z", parentTaskId: "t-child" },
+    {
+      taskId: "t-root",
+      title: "Root",
+      cwd: "/work",
+      createdAt: "2026-01-02T00:00:00Z",
+      parentTaskId: "t-cycle",
+      codexThreadId: "thread-A",
+      reworkHistory: [{ taskId: "t-child", parentTaskId: "t-root" }],
+    },
+    { taskId: "t-child", title: "Child", cwd: "/work", createdAt: "2026-01-03T00:00:00Z", parentTaskId: "t-root" },
+    { taskId: "t-thread", title: "Thread mate", cwd: "/work", createdAt: "2026-01-03T00:00:00Z", codexThreadId: "thread-A" },
+    { taskId: "t-other", title: "Unrelated", cwd: "/other", createdAt: "2026-01-04T00:00:00Z", codexThreadId: "thread-B" },
+  ];
+  ui.snapshot({ tasks, selectedTaskId: "t-child" });
+  assert.match(ui.markup, /id="btn-copy-chain-md"[^>]*>Copy Thread Chain \(4\)</);
+  assert.match(ui.markup, /id="btn-save-chain-md"[^>]*>Save Thread Chain \(4\)</);
+
+  const expectedIds = ["t-cycle", "t-root", "t-child", "t-thread"];
+  let request;
+  ui.bridge.exportTranscript = async (args) => {
+    request = JSON.parse(JSON.stringify(args));
+    return args.action === "export"
+      ? { structuredContent: { count: 4, content: "# Thread chain" } }
+      : { structuredContent: { count: 4, filePath: "/exports/chain.md", bytes: 123 } };
+  };
+  await ui.click("btn-copy-chain-md");
+  assert.deepEqual(request, { action: "export", taskIds: expectedIds, limit: 4, format: "markdown", includeEvents: true });
+  assert.equal(ui.clipboardText, "# Thread chain");
+  assert.match(ui.markup, /id="chain-export-status"[^>]*>[\s\S]*?Copied/);
+
+  await ui.click("btn-save-chain-md");
+  assert.deepEqual(request, { action: "save", taskIds: expectedIds, limit: 4, format: "markdown", includeEvents: true });
+  assert.match(ui.markup, /id="chain-export-status"[^>]*>[\s\S]*?\/exports\/chain\.md/);
+  assert.match(ui.markup, /123 bytes/);
+  let opened;
+  ui.bridge.openFileInAntigravity = async (...args) => { opened = args; return true; };
+  await ui.click("btn-open-chain-exported-file");
+  assert.deepEqual(opened, ["/exports/chain.md", "/work"]);
+
+  const fallbackUi = mountConsole({ clipboardAvailable: false });
+  fallbackUi.tab("workers");
+  fallbackUi.snapshot({ tasks, selectedTaskId: "t-child" });
+  fallbackUi.bridge.exportTranscript = async () => ({ structuredContent: { count: 4, content: "# chain fallback" } });
+  await fallbackUi.click("btn-copy-chain-md");
+  assert.equal(fallbackUi.control("chain-copy-fallback").value, "# chain fallback");
+  assert.match(fallbackUi.markup, /Clipboard unavailable/);
+
+  const zhUi = mountConsole({ locale: "zh-CN" });
+  zhUi.tab("workers");
+  zhUi.snapshot({ tasks, selectedTaskId: "t-child" });
+  assert.match(zhUi.markup, /id="btn-copy-chain-md"[^>]*>复制调用链 \(4\)</);
+  assert.match(zhUi.markup, /id="btn-save-chain-md"[^>]*>保存调用链 \(4\)</);
+});
+
+test("Threads tab exports matching session tasks chronologically and opens the saved file", async () => {
+  const ui = mountConsole();
+  ui.tab("threads");
+  const tasks = [
+    { taskId: "sess-old", sessionKey: "sess-1", cwd: "/work", createdAt: "2026-01-01T00:00:00Z" },
+    { taskId: "sess-new", sessionKey: "sess-1", cwd: "/work", createdAt: "2026-01-03T00:00:00Z" },
+    { taskId: "sess-mid", sessionKey: "sess-1", cwd: "/work", createdAt: "2026-01-02T00:00:00Z" },
+    { taskId: "cwd-b", cwd: "d:/repo", createdAt: "2026-01-05T00:00:00Z" },
+    { taskId: "cwd-a", cwd: "D:\\Repo\\", createdAt: "2026-01-04T00:00:00Z" },
+    { taskId: "other", sessionKey: "sess-2", cwd: "/other", createdAt: "2026-01-06T00:00:00Z" },
+  ];
+  const sessions = [
+    { key: "sess-1", sessionKey: "sess-1", cwd: "/work", label: "Work" },
+    { key: "cwd-only", cwd: "D:\\Repo", label: "Repo" },
+    { key: "empty", cwd: "/nowhere", label: "Empty" },
+  ];
+  ui.snapshot({ tasks, sessions });
+  assert.match(ui.markup, /data-export-session-md="sess-1"[^>]*>Copy Session \(3\)</);
+  assert.match(ui.markup, /data-save-session-md="sess-1"[^>]*>Save Session \(3\)</);
+  assert.match(ui.markup, /data-save-session-md="cwd-only"[^>]*>Save Session \(2\)</);
+  assert.doesNotMatch(ui.markup, /data-save-session-md="empty"/);
+
+  let request;
+  ui.bridge.exportTranscript = async (args) => {
+    request = JSON.parse(JSON.stringify(args));
+    return { structuredContent: { count: args.taskIds.length, filePath: "/exports/session.md", bytes: 321 } };
+  };
+  await ui.clickData("data-save-session-md", "sess-1");
+  assert.deepEqual(request, {
+    action: "save",
+    taskIds: ["sess-old", "sess-mid", "sess-new"],
+    limit: 3,
+    format: "markdown",
+    includeEvents: true,
+  });
+  assert.match(ui.markup, /id="session-export-status"[^>]*>[\s\S]*?\/exports\/session\.md/);
+  assert.match(ui.markup, /id="btn-open-session-exported-file"[^>]*>Open File</);
+  let opened;
+  ui.bridge.openFileInAntigravity = async (...args) => { opened = args; return true; };
+  await ui.click("btn-open-session-exported-file");
+  assert.deepEqual(opened, ["/exports/session.md", "/work"]);
+  ui.bridge.openFileInAntigravity = async () => false;
+  await ui.click("btn-open-session-exported-file");
+  assert.match(ui.markup, /id="session-export-status"[^>]*cc-warn-callout[^>]*>[\s\S]*?Could not open exported file/);
+
+  ui.bridge.exportTranscript = async (args) => {
+    request = JSON.parse(JSON.stringify(args));
+    return { structuredContent: { count: args.taskIds.length, filePath: "/exports/repo.md", bytes: 99 } };
+  };
+  await ui.clickData("data-save-session-md", "cwd-only");
+  assert.deepEqual(request, {
+    action: "save",
+    taskIds: ["cwd-a", "cwd-b"],
+    limit: 2,
+    format: "markdown",
+    includeEvents: true,
+  });
+});
+
+test("Console clipboard fallbacks focus before selecting and polling preserves them", async () => {
+  const singleUi = mountTranscripts({ clipboardAvailable: false });
+  singleUi.bridge.exportTranscript = async () => ({ structuredContent: { count: 1, content: "single fallback" } });
+  singleUi.clearFocusCalls();
+  await singleUi.click("btn-copy-transcript-md");
+  assert.deepEqual(singleUi.focusCalls, ["focus:transcript-copy-fallback", "select:transcript-copy-fallback"]);
+  const fallback = singleUi.control("transcript-copy-fallback");
+  assert.equal(singleUi.activeElement, fallback);
+  const rendersBeforePoll = singleUi.renders;
+  singleUi.snapshot({ tasks: [{ taskId: "a" }] });
+  assert.equal(singleUi.renders, rendersBeforePoll);
+  assert.equal(singleUi.control("transcript-copy-fallback"), fallback);
+
+  const batchUi = mountTranscripts({ clipboardAvailable: false });
+  batchUi.bridge.exportTranscript = async (args) => ({
+    structuredContent: { count: args.taskIds.length, content: "batch fallback" },
+  });
+  batchUi.clearFocusCalls();
+  await batchUi.click("btn-export-filtered-md");
+  assert.deepEqual(batchUi.focusCalls, ["focus:batch-copy-fallback", "select:batch-copy-fallback"]);
+
+  const chainUi = mountConsole({ clipboardAvailable: false });
+  chainUi.tab("workers");
+  chainUi.snapshot({
+    tasks: [
+      { taskId: "parent", cwd: "/work", createdAt: "2026-01-01T00:00:00Z" },
+      { taskId: "child", parentTaskId: "parent", cwd: "/work", createdAt: "2026-01-02T00:00:00Z" },
+    ],
+    selectedTaskId: "child",
+  });
+  chainUi.bridge.exportTranscript = async () => ({ structuredContent: { count: 2, content: "# chain fallback" } });
+  chainUi.clearFocusCalls();
+  await chainUi.click("btn-copy-chain-md");
+  assert.deepEqual(chainUi.focusCalls, ["focus:chain-copy-fallback", "select:chain-copy-fallback"]);
+});
+
+test("Export completions preserve unrelated tab drafts, focused search, and inactive tabs", async () => {
+  const draftUi = mountTranscripts();
+  let finishDraft;
+  draftUi.bridge.exportTranscript = () => new Promise((resolve) => { finishDraft = resolve; });
+  const draftPending = draftUi.click("btn-copy-transcript-md");
+  draftUi.tab("providers");
+  draftUi.click("cc-toggle-add-prov");
+  draftUi.input("f-prov-key", "draft-key");
+  draftUi.focus("f-prov-key");
+  const draftInput = draftUi.control("f-prov-key");
+  finishDraft({ structuredContent: { count: 1, content: "done" } });
+  await draftPending;
+  assert.equal(draftUi.control("f-prov-key"), draftInput);
+  assert.equal(draftUi.activeElement, draftInput);
+  assert.equal(draftUi.control("f-prov-key").value, "draft-key");
+
+  const searchUi = mountTranscripts();
+  let finishSearch;
+  searchUi.bridge.exportTranscript = () => new Promise((resolve) => { finishSearch = resolve; });
+  const searchPending = searchUi.click("btn-copy-transcript-md");
+  searchUi.input("cc-worker-search", "needle");
+  const searchInput = searchUi.control("cc-worker-search");
+  finishSearch({ structuredContent: { count: 1, content: "done" } });
+  await searchPending;
+  assert.equal(searchUi.control("cc-worker-search"), searchInput);
+  assert.equal(searchUi.activeElement, searchInput);
+  assert.equal(searchUi.control("cc-worker-search").value, "needle");
+
+  const idleUi = mountTranscripts();
+  let finishIdle;
+  idleUi.bridge.exportTranscript = () => new Promise((resolve) => { finishIdle = resolve; });
+  const idlePending = idleUi.click("btn-copy-transcript-md");
+  idleUi.tab("threads");
+  const idleRenders = idleUi.renders;
+  finishIdle({ structuredContent: { count: 1, content: "done" } });
+  await idlePending;
+  assert.equal(idleUi.renders, idleRenders);
+
+  const openUi = mountTranscripts();
+  openUi.bridge.exportTranscript = async () => ({
+    structuredContent: { count: 1, filePath: "/exports/a.md", bytes: 10 },
+  });
+  await openUi.click("btn-save-transcript-md");
+  let finishOpen;
+  openUi.bridge.openFileInAntigravity = () => new Promise((resolve) => { finishOpen = resolve; });
+  const openPending = openUi.click("btn-open-exported-file");
+  openUi.tab("threads");
+  const openRenders = openUi.renders;
+  finishOpen(false);
+  await openPending;
+  assert.equal(openUi.renders, openRenders);
+});
+
+test("Thread chain traversal follows parent and shared-thread hops transitively with cycle safety", async () => {
+  const ui = mountConsole();
+  ui.tab("workers");
+  const tasks = [
+    { taskId: "t1", cwd: "/work", createdAt: "2026-01-01T00:00:00Z", parentTaskId: "t2" },
+    { taskId: "t2", cwd: "/work", createdAt: "2026-01-02T00:00:00Z", codexThreadId: "thread-1" },
+    { taskId: "t3", cwd: "/work", createdAt: "2026-01-03T00:00:00Z", codexThreadId: "thread-1", parentTaskId: "t4" },
+    { taskId: "t4", cwd: "/work", createdAt: "2026-01-04T00:00:00Z", parentTaskId: "t5" },
+    { taskId: "t5", cwd: "/work", createdAt: "2026-01-05T00:00:00Z", codexThreadId: "thread-2" },
+    { taskId: "t6", cwd: "/work", createdAt: "2026-01-06T00:00:00Z", codexThreadId: "thread-2", parentTaskId: "t7" },
+    { taskId: "t7", cwd: "/work", createdAt: "2026-01-07T00:00:00Z", parentTaskId: "t4" },
+    { taskId: "t8", cwd: "/other", createdAt: "2026-01-08T00:00:00Z", codexThreadId: "thread-3" },
+  ];
+  ui.snapshot({ tasks, selectedTaskId: "t1" });
+  assert.match(ui.markup, /id="btn-copy-chain-md"[^>]*>Copy Thread Chain \(7\)</);
+  let request;
+  ui.bridge.exportTranscript = async (args) => {
+    request = JSON.parse(JSON.stringify(args));
+    return { structuredContent: { count: args.taskIds.length, content: "# chain" } };
+  };
+  await ui.click("btn-copy-chain-md");
+  assert.deepEqual(request.taskIds, ["t1", "t2", "t3", "t4", "t5", "t6", "t7"]);
+});
+
+test("Thread chain caps to newest 50 while retaining an older selected task chronologically", async () => {
+  const ui = mountConsole();
+  ui.tab("workers");
+  const tasks = Array.from({ length: 55 }, (_, index) => ({
+    taskId: `task-${String(index).padStart(2, "0")}`,
+    cwd: "/work",
+    codexThreadId: "thread-big",
+    createdAt: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+  }));
+  ui.snapshot({ tasks, selectedTaskId: "task-00" });
+  assert.match(ui.markup, /id="btn-copy-chain-md"[^>]*>Copy Thread Chain \(50\)</);
+  let request;
+  ui.bridge.exportTranscript = async (args) => {
+    request = JSON.parse(JSON.stringify(args));
+    return { structuredContent: { count: args.taskIds.length, content: "# chain" } };
+  };
+  await ui.click("btn-copy-chain-md");
+  const expectedIds = [
+    "task-00",
+    ...Array.from({ length: 49 }, (_, index) => `task-${String(index + 6).padStart(2, "0")}`),
+  ];
+  assert.deepEqual(request.taskIds, expectedIds);
+});
+
+test("Session export isolates explicit session keys while retaining legacy cwd fallback", async () => {
+  const ui = mountConsole();
+  ui.tab("threads");
+  const tasks = [
+    { taskId: "b-old", sessionKey: "sess-b", cwd: "/shared", createdAt: "2026-01-01T00:00:00Z" },
+    { taskId: "explicit-win", sessionKey: "d:/repo", cwd: "D:\\Repo", createdAt: "2026-01-06T00:00:00Z" },
+    { taskId: "legacy-a", cwd: "/shared", createdAt: "2026-01-05T00:00:00Z" },
+    { taskId: "a-new", sessionKey: "sess-a", cwd: "/shared", createdAt: "2026-01-03T00:00:00Z" },
+    { taskId: "legacy-win", cwd: "D:\\Repo\\", createdAt: "2026-01-04T00:00:00Z" },
+    { taskId: "a-old", sessionKey: "sess-a", cwd: "/shared", createdAt: "2026-01-02T00:00:00Z" },
+  ];
+  const sessions = [
+    { key: "sess-a", sessionKey: "sess-a", cwd: "/shared", label: "A" },
+    { key: "sess-b", sessionKey: "sess-b", cwd: "/shared", label: "B" },
+    { key: "cwd-only", cwd: "d:/repo", label: "Repo" },
+  ];
+  ui.snapshot({ tasks, sessions });
+  assert.match(ui.markup, /data-save-session-md="sess-a"[^>]*>Save Session \(3\)</);
+  assert.match(ui.markup, /data-save-session-md="sess-b"[^>]*>Save Session \(2\)</);
+  assert.match(ui.markup, /data-save-session-md="cwd-only"[^>]*>Save Session \(1\)</);
+
+  let request;
+  ui.bridge.exportTranscript = async (args) => {
+    request = JSON.parse(JSON.stringify(args));
+    return { structuredContent: { count: args.taskIds.length, filePath: "/exports/session.md", bytes: 10 } };
+  };
+  await ui.clickData("data-save-session-md", "sess-a");
+  assert.deepEqual(request.taskIds, ["a-old", "a-new", "legacy-a"]);
+  await ui.clickData("data-save-session-md", "sess-b");
+  assert.deepEqual(request.taskIds, ["b-old", "legacy-a"]);
+  await ui.clickData("data-save-session-md", "cwd-only");
+  assert.deepEqual(request.taskIds, ["legacy-win"]);
+});
+
+test("Session export caps to the newest 50 tasks chronologically", async () => {
+  const ui = mountConsole();
+  ui.tab("threads");
+  const tasks = Array.from({ length: 55 }, (_, index) => ({
+    taskId: `sess-${String(index).padStart(2, "0")}`,
+    sessionKey: "sess-big",
+    cwd: "/big",
+    createdAt: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+  })).reverse();
+  ui.snapshot({
+    tasks,
+    sessions: [{ key: "sess-big", sessionKey: "sess-big", cwd: "/big" }],
+  });
+  assert.match(ui.markup, /data-save-session-md="sess-big"[^>]*>Save Session \(50\)</);
+  let request;
+  ui.bridge.exportTranscript = async (args) => {
+    request = JSON.parse(JSON.stringify(args));
+    return { structuredContent: { count: args.taskIds.length, filePath: "/exports/session.md", bytes: 10 } };
+  };
+  await ui.clickData("data-save-session-md", "sess-big");
+  assert.deepEqual(
+    request.taskIds,
+    Array.from({ length: 50 }, (_, index) => `sess-${String(index + 5).padStart(2, "0")}`)
+  );
+});
+
+test("Worker search highlights safely, reports match counts and clears all filters", () => {
+  const ui = mountConsole();
+  ui.tab("workers");
+  ui.snapshot({ tasks: [
+    {
+      taskId: "a",
+      title: "Fix [a-z]+ <script>alert(1)</script>",
+      promptSummary: "Check [a-z]+ <script>alert(1)</script> and foo",
+      status: "completed",
+      sourceTool: "codex_review",
+      createdAt: "2026-01-01T00:00:00Z",
+    },
+    { taskId: "b", title: "Other <b>bold</b>", promptSummary: "Other prompt", status: "running", sourceTool: "codex_ask", createdAt: "2026-01-02T00:00:00Z" },
+    {
+      taskId: "c",
+      title: "Regex .*+?^${}()|[]\\ literal",
+      promptSummary: "Regex .*+?^${}()|[]\\ literal",
+      status: "completed",
+      sourceTool: "codex_review",
+      createdAt: "2026-01-03T00:00:00Z",
+    },
+  ] });
+  assert.doesNotMatch(ui.markup, /id="cc-worker-filter-count"/);
+  assert.doesNotMatch(ui.markup, /id="btn-clear-worker-filters"/);
+
+  ui.input("cc-worker-search", "[a-z]+");
+  assert.match(ui.markup, /<mark class="cc-hl">\[a-z\]\+<\/mark>/);
+  assert.doesNotMatch(ui.markup, /<script>alert/);
+  assert.match(ui.markup, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.match(ui.markup, /id="cc-worker-filter-count"[^>]*>1 \/ 3</);
+  assert.ok(ui.control("btn-clear-worker-filters"));
+
+  ui.input("cc-worker-search", "<script>");
+  assert.match(ui.markup, /<mark class="cc-hl">&lt;script&gt;<\/mark>/);
+  assert.doesNotMatch(ui.markup, /<script>/);
+  assert.match(ui.markup, /id="cc-worker-filter-count"[^>]*>1 \/ 3</);
+
+  ui.input("cc-worker-search", ".*+?^${}()|[]\\");
+  assert.ok(ui.markup.includes('<mark class="cc-hl">.*+?^${}()|[]\\</mark>'));
+  assert.match(ui.markup, /id="cc-worker-filter-count"[^>]*>1 \/ 3</);
+
+  ui.input("cc-worker-search", "check");
+  ui.change("task-tool-filter", "codex_review");
+  ui.clickData("data-status-filter", "completed");
+  assert.equal(ui.control("cc-worker-search").value, "check");
+  assert.equal(ui.control("task-tool-filter").value, "codex_review");
+  assert.match(ui.markup, /id="cc-worker-filter-count"[^>]*>1 \/ 3</);
+  assert.ok(ui.control("btn-clear-worker-filters"));
+
+  ui.click("btn-clear-worker-filters");
+  assert.equal(ui.control("cc-worker-search").value, "");
+  assert.equal(ui.control("task-tool-filter").value, "");
+  assert.doesNotMatch(ui.markup, /id="cc-worker-filter-count"/);
+  assert.doesNotMatch(ui.markup, /id="btn-clear-worker-filters"/);
+  assert.match(ui.markup, /data-task-id="a"/);
+  assert.match(ui.markup, /data-task-id="b"/);
+  assert.match(ui.markup, /data-task-id="c"/);
+  assert.match(ui.markup, /cc-prompt-preview">Check \[a-z\]\+ &lt;script&gt;/);
+
+  const zhUi = mountConsole({ locale: "zh-CN" });
+  zhUi.tab("workers");
+  zhUi.snapshot({ tasks: [{ taskId: "z", title: "Zed" }] });
+  zhUi.input("cc-worker-search", "zed");
+  assert.match(zhUi.markup, /id="cc-worker-filter-count"[^>]*>1 \/ 1 匹配</);
+  assert.match(zhUi.markup, /id="btn-clear-worker-filters"[^>]*>清空筛选</);
+});
+
+function mountSidebar({ clipboardAvailable = true, clipboardFails = false } = {}) {
+  const sidebarScript = fs.readFileSync(path.join(__dirname, "../ui/sidebar.js"), "utf8");
+  const controls = new Map();
+  const taskChips = new Map();
+  let emit;
+  let activeElement = null;
+  let renderCount = 0;
+  let clipboardText = "";
+  const root = {
+    set innerHTML(markup) {
+      renderCount += 1;
+      controls.clear();
+      taskChips.clear();
+      for (const [, tag, id, attrs, inner] of markup.matchAll(/<(input|button|select|textarea)\b[^>]*\sid="([^"]+)"([^>]*)>(?:([\s\S]*?)<\/\1>)?/g)) {
+        let value = attrs.match(/\bvalue="([^"]*)"/)?.[1] ?? "";
+        if (tag === "textarea" && inner !== undefined) {
+          value = inner.replace(/&quot;/g, '"').replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&amp;/g, "&");
+        } else if (tag === "select" && inner !== undefined) {
+          const selected = inner.match(/<option\b[^>]*\bvalue="([^"]*)"[^>]*\bselected\b/);
+          value = selected ? selected[1] : "";
+        }
+        const control = {
+          id,
+          value,
+          selectionStart: 0,
+          selectionEnd: 0,
+          selected: false,
+          focus() { activeElement = control; },
+          select() {
+            this.selected = true;
+            this.selectionStart = 0;
+            this.selectionEnd = this.value.length;
+          },
+          setSelectionRange(start, end) {
+            this.selectionStart = start;
+            this.selectionEnd = end;
+          },
+          matches: () => true,
+          closest: () => null,
+        };
+        controls.set(id, control);
+      }
+      for (const [, taskId] of markup.matchAll(/ data-select-task="([^"]+)"/g)) {
+        taskChips.set(taskId, {
+          getAttribute: (name) => name === "data-select-task" ? taskId : null,
+          addEventListener(_type, handler) { this.click = handler; },
+        });
+      }
+      this.markup = markup;
+    },
+    querySelectorAll(selector) {
+      if (selector === "[data-select-task]") return [...taskChips.values()];
+      return [];
+    },
+  };
+  const bridge = {
+    onEvent(fn) { emit = fn; },
+    connect() {},
+    setSelectedTaskId() {},
+    getModels() {},
+    getCapabilities: () => ({}),
+    refresh() {},
+    setCollabMode() {},
+    setProvider() {},
+    setModel: async () => null,
+    checkUpdates: async () => null,
+    clearFinished() {},
+    cancelTask: async () => null,
+    sendToChat: async () => true,
+    exportTranscript: async () => null,
+    openFileInAntigravity: async () => true,
+  };
+  const navigator = { language: "en" };
+  if (clipboardAvailable) {
+    navigator.clipboard = {
+      writeText: async (value) => {
+        if (clipboardFails) throw new Error("clipboard denied");
+        clipboardText = value;
+      },
+    };
+  }
+  vm.runInNewContext(sidebarScript, {
+    window: { CodexConductorBridge: bridge },
+    navigator,
+    document: {
+      get activeElement() { return activeElement; },
+      getElementById: (id) => id === "app" ? root : controls.get(id) || null,
+    },
+  });
+  return {
+    bridge,
+    get markup() { return root.markup; },
+    get renders() { return renderCount; },
+    get clipboardText() { return clipboardText; },
+    get activeElement() { return activeElement; },
+    control: (id) => controls.get(id),
+    click: (id) => controls.get(id).onclick(),
+    clickTask: (taskId) => taskChips.get(taskId).click(),
+    snapshot: (data) => emit({ type: "snapshot", data }),
+    event: (evt) => emit(evt),
+  };
+}
+
+test("Console HTML inline scripts compile cleanly with vm.Script", () => {
+  const { buildConsoleHtml } = require("../src/ui-builder");
+  const html = buildConsoleHtml();
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
+  assert.equal(scripts.length, 3);
+  scripts.forEach((source, index) => {
+    assert.doesNotThrow(() => new vm.Script(source, { filename: `console-inline-${index}.js` }));
+  });
+});
+
+test("Sidebar HTML inline scripts compile cleanly with vm.Script", () => {
+  const { buildSidebarHtml } = require("../src/ui-builder");
+  const html = buildSidebarHtml();
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
+  assert.equal(scripts.length, 3);
+  scripts.forEach((source, index) => {
+    assert.doesNotThrow(() => new vm.Script(source, { filename: `sidebar-inline-${index}.js` }));
+  });
+  assert.match(scripts.at(-1), /sb-copy-transcript-md/);
+});
+
+test("Sidebar renders redacted and escaped invocation metadata with bilingual labels", () => {
+  const ui = mountSidebar();
+  const task = {
+    taskId: "task_meta",
+    title: "Audit",
+    sourceTool: "codex_review",
+    promptSummary: "Review <img src=x onerror=alert(1)> api_key=\"supersecret12345\" Bearer abcdefghijklmnopqrstuvwxyz",
+    cwd: "/repo",
+    invocationFiles: ["src/a.js", "src/b.js", "", null],
+  };
+  ui.snapshot({ tasks: [task], selectedTaskId: "task_meta", selectedTask: task });
+  assert.match(ui.markup, /cs-source-tool[^>]*>codex_review</);
+  assert.match(ui.markup, /cs-invocation-files[^>]*>2 files</);
+  assert.match(ui.markup, /cs-prompt-preview[^>]*>Review &lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.match(ui.markup, /api_key=&quot;\[REDACTED\]&quot;/);
+  assert.match(ui.markup, /Bearer \[REDACTED\]/);
+  assert.doesNotMatch(ui.markup, /<img src=x|supersecret12345|abcdefghijklmnopqrstuvwxyz/);
+  assert.match(ui.markup, /id="sb-copy-transcript-md" data-sb-export-copy="task_meta"[^>]*>Copy MD</);
+  assert.match(ui.markup, /id="sb-save-transcript-md" data-sb-export-save="task_meta"[^>]*>Save MD</);
+
+  ui.event({ type: "locale", locale: "zh-CN" });
+  assert.match(ui.markup, /title="\u8c03\u7528\u5de5\u5177"/);
+  assert.match(ui.markup, /cs-invocation-files[^>]*>2 \u6587\u4ef6</);
+  assert.match(ui.markup, />\u590d\u5236 MD</);
+  assert.match(ui.markup, />\u4fdd\u5b58 MD</);
+  assert.doesNotMatch(ui.markup, /<img src=x|supersecret12345|abcdefghijklmnopqrstuvwxyz/);
+});
+
+test("Sidebar quick copy uses clipboard and falls back to focused escaped textarea during polling", async () => {
+  const task = {
+    taskId: "task_copy",
+    title: "Copy",
+    sourceTool: "codex_ask",
+    promptSummary: "Prompt",
+    cwd: "/repo",
+    invocationFiles: [],
+  };
+  const snapshot = { tasks: [task], selectedTaskId: "task_copy", selectedTask: task };
+  const content = "# Transcript\n</textarea><img src=x onerror=alert(1)>";
+
+  const ui = mountSidebar();
+  ui.snapshot(snapshot);
+  let request;
+  ui.bridge.exportTranscript = async (args) => {
+    request = { ...args };
+    return { structuredContent: { count: 1, content, truncated: true } };
+  };
+  await ui.click("sb-copy-transcript-md");
+  assert.deepEqual(request, { action: "export", taskId: "task_copy", format: "markdown" });
+  assert.equal(ui.clipboardText, content);
+  assert.match(ui.markup, /Copied/);
+  assert.match(ui.markup, /Content truncated\./);
+  assert.equal(ui.control("sb-copy-fallback"), undefined);
+
+  const fallbackUi = mountSidebar({ clipboardFails: true });
+  fallbackUi.snapshot(snapshot);
+  fallbackUi.bridge.exportTranscript = async () => ({ structuredContent: { count: 1, content, truncated: true } });
+  await fallbackUi.click("sb-copy-transcript-md");
+  const fallback = fallbackUi.control("sb-copy-fallback");
+  assert.ok(fallback);
+  assert.equal(fallback.value, content);
+  assert.equal(fallback.selected, true);
+  assert.equal(fallbackUi.activeElement, fallback);
+  assert.match(fallbackUi.markup, /id="sb-copy-fallback" readonly/);
+  assert.match(fallbackUi.markup, /&lt;\/textarea&gt;&lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.doesNotMatch(fallbackUi.markup, /<img src=x/);
+  assert.match(fallbackUi.markup, /Clipboard unavailable/);
+
+  const rendersBeforePoll = fallbackUi.renders;
+  fallbackUi.snapshot(snapshot);
+  assert.equal(fallbackUi.renders, rendersBeforePoll);
+  assert.equal(fallbackUi.control("sb-copy-fallback"), fallback);
+  assert.equal(fallbackUi.activeElement, fallback);
+
+  fallbackUi.click("cs-lang");
+  assert.equal(fallbackUi.activeElement, fallbackUi.control("sb-copy-fallback"));
+  assert.equal(fallbackUi.control("sb-copy-fallback").selectionStart, 0);
+  assert.equal(fallbackUi.control("sb-copy-fallback").selectionEnd, content.length);
+});
+
+test("Sidebar quick save opens exported files and surfaces RPC and open failures", async () => {
+  const task = {
+    taskId: "task_save",
+    title: "Save",
+    sourceTool: "codex_dispatch",
+    promptSummary: "Prompt",
+    cwd: "/repo",
+    invocationFiles: [],
+  };
+  const snapshot = { tasks: [task], selectedTaskId: "task_save", selectedTask: task };
+  const ui = mountSidebar();
+  ui.snapshot(snapshot);
+
+  let request, opened;
+  const filePath = "/exports/<task>&\".md";
+  ui.bridge.exportTranscript = async (args) => {
+    request = { ...args };
+    return { structuredContent: { count: 1, filePath, bytes: 73 } };
+  };
+  ui.bridge.openFileInAntigravity = async (...args) => {
+    opened = args;
+    return true;
+  };
+  await ui.click("sb-save-transcript-md");
+  assert.deepEqual(request, { action: "save", taskId: "task_save", format: "markdown" });
+  assert.match(ui.markup, /&lt;task&gt;&amp;&quot;\.md/);
+  assert.match(ui.markup, /73 bytes/);
+  assert.match(ui.markup, /Saved/);
+  assert.ok(ui.control("sb-open-exported-file"));
+  await ui.click("sb-open-exported-file");
+  assert.deepEqual(opened, [filePath, "/repo"]);
+
+  ui.bridge.openFileInAntigravity = async () => false;
+  await ui.click("sb-open-exported-file");
+  assert.match(ui.markup, /Could not open exported file/);
+
+  ui.bridge.exportTranscript = async () => null;
+  await ui.click("sb-save-transcript-md");
+  assert.match(ui.markup, /Server busy\. Try again\./);
+  assert.equal(ui.control("sb-open-exported-file"), undefined);
+
+  ui.bridge.exportTranscript = async () => ({
+    isError: true,
+    content: [{ type: "text", text: "<denied>&" }],
+  });
+  await ui.click("sb-copy-transcript-md");
+  assert.match(ui.markup, /&lt;denied&gt;&amp;/);
+  assert.doesNotMatch(ui.markup, /<denied>/);
+  assert.match(ui.markup, /cs-export-status is-error/);
+  assert.equal(ui.control("sb-copy-fallback"), undefined);
+
+  ui.bridge.exportTranscript = async () => ({});
+  await ui.click("sb-copy-transcript-md");
+  assert.match(ui.markup, /Transcript request failed/);
+});
+
+test("Superseding chain and session copy requests never overwrite newer clipboard content", async () => {
+  const chainUi = mountConsole();
+  chainUi.tab("workers");
+  chainUi.snapshot({
+    tasks: [
+      { taskId: "chain-a", cwd: "/work", createdAt: "2026-01-01T00:00:00Z" },
+      { taskId: "chain-b", cwd: "/work", createdAt: "2026-01-02T00:00:00Z", parentTaskId: "chain-a" },
+    ],
+    selectedTaskId: "chain-b",
+  });
+  const chainPending = [];
+  chainUi.bridge.exportTranscript = (args) => new Promise((resolve) => chainPending.push({ args, resolve }));
+  const firstChain = chainUi.click("btn-copy-chain-md");
+  const secondChain = chainUi.click("btn-copy-chain-md");
+  assert.equal(chainPending.length, 2);
+  chainPending[1].resolve({ structuredContent: { count: 2, content: "# newest chain" } });
+  await secondChain;
+  assert.equal(chainUi.clipboardText, "# newest chain");
+  chainPending[0].resolve({ structuredContent: { count: 2, content: "# stale chain" } });
+  await firstChain;
+  assert.equal(chainUi.clipboardText, "# newest chain");
+  assert.match(chainUi.markup, /Copied/);
+
+  const sessionUi = mountConsole();
+  sessionUi.tab("threads");
+  sessionUi.snapshot({
+    tasks: [
+      { taskId: "sup-1", sessionKey: "sess-sup", cwd: "/work", createdAt: "2026-01-01T00:00:00Z" },
+      { taskId: "sup-2", sessionKey: "sess-sup", cwd: "/work", createdAt: "2026-01-02T00:00:00Z" },
+    ],
+    sessions: [{ key: "sess-sup", sessionKey: "sess-sup", cwd: "/work", label: "Sup" }],
+  });
+  const sessionPending = [];
+  sessionUi.bridge.exportTranscript = (args) => new Promise((resolve) => sessionPending.push({ args, resolve }));
+  const firstSession = sessionUi.clickData("data-export-session-md", "sess-sup");
+  const secondSession = sessionUi.clickData("data-export-session-md", "sess-sup");
+  assert.equal(sessionPending.length, 2);
+  sessionPending[1].resolve({ structuredContent: { count: 2, content: "# newest session" } });
+  await secondSession;
+  assert.equal(sessionUi.clipboardText, "# newest session");
+  sessionPending[0].resolve({ structuredContent: { count: 2, content: "# stale session" } });
+  await firstSession;
+  assert.equal(sessionUi.clipboardText, "# newest session");
+  assert.match(sessionUi.markup, /Copied/);
+});
+
+test("Cross-scope console copy never overwrites a newer batch clipboard copy", async () => {
+  const ui = mountTranscripts();
+  const requests = [];
+  ui.bridge.exportTranscript = (args) => new Promise((resolve) => requests.push({ args, resolve }));
+  const singleCopy = ui.click("btn-copy-transcript-md");
+  const batchCopy = ui.click("btn-export-filtered-md");
+  assert.equal(requests.length, 2);
+  requests[1].resolve({ structuredContent: { count: 2, content: "# NEWER batch" } });
+  await batchCopy;
+  assert.equal(ui.clipboardText, "# NEWER batch");
+  requests[0].resolve({ structuredContent: { count: 1, content: "# OLDER single" } });
+  await singleCopy;
+  assert.equal(ui.clipboardText, "# NEWER batch");
+});
+
+test("Superseded single-task copy clears stale pending status after batch copy finishes", async () => {
+  const ui = mountTranscripts();
+  const requests = [];
+  ui.bridge.exportTranscript = (args) => new Promise((resolve) => requests.push({ args, resolve }));
+  const singleCopy = ui.click("btn-copy-transcript-md");
+  assert.match(ui.markup, /id="transcript-export-status"[\s\S]*?Loading…/);
+  const batchCopy = ui.click("btn-export-filtered-md");
+  assert.equal(requests.length, 2);
+  assert.match(ui.markup, /id="batch-export-status"[\s\S]*?Loading…/);
+  requests[1].resolve({ structuredContent: { count: 2, content: "# NEWER batch" } });
+  await batchCopy;
+  assert.equal(ui.clipboardText, "# NEWER batch");
+  requests[0].resolve({ structuredContent: { count: 1, content: "# OLDER single" } });
+  await singleCopy;
+  assert.equal(ui.clipboardText, "# NEWER batch");
+  const singleStatus = ui.markup.match(/<div id="transcript-export-status"[^>]*>([\s\S]*?)<\/div>/)?.[1] || "";
+  assert.doesNotMatch(singleStatus, /Loading|加载中|Copied|Export exceeds/);
+  assert.match(ui.markup, /id="batch-export-status"[\s\S]*?Copied/);
+});
+
+test("Sidebar thread copy supersedes an older pending transcript copy", async () => {
+  const task = {
+    taskId: "sb-thread",
+    title: "Thread copy",
+    sourceTool: "codex_ask",
+    promptSummary: "Prompt",
+    cwd: "/repo",
+    codexThreadId: "thread-NEW",
+  };
+  const ui = mountSidebar();
+  ui.snapshot({ tasks: [task], selectedTaskId: task.taskId, selectedTask: task });
+  let resolveTranscript;
+  ui.bridge.exportTranscript = () => new Promise((resolve) => { resolveTranscript = resolve; });
+  const transcriptCopy = ui.click("sb-copy-transcript-md");
+  ui.click("cs-copy-thread");
+  assert.equal(ui.clipboardText, "thread-NEW");
+  resolveTranscript({ structuredContent: { count: 1, content: "# OLDER transcript" } });
+  await transcriptCopy;
+  assert.equal(ui.clipboardText, "thread-NEW");
+});
+
+test("Sidebar thread copy clears stale pending transcript export status", async () => {
+  const task = {
+    taskId: "sb-thread-clear",
+    title: "Thread copy status",
+    sourceTool: "codex_ask",
+    promptSummary: "Prompt",
+    cwd: "/repo",
+    codexThreadId: "thread-NEW",
+  };
+  const ui = mountSidebar();
+  ui.snapshot({ tasks: [task], selectedTaskId: task.taskId, selectedTask: task });
+  let resolveTranscript;
+  ui.bridge.exportTranscript = () => new Promise((resolve) => { resolveTranscript = resolve; });
+  const transcriptCopy = ui.click("sb-copy-transcript-md");
+  assert.match(ui.markup, /id="sb-export-status"[\s\S]*?Exporting/);
+  ui.click("cs-copy-thread");
+  assert.equal(ui.clipboardText, "thread-NEW");
+  assert.doesNotMatch(ui.markup, /id="sb-export-status"/);
+  resolveTranscript({ structuredContent: { count: 1, content: "# OLDER transcript" } });
+  await transcriptCopy;
+  assert.equal(ui.clipboardText, "thread-NEW");
+  assert.doesNotMatch(ui.markup, /id="sb-export-status"/);
+  assert.doesNotMatch(ui.markup, /Exporting|导出中/);
+});
+
+test("Session rows render distinct Copy and Save buttons with separate actions", async () => {
+  const ui = mountConsole();
+  ui.tab("threads");
+  ui.snapshot({
+    tasks: [
+      { taskId: "dup-1", sessionKey: "sess-dup", cwd: "/work", createdAt: "2026-01-01T00:00:00Z" },
+      { taskId: "dup-2", sessionKey: "sess-dup", cwd: "/work", createdAt: "2026-01-02T00:00:00Z" },
+    ],
+    sessions: [{ key: "sess-dup", sessionKey: "sess-dup", cwd: "/work", label: "Dup" }],
+  });
+  assert.match(ui.markup, /<button[^>]*data-export-session-md="sess-dup"[^>]*>Copy Session \(2\)<\/button>/);
+  assert.match(ui.markup, /<button[^>]*data-save-session-md="sess-dup"[^>]*>Save Session \(2\)<\/button>/);
+  const requests = [];
+  ui.bridge.exportTranscript = async (args) => {
+    requests.push(JSON.parse(JSON.stringify(args)));
+    return { structuredContent: { count: 2, content: "# copied session" } };
+  };
+  await ui.clickData("data-export-session-md", "sess-dup");
+  assert.deepEqual(requests[0], { action: "export", taskIds: ["dup-1", "dup-2"], limit: 2, format: "markdown", includeEvents: true });
+  assert.equal(ui.clipboardText, "# copied session");
+  assert.match(ui.markup, /id="session-export-status"[^>]*>[\s\S]*?Copied/);
+  ui.bridge.exportTranscript = async (args) => {
+    requests.push(JSON.parse(JSON.stringify(args)));
+    return { structuredContent: { count: 2, filePath: "/exports/dup.md", bytes: 77 } };
+  };
+  await ui.clickData("data-save-session-md", "sess-dup");
+  assert.equal(requests[1].action, "save");
+  assert.match(ui.markup, /\/exports\/dup\.md/);
+});
+
+test("Export paths reject empty counts and render localized missing-task notices", async () => {
+  const ui = mountTranscripts();
+  ui.bridge.exportTranscript = async () => ({
+    structuredContent: { count: 0, content: "should not copy", filePath: "/empty.md", bytes: 1 },
+  });
+  await ui.click("btn-copy-transcript-md");
+  assert.equal(ui.clipboardText, "");
+  assert.match(ui.markup, /No tasks matched this export\./);
+  assert.doesNotMatch(ui.markup, /Copied/);
+  await ui.click("btn-save-transcript-md");
+  assert.match(ui.markup, /No tasks matched this export\./);
+  assert.equal(ui.control("btn-open-exported-file"), undefined);
+
+  const missingUi = mountTranscripts();
+  missingUi.bridge.exportTranscript = async () => ({
+    structuredContent: { count: 1, missingTaskIds: ["b", "c"], content: "# partial" },
+  });
+  await missingUi.click("btn-copy-transcript-md");
+  assert.equal(missingUi.clipboardText, "# partial");
+  assert.match(missingUi.markup, /2 task\(s\) missing\/omitted/);
+
+  const zhUi = mountConsole({ locale: "zh-CN" });
+  zhUi.tab("threads");
+  zhUi.snapshot({
+    tasks: [
+      { taskId: "s-m1", sessionKey: "sess-miss", cwd: "/work", createdAt: "2026-01-01T00:00:00Z" },
+      { taskId: "s-m2", sessionKey: "sess-miss", cwd: "/work", createdAt: "2026-01-02T00:00:00Z" },
+    ],
+    sessions: [{ key: "sess-miss", sessionKey: "sess-miss", cwd: "/work", label: "Miss" }],
+  });
+  assert.match(zhUi.markup, /data-export-session-md="sess-miss"[^>]*>复制会话 \(2\)</);
+  assert.match(zhUi.markup, /data-save-session-md="sess-miss"[^>]*>保存会话 \(2\)</);
+  zhUi.bridge.exportTranscript = async () => ({
+    structuredContent: { count: 1, missingTaskIds: ["s-m2"], content: "# 部分" },
+  });
+  await zhUi.clickData("data-export-session-md", "sess-miss");
+  assert.match(zhUi.markup, /缺失 1 条任务/);
+
+  const sidebarUi = mountSidebar();
+  const task = { taskId: "sb-empty", title: "Empty", sourceTool: "codex_ask", promptSummary: "P", cwd: "/repo" };
+  sidebarUi.snapshot({ tasks: [task], selectedTaskId: "sb-empty", selectedTask: task });
+  sidebarUi.bridge.exportTranscript = async () => ({
+    structuredContent: { count: 0, content: "nope", filePath: "/nope.md" },
+  });
+  await sidebarUi.click("sb-copy-transcript-md");
+  assert.equal(sidebarUi.clipboardText, "");
+  assert.match(sidebarUi.markup, /No tasks matched this export\./);
+  assert.doesNotMatch(sidebarUi.markup, /Copied/);
+  await sidebarUi.click("sb-save-transcript-md");
+  assert.match(sidebarUi.markup, /No tasks matched this export\./);
+  assert.equal(sidebarUi.control("sb-open-exported-file"), undefined);
+  sidebarUi.bridge.exportTranscript = async () => ({
+    structuredContent: { count: 1, missingTaskIds: ["x", "y"], content: "partial sidebar" },
+  });
+  await sidebarUi.click("sb-copy-transcript-md");
+  assert.match(sidebarUi.markup, /2 task\(s\) missing\/omitted/);
+});
+
+test("Worker search highlighting is Unicode-safe for Turkish casing and surrogate pairs", () => {
+  const ui = mountConsole();
+  ui.tab("workers");
+  ui.snapshot({
+    tasks: [
+      { taskId: "tr-1", title: "İİabcİdef", status: "completed", createdAt: "2026-01-01T00:00:00Z" },
+      { taskId: "tr-2", title: "İstanbul", status: "completed", createdAt: "2026-01-02T00:00:00Z" },
+      { taskId: "emoji-1", title: "😀İdef😀", status: "completed", createdAt: "2026-01-03T00:00:00Z" },
+    ],
+  });
+  ui.input("cc-worker-search", "def");
+  assert.match(ui.markup, /<span class="cc-task-title">İİabcİ<mark class="cc-hl">def<\/mark><\/span>/);
+  assert.match(ui.markup, /<span class="cc-task-title">😀İ<mark class="cc-hl">def<\/mark>😀<\/span>/);
+  assert.doesNotMatch(ui.markup, /\uFFFD/);
+
+  ui.input("cc-worker-search", "stanbul");
+  assert.match(ui.markup, /<span class="cc-task-title">İ<mark class="cc-hl">stanbul<\/mark><\/span>/);
+
+  ui.input("cc-worker-search", "😀");
+  assert.ok(ui.markup.includes('<mark class="cc-hl">😀</mark>'));
+  assert.doesNotMatch(ui.markup, /<mark class="cc-hl">[\uD800-\uDBFF]<\/mark>/);
+});
+
+test("Sidebar task switch mid-flight clears export status and prevents stale clipboard writes", async () => {
+  const taskA = { taskId: "sb-a", title: "Task A", sourceTool: "codex_ask", promptSummary: "A", cwd: "/repo" };
+  const taskB = { taskId: "sb-b", title: "Task B", sourceTool: "codex_ask", promptSummary: "B", cwd: "/repo" };
+  const ui = mountSidebar();
+  ui.snapshot({ tasks: [taskA, taskB], selectedTaskId: "sb-a", selectedTask: taskA });
+  let resolveA;
+  ui.bridge.exportTranscript = () => new Promise((resolve) => { resolveA = resolve; });
+  const pending = ui.click("sb-copy-transcript-md");
+  assert.match(ui.markup, /id="sb-export-status"[^>]*>[\s\S]*?Exporting/);
+  ui.clickTask("sb-b");
+  assert.doesNotMatch(ui.markup, /id="sb-export-status"/);
+  resolveA({ structuredContent: { count: 1, content: "# stale task A" } });
+  await pending;
+  assert.equal(ui.clipboardText, "");
+  assert.doesNotMatch(ui.markup, /id="sb-export-status"/);
+  assert.doesNotMatch(ui.markup, /stale task A/);
+});
+
+test("Session task collection normalizes Windows drive roots, UNC paths, and POSIX paths", () => {
+  const ui = mountConsole();
+  ui.tab("threads");
+  ui.snapshot({
+    tasks: [
+      { taskId: "win-root-1", cwd: "C:\\", createdAt: "2026-01-01T00:00:00Z" },
+      { taskId: "win-root-2", cwd: "c:/", createdAt: "2026-01-02T00:00:00Z" },
+      { taskId: "unc-1", cwd: "\\\\NAS\\Share\\Repo\\", createdAt: "2026-01-03T00:00:00Z" },
+      { taskId: "unc-2", cwd: "//nas/share/repo", createdAt: "2026-01-04T00:00:00Z" },
+      { taskId: "posix-1", cwd: "/home/user/repo/", createdAt: "2026-01-05T00:00:00Z" },
+      { taskId: "posix-2", cwd: "/home/user/repo", createdAt: "2026-01-06T00:00:00Z" },
+    ],
+    sessions: [
+      { key: "win-root", cwd: "C:\\", label: "Win" },
+      { key: "unc", cwd: "//NAS/Share/Repo", label: "UNC" },
+      { key: "posix", cwd: "/home/user/repo/", label: "Posix" },
+    ],
+  });
+  assert.match(ui.markup, /data-save-session-md="win-root"[^>]*>Save Session \(2\)</);
+  assert.match(ui.markup, /data-save-session-md="unc"[^>]*>Save Session \(2\)</);
+  assert.match(ui.markup, /data-save-session-md="posix"[^>]*>Save Session \(2\)</);
+
+  const sidebarUi = mountSidebar();
+  const uncTask = { taskId: "sb-unc", title: "UNC", cwd: "\\\\NAS\\Share\\Repo\\", sourceTool: "codex_ask", promptSummary: "P" };
+  sidebarUi.snapshot({
+    tasks: [uncTask],
+    sessions: [{ key: "//nas/share/repo", cwd: "//nas/share/repo", goal: "UNC goal" }],
+    selectedTaskId: "sb-unc",
+    selectedTask: uncTask,
+  });
+  assert.match(sidebarUi.markup, /UNC goal/);
+});
+
+test("Polling guard skips re-render while the tool filter control is focused", () => {
+  const ui = mountTranscripts();
+  const snapshot = { tasks: [{ taskId: "a", sourceTool: "codex_ask", title: "A" }] };
+  ui.snapshot(snapshot);
+  ui.focus("task-tool-filter");
+  const rendersBefore = ui.renders;
+  const control = ui.control("task-tool-filter");
+  ui.snapshot(snapshot);
+  assert.equal(ui.renders, rendersBefore);
+  assert.equal(ui.control("task-tool-filter"), control);
+});
+
+test("Transcript cache invalidates when a cached running task changes status", async () => {
+  const ui = mountConsole();
+  ui.tab("workers");
+  const running = { taskId: "cache-a", title: "Cache", status: "running", promptSummary: "running summary", cwd: "/work" };
+  ui.snapshot({ tasks: [running], selectedTaskId: "cache-a" });
+  let calls = 0;
+  ui.bridge.exportTranscript = async ({ taskId }) => {
+    calls += 1;
+    const rawPrompt = calls === 1 ? "running raw" : (calls === 2 ? "completed raw" : "final raw");
+    return { structuredContent: { transcript: { taskId, invocation: { rawPrompt } } } };
+  };
+  await ui.click("btn-inspect-invocation");
+  assert.equal(calls, 1);
+  assert.match(ui.markup, /running raw/);
+
+  ui.snapshot({ tasks: [{ ...running, status: "completed", promptSummary: "completed summary" }], selectedTaskId: "cache-a" });
+  assert.doesNotMatch(ui.markup, /running raw/);
+  await ui.click("btn-inspect-invocation");
+  assert.equal(calls, 2);
+  assert.match(ui.markup, /completed raw/);
+
+  ui.snapshot({ tasks: [{ ...running, status: "failed", promptSummary: "failed summary" }], selectedTaskId: "cache-a" });
+  await ui.click("btn-copy-raw-prompt");
+  assert.equal(calls, 3);
+  assert.equal(ui.clipboardText, "final raw");
+});
+
+test("Include events toggles sync across tabs and propagate includeEvents to all console exports", async () => {
+  const ui = mountConsole();
+  ui.tab("workers");
+  const tasks = [
+    { taskId: "t1", title: "Parent", cwd: "/work", createdAt: "2026-01-01T00:00:00Z", sessionKey: "sess-1" },
+    { taskId: "t2", title: "Child", parentTaskId: "t1", cwd: "/work", createdAt: "2026-01-02T00:00:00Z", sessionKey: "sess-1" },
+  ];
+  const sessions = [{ key: "sess-1", sessionKey: "sess-1", cwd: "/work", label: "Work" }];
+  ui.snapshot({ tasks, sessions, selectedTaskId: "t2" });
+  assert.match(ui.markup, /id="cc-export-include-events"[^>]*\bchecked\b/);
+  assert.equal(ui.control("cc-export-include-events").checked, true);
+
+  const requests = [];
+  ui.bridge.exportTranscript = async (args) => {
+    requests.push(JSON.parse(JSON.stringify(args)));
+    const count = args.taskIds ? args.taskIds.length : 1;
+    return args.action === "save"
+      ? { structuredContent: { count, filePath: "/exports/out.md", bytes: 10 } }
+      : { structuredContent: { count, content: "# out" } };
+  };
+
+  ui.check("cc-export-include-events", false);
+  await ui.click("btn-copy-transcript-md");
+  await ui.click("btn-save-transcript-json");
+  await ui.click("btn-export-filtered-md");
+  await ui.click("btn-save-filtered-md");
+  await ui.click("btn-copy-chain-md");
+  await ui.click("btn-save-chain-md");
+  assert.deepEqual(requests[0], { action: "export", taskId: "t2", format: "markdown", includeEvents: false });
+  assert.deepEqual(requests[1], { action: "save", taskId: "t2", format: "json", includeEvents: false });
+  assert.deepEqual(requests[2], { action: "export", taskIds: ["t1", "t2"], limit: 2, format: "markdown", includeEvents: false });
+  assert.deepEqual(requests[3], { action: "save", taskIds: ["t1", "t2"], limit: 2, format: "markdown", includeEvents: false });
+  assert.deepEqual(requests[4], { action: "export", taskIds: ["t1", "t2"], limit: 2, format: "markdown", includeEvents: false });
+  assert.deepEqual(requests[5], { action: "save", taskIds: ["t1", "t2"], limit: 2, format: "markdown", includeEvents: false });
+
+  ui.tab("threads");
+  assert.doesNotMatch(ui.markup, /id="cc-session-export-include-events"[^>]*\bchecked\b/);
+  assert.equal(ui.control("cc-session-export-include-events").checked, false);
+  await ui.clickData("data-export-session-md", "sess-1");
+  await ui.clickData("data-save-session-md", "sess-1");
+  assert.deepEqual(requests[6], { action: "export", taskIds: ["t1", "t2"], limit: 2, format: "markdown", includeEvents: false });
+  assert.deepEqual(requests[7], { action: "save", taskIds: ["t1", "t2"], limit: 2, format: "markdown", includeEvents: false });
+
+  ui.check("cc-session-export-include-events", true);
+  ui.tab("workers");
+  assert.match(ui.markup, /id="cc-export-include-events"[^>]*\bchecked\b/);
+  assert.equal(ui.control("cc-export-include-events").checked, true);
+  await ui.click("btn-save-transcript-md");
+  assert.deepEqual(requests[8], { action: "save", taskId: "t2", format: "markdown", includeEvents: true });
+
+  const threadsUi = mountConsole();
+  threadsUi.tab("threads");
+  threadsUi.snapshot({ tasks, sessions });
+  assert.match(threadsUi.markup, /id="cc-session-export-include-events"[^>]*\bchecked\b/);
+  assert.equal(threadsUi.control("cc-session-export-include-events").checked, true);
+});
+
+test("Console localizes EXPORT_TOO_LARGE and retries single saves without events", async () => {
+  const ui = mountTranscripts();
+  const requests = [];
+  let fail = true;
+  ui.bridge.exportTranscript = async (args) => {
+    requests.push(JSON.parse(JSON.stringify(args)));
+    if (fail) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: "Error: Export exceeds 16 MiB. Select fewer tasks or omit events." }],
+        structuredContent: {
+          code: "EXPORT_TOO_LARGE", action: "save", format: "markdown",
+          maxBytes: 16 * 1024 * 1024, includeEvents: args.includeEvents !== false,
+        },
+      };
+    }
+    return { structuredContent: { count: 1, filePath: "/exports/ok.md", bytes: 10 } };
+  };
+
+  await ui.click("btn-save-transcript-md");
+  assert.deepEqual(requests[0], { action: "save", taskId: "a", format: "markdown", includeEvents: true });
+  assert.match(ui.markup, /Export exceeds 16 MiB\. Select fewer tasks or retry without events\./);
+  assert.match(ui.markup, /data-retry-no-events="single"[^>]*>Retry without events</);
+  fail = false;
+  await ui.clickData("data-retry-no-events", "single");
+  assert.deepEqual(requests[1], { action: "save", taskId: "a", format: "markdown", includeEvents: false });
+  assert.doesNotMatch(ui.markup, /data-retry-no-events/);
+  assert.match(ui.markup, /Saved/);
+
+  fail = true;
+  ui.check("cc-export-include-events", false);
+  await ui.click("btn-save-transcript-md");
+  assert.deepEqual(requests[2], { action: "save", taskId: "a", format: "markdown", includeEvents: false });
+  assert.match(ui.markup, /Export exceeds 16 MiB\. Select fewer tasks\./);
+  assert.doesNotMatch(ui.markup, /data-retry-no-events/);
+
+  const fallbackUi = mountTranscripts();
+  fallbackUi.bridge.exportTranscript = async () => ({
+    isError: true,
+    content: [{ type: "text", text: "Error: Export exceeds 16 MiB. Select fewer tasks or omit events." }],
+  });
+  await fallbackUi.click("btn-save-transcript-json");
+  assert.match(fallbackUi.markup, /Export exceeds 16 MiB\. Select fewer tasks or retry without events\./);
+  assert.ok(fallbackUi.markup.includes('data-retry-no-events="single"'));
+
+  const zhUi = mountConsole({ locale: "zh-CN" });
+  zhUi.tab("workers");
+  zhUi.snapshot({ tasks: [{ taskId: "z", sourceTool: "codex_ask", promptSummary: "P", cwd: "/work" }], selectedTaskId: "z" });
+  const zhRequests = [];
+  let zhFail = true;
+  zhUi.bridge.exportTranscript = async (args) => {
+    zhRequests.push(JSON.parse(JSON.stringify(args)));
+    if (zhFail) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: "Error: Export exceeds 16 MiB. Select fewer tasks or omit events." }],
+        structuredContent: { code: "EXPORT_TOO_LARGE", action: "save", format: "markdown", maxBytes: 16 * 1024 * 1024 },
+      };
+    }
+    return { structuredContent: { count: 1, filePath: "/exports/zh.md", bytes: 5 } };
+  };
+  await zhUi.click("btn-save-transcript-md");
+  assert.match(zhUi.markup, /导出超过 16 MiB，请减少任务数或点击「不含事件重试」。/);
+  assert.match(zhUi.markup, /data-retry-no-events="single"[^>]*>不含事件重试</);
+  zhFail = false;
+  await zhUi.clickData("data-retry-no-events", "single");
+  assert.equal(zhRequests[1].includeEvents, false);
+  assert.doesNotMatch(zhUi.markup, /data-retry-no-events/);
+
+  zhFail = true;
+  zhUi.check("cc-export-include-events", false);
+  await zhUi.click("btn-save-transcript-md");
+  assert.match(zhUi.markup, /导出超过 16 MiB，请减少任务数后再试。/);
+  assert.doesNotMatch(zhUi.markup, /data-retry-no-events/);
+});
+
+test("Retry without events preserves exact batch, chain, and session task IDs", async () => {
+  const ui = mountTranscripts();
+  const requests = [];
+  let mode = "fail";
+  const tooLarge = {
+    isError: true,
+    content: [{ type: "text", text: "Error: Export exceeds 16 MiB. Select fewer tasks or omit events." }],
+    structuredContent: { code: "EXPORT_TOO_LARGE", action: "save", format: "markdown", maxBytes: 16 * 1024 * 1024 },
+  };
+  ui.bridge.exportTranscript = async (args) => {
+    requests.push(JSON.parse(JSON.stringify(args)));
+    if (mode === "fail") return tooLarge;
+    return { structuredContent: { count: args.taskIds ? args.taskIds.length : 1, filePath: "/exports/out.md", bytes: 9 } };
+  };
+  await ui.click("btn-save-filtered-md");
+  assert.deepEqual(requests[0], { action: "save", taskIds: ["a", "b"], limit: 2, format: "markdown", includeEvents: true });
+  ui.change("task-tool-filter", "codex_review");
+  assert.match(ui.markup, /data-retry-no-events="batch"/);
+  mode = "ok";
+  await ui.clickData("data-retry-no-events", "batch");
+  assert.deepEqual(requests[1], { action: "save", taskIds: ["a", "b"], limit: 2, format: "markdown", includeEvents: false });
+  assert.doesNotMatch(ui.markup, /data-retry-no-events="batch"/);
+
+  const chainUi = mountConsole();
+  chainUi.tab("workers");
+  chainUi.snapshot({
+    tasks: [
+      { taskId: "c1", cwd: "/work", createdAt: "2026-01-01T00:00:00Z" },
+      { taskId: "c2", parentTaskId: "c1", cwd: "/work", createdAt: "2026-01-02T00:00:00Z" },
+      { taskId: "c3", parentTaskId: "c2", cwd: "/work", createdAt: "2026-01-03T00:00:00Z" },
+    ],
+    selectedTaskId: "c3",
+  });
+  let chainMode = "fail";
+  const chainRequests = [];
+  chainUi.bridge.exportTranscript = async (args) => {
+    chainRequests.push(JSON.parse(JSON.stringify(args)));
+    if (chainMode === "fail") return tooLarge;
+    return { structuredContent: { count: args.taskIds.length, filePath: "/exports/chain.md", bytes: 12 } };
+  };
+  await chainUi.click("btn-save-chain-md");
+  assert.deepEqual(chainRequests[0], { action: "save", taskIds: ["c1", "c2", "c3"], limit: 3, format: "markdown", includeEvents: true });
+  chainUi.snapshot({
+    tasks: [
+      { taskId: "c0", cwd: "/work", createdAt: "2026-01-04T00:00:00Z" },
+      { taskId: "c3", parentTaskId: "c0", cwd: "/work", createdAt: "2026-01-05T00:00:00Z" },
+    ],
+    selectedTaskId: "c3",
+  });
+  assert.match(chainUi.markup, /data-retry-no-events="chain"/);
+  chainMode = "ok";
+  await chainUi.clickData("data-retry-no-events", "chain");
+  assert.deepEqual(chainRequests[1], { action: "save", taskIds: ["c1", "c2", "c3"], limit: 3, format: "markdown", includeEvents: false });
+  assert.doesNotMatch(chainUi.markup, /data-retry-no-events="chain"/);
+
+  const sessionUi = mountConsole();
+  sessionUi.tab("threads");
+  sessionUi.snapshot({
+    tasks: [
+      { taskId: "s1", sessionKey: "sess-x", cwd: "/work", createdAt: "2026-01-01T00:00:00Z" },
+      { taskId: "s2", sessionKey: "sess-x", cwd: "/work", createdAt: "2026-01-02T00:00:00Z" },
+    ],
+    sessions: [{ key: "sess-x", sessionKey: "sess-x", cwd: "/work", label: "X" }],
+  });
+  let sessionMode = "fail";
+  const sessionRequests = [];
+  sessionUi.bridge.exportTranscript = async (args) => {
+    sessionRequests.push(JSON.parse(JSON.stringify(args)));
+    if (sessionMode === "fail") return tooLarge;
+    return { structuredContent: { count: args.taskIds.length, filePath: "/exports/session.md", bytes: 15 } };
+  };
+  await sessionUi.clickData("data-save-session-md", "sess-x");
+  assert.deepEqual(sessionRequests[0], { action: "save", taskIds: ["s1", "s2"], limit: 2, format: "markdown", includeEvents: true });
+  sessionUi.snapshot({
+    tasks: [
+      { taskId: "s1", sessionKey: "sess-x", cwd: "/work", createdAt: "2026-01-01T00:00:00Z" },
+      { taskId: "s3", sessionKey: "sess-x", cwd: "/work", createdAt: "2026-01-03T00:00:00Z" },
+    ],
+    sessions: [{ key: "sess-x", sessionKey: "sess-x", cwd: "/work", label: "X" }],
+  });
+  assert.match(sessionUi.markup, /data-retry-no-events="session"/);
+  sessionMode = "ok";
+  await sessionUi.clickData("data-retry-no-events", "session");
+  assert.deepEqual(sessionRequests[1], { action: "save", taskIds: ["s1", "s2"], limit: 2, format: "markdown", includeEvents: false });
+  assert.doesNotMatch(sessionUi.markup, /data-retry-no-events="session"/);
+});
+
+test("Sidebar localizes EXPORT_TOO_LARGE and retries saves without events", async () => {
+  const task = { taskId: "sb_big", title: "Big", sourceTool: "codex_dispatch", promptSummary: "P", cwd: "/repo", invocationFiles: [] };
+  const snapshot = { tasks: [task], selectedTaskId: "sb_big", selectedTask: task };
+  const ui = mountSidebar();
+  ui.snapshot(snapshot);
+  const requests = [];
+  let phase = "fail";
+  ui.bridge.exportTranscript = async (args) => {
+    requests.push(JSON.parse(JSON.stringify(args)));
+    if (phase === "fail" || phase === "fail-no-events") {
+      return {
+        isError: true,
+        content: [{ type: "text", text: "Error: Export exceeds 16 MiB. Select fewer tasks or omit events." }],
+        structuredContent: {
+          code: "EXPORT_TOO_LARGE", action: "save", format: "markdown",
+          maxBytes: 16 * 1024 * 1024, includeEvents: phase === "fail",
+        },
+      };
+    }
+    return { structuredContent: { count: 1, filePath: "/exports/sb.md", bytes: 8 } };
+  };
+  await ui.click("sb-save-transcript-md");
+  assert.deepEqual(requests[0], { action: "save", taskId: "sb_big", format: "markdown" });
+  assert.match(ui.markup, /Export exceeds 16 MiB\. Select fewer tasks or retry without events\./);
+  assert.match(ui.markup, /id="sb-retry-no-events"[^>]*>Retry without events</);
+  phase = "fail-no-events";
+  await ui.click("sb-retry-no-events");
+  assert.deepEqual(requests[1], { action: "save", taskId: "sb_big", format: "markdown", includeEvents: false });
+  assert.match(ui.markup, /Export exceeds 16 MiB\. Select fewer tasks\./);
+  assert.doesNotMatch(ui.markup, /id="sb-retry-no-events"/);
+  phase = "ok";
+  await ui.click("sb-save-transcript-md");
+  assert.deepEqual(requests[2], { action: "save", taskId: "sb_big", format: "markdown" });
+  assert.match(ui.markup, /Saved/);
+  assert.doesNotMatch(ui.markup, /id="sb-retry-no-events"/);
+
+  const zhUi = mountSidebar();
+  zhUi.snapshot(snapshot);
+  zhUi.event({ type: "locale", locale: "zh-CN" });
+  zhUi.bridge.exportTranscript = async () => ({
+    isError: true,
+    content: [{ type: "text", text: "Error: Export exceeds 16 MiB. Select fewer tasks or omit events." }],
+    structuredContent: { code: "EXPORT_TOO_LARGE", maxBytes: 16 * 1024 * 1024 },
+  });
+  await zhUi.click("sb-save-transcript-md");
+  assert.match(zhUi.markup, /导出超过 16 MiB，请减少任务数或点击「不含事件重试」。/);
+  assert.match(zhUi.markup, /id="sb-retry-no-events"[^>]*>不含事件重试</);
+});
+
+test("EXPORT_TOO_LARGE message and retry label follow runtime language toggles", async () => {
+  const tooLarge = {
+    isError: true,
+    content: [{ type: "text", text: "Error: Export exceeds 16 MiB. Select fewer tasks or omit events." }],
+    structuredContent: {
+      code: "EXPORT_TOO_LARGE", action: "save", format: "markdown",
+      maxBytes: 16 * 1024 * 1024, includeEvents: true,
+    },
+  };
+
+  const consoleUi = mountTranscripts();
+  consoleUi.bridge.exportTranscript = async () => tooLarge;
+  await consoleUi.click("btn-save-transcript-md");
+  assert.match(consoleUi.markup, /Export exceeds 16 MiB\. Select fewer tasks or retry without events\./);
+  assert.match(consoleUi.markup, /data-retry-no-events="single"[^>]*>Retry without events</);
+  consoleUi.click("cc-lang");
+  assert.match(consoleUi.markup, /导出超过 16 MiB，请减少任务数或点击「不含事件重试」。/);
+  assert.match(consoleUi.markup, /data-retry-no-events="single"[^>]*>不含事件重试</);
+  assert.doesNotMatch(consoleUi.markup, /Retry without events/);
+  consoleUi.click("cc-lang");
+  assert.match(consoleUi.markup, /Export exceeds 16 MiB\. Select fewer tasks or retry without events\./);
+  assert.match(consoleUi.markup, /data-retry-no-events="single"[^>]*>Retry without events</);
+
+  const task = { taskId: "sb-lang", title: "Lang", sourceTool: "codex_dispatch", promptSummary: "P", cwd: "/repo" };
+  const sidebarUi = mountSidebar();
+  sidebarUi.snapshot({ tasks: [task], selectedTaskId: task.taskId, selectedTask: task });
+  sidebarUi.bridge.exportTranscript = async () => tooLarge;
+  await sidebarUi.click("sb-save-transcript-md");
+  assert.match(sidebarUi.markup, /Export exceeds 16 MiB\. Select fewer tasks or retry without events\./);
+  assert.match(sidebarUi.markup, /id="sb-retry-no-events"[^>]*>Retry without events</);
+  sidebarUi.click("cs-lang");
+  assert.match(sidebarUi.markup, /导出超过 16 MiB，请减少任务数或点击「不含事件重试」。/);
+  assert.match(sidebarUi.markup, /id="sb-retry-no-events"[^>]*>不含事件重试</);
+  assert.doesNotMatch(sidebarUi.markup, /Retry without events/);
+  sidebarUi.click("cs-lang");
+  assert.match(sidebarUi.markup, /Export exceeds 16 MiB\. Select fewer tasks or retry without events\./);
+  assert.match(sidebarUi.markup, /id="sb-retry-no-events"[^>]*>Retry without events</);
 });

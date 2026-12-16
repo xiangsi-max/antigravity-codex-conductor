@@ -26,6 +26,8 @@ const { SharedSessionStore } = require("../src/shared-session");
 const { TaskManager } = require("../src/task-manager");
 const { AppServerClient } = require("../src/app-server-client");
 const { ExternalProviderStore } = require("../src/external-providers");
+const { buildInvocationRecord, writeTaskInvocation } = require("../src/transcript-export");
+const { fitInspectTranscript } = require("../src/tool-handlers");
 
 const MOCK_CODEX = path.resolve(__dirname, "fixtures", "mock-codex.mjs");
 const SERVER_PATH = path.resolve(__dirname, "..", "src", "server.js");
@@ -98,6 +100,355 @@ async function withToolFixture(optionsOrFn, maybeFn) {
   }
 }
 
+test("CLI invocation sidecar, compact snapshot and gated transcript exports", async () => {
+  await withToolFixture(async ({ call, server, store, dataDir }) => {
+    await call("codex_set_collab_mode", { enabled: true });
+    const secret = "sk-proj-" + "X".repeat(32);
+    const run = await call("codex_dispatch", {
+      cwd: dataDir, prompt: "Check this " + secret, files: ["main.js"], syncWaitMs: 10000,
+    });
+    const { taskId } = run.structuredContent.task;
+    const record = JSON.parse(fs.readFileSync(path.join(store.getTaskDir(taskId), "invocation.json"), "utf8"));
+    assert.equal(record.rawPrompt, "Check this [REDACTED]");
+    assert.ok(record.assembledPrompt.includes(record.rawPrompt));
+    assert.equal(store.getTask(taskId).assembledPrompt, undefined);
+    const snap = (await call("codex_ui_snapshot", {})).structuredContent.selectedTask;
+    assert.equal(snap.sourceTool, "codex_dispatch");
+    assert.deepEqual(snap.invocationFiles, ["main.js"]);
+    assert.equal(snap.hasInvocationTranscript, true);
+    assert.equal(snap.rawPrompt, undefined);
+    await call("codex_set_collab_mode", { enabled: false });
+    const tool = "codex_ui_export_transcript";
+    assert.equal((await call(tool, { action: "inspect" })).isError, true);
+    const inspected = await call(tool, { action: "inspect", taskId });
+    assert.deepEqual(inspected.structuredContent.transcript.invocation, record);
+    const md = (await call(tool, { action: "export", query: "main.js", sourceTool: "codex_dispatch" })).structuredContent;
+    assert.deepEqual(md.taskIds, [taskId]);
+    assert.ok(md.content.includes(record.rawPrompt));
+    assert.ok(!md.content.includes(secret));
+    const json = await call(tool, { action: "export", format: "json", taskIds: [taskId], includeEvents: false, includeAssembledPrompt: false });
+    const [item] = JSON.parse(json.structuredContent.content).transcripts;
+    assert.equal(item.invocation.assembledPrompt, null);
+    assert.deepEqual(item.events, []);
+    assert.equal((await call(tool, { action: "save", taskId })).isError, true);
+    assert.ok(!fs.existsSync(path.join(dataDir, "exports")));
+    await server.handleMessage({ jsonrpc: "2.0", id: 99, method: "initialize", params: {
+      protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } },
+    } });
+    const saved = (await call(tool, { action: "save", taskId, format: "json" })).structuredContent;
+    assert.equal(saved.filePath, path.join(dataDir, "exports", saved.filename));
+    const content = fs.readFileSync(saved.filePath, "utf8");
+    assert.equal(saved.bytes, Buffer.byteLength(content));
+    assert.ok(!content.includes(secret));
+    assert.deepEqual(JSON.parse(content).transcripts[0].invocation, record);
+  });
+});
+
+test("oversized JSON export stays parseable and reports omitted tasks", async () => {
+  await withToolFixture(async ({ store, call }) => {
+    const taskIds = ["small", "large"];
+    for (const taskId of taskIds) store.putTask({ taskId, status: "completed", lastMessage: taskId === "small" ? "ok" : "x".repeat(530000) });
+    const result = await call("codex_ui_export_transcript", { action: "export", format: "json", taskIds });
+    const { content, truncated } = result.structuredContent;
+    assert.equal(truncated, true);
+    assert.ok(Buffer.byteLength(content) <= 512 * 1024);
+    assert.equal(JSON.parse(content).count, 1);
+  });
+});
+
+test("export enforces the 512 KiB budget on serialized structuredContent", async () => {
+  await withToolFixture(async ({ store, call }) => {
+    store.putTask({ taskId: "plain_ok", status: "completed", lastMessage: "a".repeat(250000) });
+    store.putTask({ taskId: "escaped_heavy", status: "completed", lastMessage: "\"\n".repeat(80000) });
+    const result = await call("codex_ui_export_transcript", {
+      action: "export", format: "markdown", taskIds: ["plain_ok", "escaped_heavy"],
+    });
+    const sc = result.structuredContent;
+    assert.equal(sc.truncated, true);
+    assert.equal(sc.count, 1);
+    assert.deepEqual(sc.taskIds, ["plain_ok"]);
+    assert.ok(Buffer.byteLength(JSON.stringify(sc)) <= 512 * 1024);
+    const hugeId = "x".repeat(300);
+    const rejected = await Promise.all([{ action: "export", taskId: hugeId }, { action: "export", taskIds: [hugeId] }].map(args => call("codex_ui_export_transcript", args)));
+    assert.ok(rejected.every(r => r.isError === true && r.structuredContent === undefined && Buffer.byteLength(JSON.stringify(r)) < 1024));
+  });
+});
+
+test("inspect enforces the 512 KiB budget and export reports only genuinely missing task IDs", async () => {
+  await withToolFixture(async ({ call, server, store }) => {
+    store.putTask({ taskId: "big_last", status: "completed", promptSummary: "big", lastMessage: "x".repeat(540000) });
+    const bigDir = store.getTaskDir("big_last");
+    fs.mkdirSync(bigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(bigDir, "events.jsonl"),
+      Array.from({ length: 100 }, () => JSON.stringify({ kind: "message", text: "e".repeat(4000) })).join("\n") + "\n"
+    );
+    const inspected = await call("codex_ui_export_transcript", { action: "inspect", taskId: "big_last" });
+    const inspectedContent = inspected.structuredContent;
+    assert.equal(inspectedContent.action, "inspect");
+    assert.equal(inspectedContent.truncated, true);
+    assert.equal(inspectedContent.transcript.eventsTruncated, true);
+    assert.ok(Buffer.byteLength(JSON.stringify(inspectedContent)) <= 512 * 1024);
+    assert.ok(inspectedContent.transcript.output.lastMessage.length < 540000);
+    assert.ok(inspectedContent.transcript.output.lastMessage.includes("[truncated]"));
+
+    store.putTask({ taskId: "big_assembled", status: "completed", promptSummary: "assembled", lastMessage: "ok" });
+    writeTaskInvocation(store.getTaskDir("big_assembled"), buildInvocationRecord({
+      sourceTool: "codex_dispatch",
+      rawPrompt: "\0".repeat(60000),
+      assembledPrompt: "\0".repeat(60000),
+    }), store.dataDir);
+    const assembled = await call("codex_ui_export_transcript", { action: "inspect", taskId: "big_assembled" });
+    assert.equal(assembled.structuredContent.truncated, true);
+    assert.equal(assembled.structuredContent.transcript.invocation.assembledPromptTruncated, true);
+    assert.ok(Buffer.byteLength(JSON.stringify(assembled.structuredContent)) <= 512 * 1024);
+
+    store.putTask({ taskId: "t_first", status: "completed", lastMessage: "first" });
+    store.putTask({ taskId: "t_second", status: "completed", lastMessage: "second" });
+    const limited = await call("codex_ui_export_transcript", {
+      action: "export", format: "json", taskIds: ["t_first", "t_second", "t_missing"], limit: 1,
+    });
+    assert.equal(limited.structuredContent.truncated, true);
+    assert.deepEqual(limited.structuredContent.missingTaskIds, ["t_missing"]);
+    assert.deepEqual(limited.structuredContent.taskIds, ["t_first"]);
+    assert.equal(limited.structuredContent.count, 1);
+
+    const sized = await call("codex_ui_export_transcript", {
+      action: "export", format: "json", taskIds: ["big_last", "t_missing"],
+    });
+    assert.equal(sized.structuredContent.truncated, true);
+    assert.deepEqual(sized.structuredContent.missingTaskIds, ["t_missing"]);
+    assert.equal(sized.structuredContent.count, 0);
+
+    await server.handleMessage({ jsonrpc: "2.0", id: 777, method: "initialize", params: {
+      protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } },
+    } });
+    const saved = await call("codex_ui_export_transcript", {
+      action: "save", format: "json", taskIds: ["t_first", "t_second", "t_missing"], limit: 1,
+    });
+    assert.equal(saved.isError, undefined);
+    assert.equal(saved.structuredContent.truncated, true);
+    assert.deepEqual(saved.structuredContent.missingTaskIds, ["t_missing"]);
+    assert.deepEqual(saved.structuredContent.taskIds, ["t_first"]);
+  });
+});
+
+test("inspect trims 800 reviewResult findings to stay within the 512 KiB structuredContent budget", async () => {
+  await withToolFixture(async ({ call, store }) => {
+    const findings = Array.from({ length: 800 }, (_, index) => ({
+      severity: "high",
+      file: `src/file-${index}.js`,
+      line: index + 1,
+      title: `Finding ${index}`,
+      detail: "d".repeat(700),
+      suggestion: "s".repeat(200),
+    }));
+    store.putTask({
+      taskId: "review_800",
+      status: "completed",
+      role: "reviewer",
+      kind: "review",
+      lastMessage: "done",
+      reviewResult: { verdict: "request_changes", summary: "many findings", findings },
+    });
+    const result = await call("codex_ui_export_transcript", { action: "inspect", taskId: "review_800" });
+    const inspected = result.structuredContent;
+    assert.equal(inspected.action, "inspect");
+    assert.equal(inspected.truncated, true);
+    assert.ok(Buffer.byteLength(JSON.stringify(inspected)) <= 512 * 1024);
+    assert.equal(inspected.transcript.output.reviewResult.findingsTruncated, true);
+    assert.equal(inspected.transcript.output.reviewResult.totalFindings, 800);
+    assert.deepEqual(inspected.transcript.output.reviewResult.findings, []);
+  });
+});
+
+test("inspect preserves benign identifiers while redacting short and compound secret assignments", async () => {
+  await withToolFixture(async ({ call, store }) => {
+    store.putTask({
+      taskId: "task-1234567890123456",
+      title: "risk-assessment-report mask-configuration-file",
+      status: "completed",
+      promptSummary: "DB_PASSWORD=abc123 AWS_SECRET_ACCESS_KEY=abcdefghijklmnop",
+      invocationFiles: ["mask-configuration-file"],
+    });
+    const result = await call("codex_ui_export_transcript", { action: "inspect", taskId: "task-1234567890123456" });
+    const transcript = result.structuredContent.transcript;
+    const serialized = JSON.stringify(transcript);
+    assert.equal(transcript.taskId, "task-1234567890123456");
+    assert.equal(transcript.title, "risk-assessment-report mask-configuration-file");
+    assert.deepEqual(transcript.invocation.files, ["mask-configuration-file"]);
+    assert.ok(transcript.invocation.rawPrompt.includes("DB_PASSWORD=[REDACTED]"));
+    assert.ok(transcript.invocation.rawPrompt.includes("AWS_SECRET_ACCESS_KEY=[REDACTED]"));
+    assert.ok(!serialized.includes("abc123"));
+    assert.ok(!serialized.includes("abcdefghijklmnop"));
+  });
+});
+
+test("fitInspectTranscript safely falls back for cyclic, deeply nested and BigInt transcripts", () => {
+  const cyclic = { taskId: "cyclic", status: "completed", sourceTool: "codex_dispatch", usage: {} };
+  cyclic.usage.self = cyclic;
+  const deep = { taskId: "deep", status: "completed", sourceTool: "codex_dispatch", extra: {} };
+  let cursor = deep.extra;
+  for (let i = 0; i < 20000; i++) {
+    cursor.next = {};
+    cursor = cursor.next;
+  }
+  cursor.leaf = "x".repeat(600000);
+  const bigint = { taskId: "bigint", status: "completed", sourceTool: "codex_dispatch", usage: { tokenCount: 42n } };
+  for (const input of [cyclic, deep, bigint]) {
+    const fitted = fitInspectTranscript("inspect", input);
+    const encoded = JSON.stringify({ action: "inspect", transcript: fitted.transcript, truncated: fitted.truncated });
+    assert.equal(fitted.truncated, true, input.taskId);
+    assert.equal(fitted.transcript.taskId, input.taskId, input.taskId);
+    assert.ok(Buffer.byteLength(encoded) <= 512 * 1024, input.taskId);
+  }
+});
+
+test("fitInspectTranscript preserves full production taskId and title for cyclic oversized transcripts", () => {
+  const taskId = "cdx_20261216000000_abcdef";
+  const title = "Production-length task title for cyclic inspect fallback";
+  const input = {
+    taskId, title, status: "completed", sourceTool: "codex_dispatch",
+    createdAt: "2026-12-16T00:00:00.000Z", role: "implementer", model: "gpt-5.3-codex",
+    cwd: "/workspace", sessionKey: "session-key", codexThreadId: "thread_123",
+    parentTaskId: "cdx_20261215000000_parent",
+    output: { lastMessage: "x".repeat(600000), error: null, reviewResult: null },
+    events: [], usage: {},
+  };
+  input.usage.self = input;
+  const fitted = fitInspectTranscript("inspect", input);
+  assert.equal(fitted.truncated, true);
+  assert.equal(fitted.transcript.taskId, taskId);
+  assert.equal(fitted.transcript.title, title);
+  assert.equal(fitted.transcript.codexThreadId, "thread_123");
+  assert.equal(fitted.transcript.parentTaskId, "cdx_20261215000000_parent");
+  const encoded = JSON.stringify({ action: "inspect", transcript: fitted.transcript, truncated: fitted.truncated });
+  assert.ok(Buffer.byteLength(encoded) <= 512 * 1024);
+});
+
+test("fitInspectTranscript keeps pristine metadata and output.error in minimal fallback", () => {
+  const taskId = "cdx_20261216000000_meta";
+  const title = "T".repeat(300);
+  const cwd = "/" + "c".repeat(600);
+  const provider = "P".repeat(250);
+  const outputError = "E".repeat(400);
+  const makeInput = () => {
+    const input = {
+      taskId, title, status: "failed-with-details", phase: "phase-long-running-name",
+      sourceTool: "codex_dispatch", role: "implementer-with-context", model: "gpt-5.3-codex-extended",
+      provider, sandbox: "workspace-write-sandbox", reasoningEffort: "extra-high-reasoning", cwd,
+      sessionKey: "session-key-1234567890", codexThreadId: "thread_metadata_extended",
+      parentTaskId: "cdx_20261215000000_parent", createdAt: "2026-12-16T00:00:00.000Z",
+      startedAt: "2026-12-16T00:00:01.000Z", completedAt: "2026-12-16T00:00:02.000Z", durationMs: 1234,
+      output: { lastMessage: "x".repeat(600000), error: outputError, reviewResult: null },
+      events: [], usage: {},
+    };
+    input.usage.self = input;
+    return input;
+  };
+  const input = makeInput();
+  const fitted = fitInspectTranscript("inspect", input);
+  assert.equal(fitted.truncated, true);
+  assert.equal(fitted.transcript.taskId, taskId);
+  assert.equal(fitted.transcript.title, title);
+  assert.equal(fitted.transcript.status, "failed-with-details");
+  assert.equal(fitted.transcript.phase, "phase-long-running-name");
+  assert.equal(fitted.transcript.role, "implementer-with-context");
+  assert.equal(fitted.transcript.model, "gpt-5.3-codex-extended");
+  assert.equal(fitted.transcript.provider, provider);
+  assert.equal(fitted.transcript.sandbox, "workspace-write-sandbox");
+  assert.equal(fitted.transcript.reasoningEffort, "extra-high-reasoning");
+  assert.equal(fitted.transcript.cwd, cwd);
+  assert.equal(fitted.transcript.sessionKey, "session-key-1234567890");
+  assert.equal(fitted.transcript.codexThreadId, "thread_metadata_extended");
+  assert.equal(fitted.transcript.parentTaskId, "cdx_20261215000000_parent");
+  assert.equal(fitted.transcript.startedAt, "2026-12-16T00:00:01.000Z");
+  assert.equal(fitted.transcript.completedAt, "2026-12-16T00:00:02.000Z");
+  assert.equal(fitted.transcript.durationMs, 1234);
+  assert.equal(fitted.transcript.output.error, outputError);
+
+  const tight = fitInspectTranscript("inspect", makeInput(), 2048);
+  const encoded = JSON.stringify({ action: "inspect", transcript: tight.transcript, truncated: tight.truncated });
+  assert.ok(Buffer.byteLength(encoded) <= 2048);
+  assert.equal(tight.transcript.taskId, taskId);
+});
+
+test("save with zero matching tasks returns an error without writing an export file", async () => {
+  await withToolFixture(async ({ call, server, store, dataDir }) => {
+    store.putTask({ taskId: "existing", status: "completed", lastMessage: "ok" });
+    await server.handleMessage({ jsonrpc: "2.0", id: 900, method: "initialize", params: {
+      protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } },
+    } });
+    const exportsDir = path.join(dataDir, "exports");
+    const missing = await call("codex_ui_export_transcript", {
+      action: "save", taskIds: ["missing_one", "missing_two"],
+    });
+    assert.equal(missing.isError, true);
+    assert.match(missing.content[0].text, /No matching tasks to save/);
+    assert.match(missing.content[0].text, /missing_one/);
+    assert.match(missing.content[0].text, /missing_two/);
+    const noMatch = await call("codex_ui_export_transcript", { action: "save", query: "does-not-match-anything" });
+    assert.equal(noMatch.isError, true);
+    assert.match(noMatch.content[0].text, /No matching tasks to save/);
+    assert.equal(fs.existsSync(exportsDir), false);
+  });
+});
+
+test("save accepts transcripts larger than 2 MiB within the 16 MiB cap", async () => {
+  await withToolFixture(async ({ call, server, store, dataDir }) => {
+    await server.handleMessage({ jsonrpc: "2.0", id: 901, method: "initialize", params: {
+      protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } },
+    } });
+    store.putTask({
+      taskId: "large_ok",
+      status: "completed",
+      lastMessage: "a".repeat(Math.ceil(2.5 * 1024 * 1024)),
+    });
+    const saved = await call("codex_ui_export_transcript", {
+      action: "save", taskId: "large_ok", format: "markdown", includeEvents: false,
+    });
+    assert.equal(saved.isError, undefined);
+    const sc = saved.structuredContent;
+    assert.equal(sc.filePath, path.join(dataDir, "exports", sc.filename));
+    assert.equal(sc.bytes, Buffer.byteLength(fs.readFileSync(sc.filePath, "utf8")));
+    assert.ok(sc.bytes > 2 * 1024 * 1024);
+  });
+});
+
+test("save over 16 MiB returns structured EXPORT_TOO_LARGE and writes no export file", async () => {
+  await withToolFixture(async ({ call, server, store, dataDir }) => {
+    await server.handleMessage({ jsonrpc: "2.0", id: 902, method: "initialize", params: {
+      protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } },
+    } });
+    store.putTask({
+      taskId: "over_cap",
+      status: "completed",
+      lastMessage: "b".repeat(16 * 1024 * 1024 + 1024),
+    });
+    const result = await call("codex_ui_export_transcript", {
+      action: "save", taskIds: ["over_cap", "missing_id"], format: "markdown",
+    });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /Export exceeds 16 MiB\. Select fewer tasks or omit events\./);
+    assert.equal(result.structuredContent.code, "EXPORT_TOO_LARGE");
+    assert.equal(result.structuredContent.action, "save");
+    assert.equal(result.structuredContent.format, "markdown");
+    assert.equal(result.structuredContent.maxBytes, 16 * 1024 * 1024);
+    assert.equal(result.structuredContent.includeEvents, true);
+    assert.deepEqual(result.structuredContent.missingTaskIds, ["missing_id"]);
+    assert.equal(fs.existsSync(path.join(dataDir, "exports")), false);
+  });
+});
+
+test("invocation write failure leaves compact metadata available", () => {
+  const manager = Object.create(TaskManager.prototype);
+  manager.store = { getTaskDir() { throw new Error("ENOSPC"); } };
+  const task = { taskId: "failed_sidecar" };
+  manager._captureInvocation(task, { files: [" main.js "] }, "codex_dispatch", "prompt");
+  assert.equal(task.hasInvocationTranscript, false);
+  assert.deepEqual(task.invocationFiles, ["main.js"]);
+});
+
 test("isAppOnlyTool / isExposeAllEnabled helpers", () => {
   assert.equal(isAppOnlyTool({ _meta: { ui: { visibility: ["app"] } } }), true);
   assert.equal(isAppOnlyTool({ _meta: { ui: { visibility: ["app", "model"] } } }), false);
@@ -142,11 +493,11 @@ test("codex_doctor honors explicit auth.configured=false over global login flags
 test("tools/list filters app-only tools by client capability", async () => {
   const uiInit = { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } } };
   const plainInit = { protocolVersion: "2025-11-25", capabilities: {} };
-  // UI client -> 35
+  // UI client -> 36
   await withToolFixture(async ({ server }) => {
     await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: uiInit });
     const { result } = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(result.tools.length, 35);
+    assert.equal(result.tools.length, 36);
   });
   // Non-UI client -> 19, filtered set == app-only set
   await withToolFixture(async ({ server }) => {
@@ -159,16 +510,17 @@ test("tools/list filters app-only tools by client capability", async () => {
     const listedNames = new Set(listed.map((t) => t.name));
     const hidden = all.filter((t) => !listedNames.has(t.name)).map((t) => t.name).sort();
     assert.deepEqual(hidden, all.filter(isAppOnlyTool).map((t) => t.name).sort());
-    assert.equal(hidden.length, 16);
+    assert.equal(hidden.length, 17);
+    assert.ok(hidden.includes("codex_ui_export_transcript"));
     // tools/call is not filtered
     const call = await server.handleMessage({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "codex_ui_snapshot", arguments: {} } });
     assert.ok(!(call.error && /Unknown tool/.test(call.error.message)));
   });
-  // Non-UI + exposeAll env -> 35
+  // Non-UI + exposeAll env -> 36
   await withToolFixture({ env: { CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS: "1" } }, async ({ server }) => {
     await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: plainInit });
     const { result } = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(result.tools.length, 35);
+    assert.equal(result.tools.length, 36);
   });
   // No initialize -> treated as non-UI -> 19
   await withToolFixture({ env: {} }, async ({ server }) => {
@@ -194,7 +546,7 @@ test("DSH current MCP protocol request negotiates the supported fallback and cor
   });
 });
 
-test("tools/list preserves invariants (35 tools, 199 params, exact openWorld/destructive sets, TDQS sections) and matches readable tool-schema snapshot", async () => {
+test("tools/list preserves invariants (36 tools, 208 params, exact openWorld/destructive sets, TDQS sections) and matches readable tool-schema snapshot", async () => {
   await withToolFixture(async ({ server }) => {
     await server.handleMessage({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } } } });
     const { result: { tools } } = await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" });
@@ -213,11 +565,11 @@ test("tools/list preserves invariants (35 tools, 199 params, exact openWorld/des
       "codex_ui_clear_telemetry", "codex_ui_dsh_setup", "codex_ui_providers", "codex_ui_rework", "codex_ui_session", "codex_ui_threads",
     ];
 
-    assert.equal(tools.length, 35);
-    assert.equal(tools.flatMap((tool) => Object.keys(tool.inputSchema.properties)).length, 199);
+    assert.equal(tools.length, 36);
+    assert.equal(tools.flatMap((tool) => Object.keys(tool.inputSchema.properties)).length, 208);
     assert.deepEqual(tools.filter((tool) => tool.annotations.openWorldHint).map((t) => t.name).sort(), expectedOpenWorld);
     assert.deepEqual(tools.filter((tool) => tool.annotations.destructiveHint).map((t) => t.name).sort(), expectedDestructive);
-    assert.equal(tools.filter((tool) => tool.annotations.title).length, 35);
+    assert.equal(tools.filter((tool) => tool.annotations.title).length, 36);
 
     /** @type {Record<string, Record<string, any>>} */
     const actualSnapshot = {};
@@ -349,16 +701,25 @@ test("MCP server supports codex_rework, codex_ui_rework, serviceTier validation/
     });
     const rw1 = await call("codex_rework", { taskId: "t_done", reviewTaskId: "t_rev", serviceTier: "fast", syncWaitMs: 10000 });
     assert.equal(rw1.isError, undefined);
+    assert.equal(rw1.structuredContent.task.sourceTool, "codex_rework");
     assert.equal(rw1.structuredContent.task.reworkRound, 1);
     assert.equal(rw1.structuredContent.task.reworkRootTaskId, "t_done");
     assert.equal(rw1.structuredContent.task.serviceTier, "priority");
     assert.ok(workerArgs.at(-1).includes('service_tier="priority"'));
     assert.equal(rw1.structuredContent.task.reworkHistory.length, 1);
+    const rw1Invocation = JSON.parse(
+      fs.readFileSync(path.join(store.getTaskDir(rw1.structuredContent.task.taskId), "invocation.json"), "utf8")
+    );
+    assert.ok(rw1Invocation.rawPrompt.includes("Null deref"));
+    assert.equal(rw1Invocation.feedback, rw1Invocation.rawPrompt);
+    assert.equal(rw1Invocation.args.reviewTaskId, "t_rev");
+    assert.equal(rw1Invocation.args.findings[0].title, "Null deref");
 
     // Rework round 2 via app-only codex_ui_rework
     const rw2 = await call("codex_ui_rework", { taskId: rw1.structuredContent.task.taskId, feedback: "Add regression test" });
     assert.equal(rw2.isError, undefined);
     assert.equal(rw2.content[0].text, "rework_dispatched");
+    assert.equal(rw2.structuredContent.selectedTask.sourceTool, "codex_ui_rework");
     assert.equal(rw2.structuredContent.selectedTask.reworkRound, 2);
     assert.equal(rw2.structuredContent.selectedTask.reworkRootTaskId, "t_done");
     assert.equal(rw2.structuredContent.selectedTask.reworkHistory.length, 2);
@@ -766,7 +1127,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       "codex_sync_context", "codex_open_status", "codex_open_console", "codex_ui_snapshot",
       "codex_ui_cancel_task", "codex_ui_clear_finished", "codex_ui_set_provider", "codex_ui_set_collab_mode",
       "codex_ui_update_settings", "codex_ui_check_updates", "codex_ui_clear_telemetry", "codex_ui_quota", "codex_ui_models",
-      "codex_ui_providers", "codex_ui_threads", "codex_ui_set_model", "codex_ui_rework", "codex_ui_session", "codex_ui_dsh_setup",
+      "codex_ui_providers", "codex_ui_threads", "codex_ui_set_model", "codex_ui_rework", "codex_ui_session", "codex_ui_dsh_setup", "codex_ui_export_transcript",
     ];
     const networked = new Set([
       "codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review", "codex_rework",
@@ -783,6 +1144,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
       "codex_ui_check_updates", "codex_ui_quota", "codex_ui_models",
     ]);
     const nonIdempotent = new Set([
+      "codex_ui_export_transcript",
       "codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review", "codex_rework",
       "codex_manage_threads", "codex_sync_context", "codex_ui_dsh_setup", "codex_ui_providers", "codex_ui_threads",
       "codex_ui_rework", "codex_ui_session",
@@ -807,7 +1169,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
         parameterCount++;
       }
     }
-    assert.equal(parameterCount, 199);
+    assert.equal(parameterCount, 208);
     const properties = (name) => tools.find((tool) => tool.name === name).inputSchema.properties;
     for (const name of ["codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review", "codex_rework"]) {
       assert.equal(properties(name).reasoningEffort.type, "string", name);
@@ -835,7 +1197,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
     try {
       await localServer.handleMessage({ jsonrpc: "2.0", id: 3, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } } } });
       const localList = await localServer.handleMessage({ jsonrpc: "2.0", id: 4, method: "tools/list" });
-      assert.equal(localList.result.tools.length, 35);
+      assert.equal(localList.result.tools.length, 36);
       for (const tool of localList.result.tools) {
         assert.equal(tool.annotations.openWorldHint, false, tool.name);
       }

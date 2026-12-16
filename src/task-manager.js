@@ -1,6 +1,8 @@
 // @ts-check
 "use strict";
 
+const { buildInvocationRecord, writeTaskInvocation, redactTranscriptText } = require("./transcript-export");
+
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
@@ -65,6 +67,10 @@ const MIN_WAIT_MS = 500;
 const MAX_WAIT_MS = 120000;
 const MAX_SYNC_WAIT_MS = 150000;
 const DEFAULT_IDLE_TIMEOUT_MS = 300000;
+
+function redactTruncatedText(value, limit) {
+  return truncateText(redactTranscriptText(value), limit);
+}
 
 /**
  * Run a short git command without throwing.
@@ -787,6 +793,30 @@ class TaskManager extends EventEmitter {
     return this.maybeSyncWait(task, syncWaitMs);
   }
 
+  _captureInvocation(task, args, sourceTool, assembledPrompt, reviewScope = null) {
+    task.sourceTool = sourceTool;
+    task.hasInvocationTranscript = false;
+    try {
+      const safeArgs = args && typeof args === "object" ? args : {};
+      const rawPrompt = task.kind === "rework"
+        ? (safeArgs.rawPrompt ?? safeArgs.feedback ?? safeArgs.prompt)
+        : safeArgs.prompt;
+      const feedback = task.kind === "rework" ? (safeArgs.feedback ?? rawPrompt) : safeArgs.feedback;
+      const record = buildInvocationRecord({
+        ...task, assembledPrompt, reviewScope, args: safeArgs,
+        rawPrompt,
+        files: safeArgs.files, acceptanceCriteria: safeArgs.acceptanceCriteria, feedback,
+        extraContext: safeArgs.extraContext, reuseSession: safeArgs.reuseSession,
+        args: safeArgs,
+      });
+      if (record.files.length) task.invocationFiles = record.files.slice(0, 12);
+      writeTaskInvocation(this.store.getTaskDir(task.taskId), record, this.store.dataDir);
+      task.hasInvocationTranscript = true;
+    } catch {
+      // Sidecar storage is best effort. Keep the task runnable and its summary available.
+    }
+  }
+
   _collectReadOnlyFileContext(cwd, files) {
     if (!Array.isArray(files) || files.length === 0) return "";
     const MAX_TOTAL_BYTES = 64 * 1024;
@@ -921,7 +951,7 @@ class TaskManager extends EventEmitter {
       role: roleCfg.role,
       roleLabel: `${roleCfg.roleLabel} (${route.provider.name})`,
       title: args.title || `Ask ${route.provider.name}: ${truncateText(args.prompt, 56)}`,
-      promptSummary: truncateText(args.prompt, 300),
+      promptSummary: redactTruncatedText(args.prompt, 300),
       cwd,
       sandbox: "read-only",
       autoApprove: false,
@@ -981,6 +1011,7 @@ class TaskManager extends EventEmitter {
         }
         task.eventsCount += 1;
         task.recentEvents.push(startEvt);
+        this._captureInvocation(task, args, "codex_ask", userPrompt);
         this._safePersistTask(task);
         if (tierInfo.degraded && tierInfo.warning) {
           this._safeAppendEvent(taskId, task.recentEvents[0]);
@@ -1237,12 +1268,14 @@ class TaskManager extends EventEmitter {
     }
 
     return this._spawnTask({
+      invocationArgs: args,
+      sourceTool: args._askTier ? "codex_ask" : "codex_dispatch",
       taskId,
       kind: ctxPrep.autoResumeThreadId ? "resume" : "exec",
       role: roleCfg.role,
       roleLabel: roleCfg.roleLabel,
       title: args.title || truncateText(args.prompt, 72),
-      promptSummary: truncateText(args.prompt, 300),
+      promptSummary: redactTruncatedText(args.prompt, 300),
       cwd,
       sandbox: roleCfg.sandbox,
       autoApprove: roleCfg.autoApprove,
@@ -1337,12 +1370,14 @@ class TaskManager extends EventEmitter {
     cliArgs.push(threadId, "-");
 
     return this._spawnTask({
+      invocationArgs: args,
+      sourceTool: "codex_resume",
       taskId,
       kind: "resume",
       role: parentTask?.role || "implementer",
       roleLabel: parentTask?.roleLabel || "Thread Resume",
       title: args.title || `Resume: ${truncateText(args.prompt, 64)}`,
-      promptSummary: truncateText(args.prompt, 300),
+      promptSummary: redactTruncatedText(args.prompt, 300),
       cwd,
       sandbox: parentTask?.sandbox || "workspace-write",
       autoApprove: Boolean(parentTask?.autoApprove),
@@ -1428,12 +1463,14 @@ class TaskManager extends EventEmitter {
     cliArgs.push(threadId, "-");
 
     return this._spawnTask({
+      invocationArgs: args,
+      sourceTool: "codex_fork",
       taskId,
       kind: "fork",
       role: parentTask?.role || "second_opinion",
       roleLabel: "Thread Fork",
       title: args.title || `Fork: ${truncateText(args.prompt, 64)}`,
-      promptSummary: truncateText(args.prompt, 300),
+      promptSummary: redactTruncatedText(args.prompt, 300),
       cwd,
       sandbox: parentTask?.sandbox || "workspace-write",
       autoApprove: Boolean(parentTask?.autoApprove),
@@ -1468,6 +1505,7 @@ class TaskManager extends EventEmitter {
    */
   async review(args = {}) {
     const mode = args.mode || "structured";
+    if (args.prompt == null && args.customInstructions != null) args = { ...args, prompt: args.customInstructions };
     const customPrompt = String(args.prompt || "").trim();
     if (mode !== "structured" && customPrompt) {
       throw new Error(`Native review mode '${mode}' cannot accept custom review criteria. Use mode='structured' with the same prompt and scope (baseBranch or commitSha when applicable).`);
@@ -1542,12 +1580,15 @@ class TaskManager extends EventEmitter {
 
       try {
         return await this._spawnTask({
+          invocationArgs: args,
+          sourceTool: "codex_review",
+          reviewScope: diffPayload.scope,
           taskId,
           kind: "review",
           role: "reviewer",
           roleLabel: "Structured Review",
           title: args.title || "Structured Cross-Model Review",
-          promptSummary: truncateText(args.prompt || `Structured review (${diffPayload.scope})`, 300),
+          promptSummary: redactTruncatedText(args.prompt || `Structured review (${diffPayload.scope})`, 300),
           cwd,
           sandbox: "read-only",
           autoApprove: false,
@@ -1621,6 +1662,9 @@ class TaskManager extends EventEmitter {
     if (effectiveEphemeralNative) cliArgs.push("--ephemeral");
 
     return this._spawnTask({
+      invocationArgs: args,
+      sourceTool: "codex_review",
+      reviewScope: mode === "base" ? "base:" + args.baseBranch : mode === "commit" ? "commit:" + args.commitSha : "uncommitted",
       taskId,
       kind: "review",
       role: "reviewer",
@@ -1864,12 +1908,20 @@ class TaskManager extends EventEmitter {
       let spawned;
       try {
         spawned = await this._spawnTask({
+          invocationArgs: {
+            ...args,
+            rawPrompt: rawReworkFeedback,
+            feedback: rawReworkFeedback,
+            findings: normalizedFindings,
+            reviewTaskId: reviewTaskId || undefined,
+          },
+          sourceTool: args.sourceTool === "codex_ui_rework" ? "codex_ui_rework" : "codex_rework",
           taskId: taskIdNew,
           kind: "rework",
           role: freshSource.role || "implementer",
           roleLabel: `Rework #${reworkRound}`,
           title: args.title || `Rework #${reworkRound}: ${truncateText(rootTitle, 56)}`,
-          promptSummary: truncateText(storedFeedback || `Rework #${reworkRound}`, 300),
+          promptSummary: redactTruncatedText(storedFeedback || `Rework #${reworkRound}`, 300),
           cwd,
           sandbox: reworkSandbox,
           autoApprove: Boolean(freshSource.autoApprove),
@@ -2077,6 +2129,7 @@ class TaskManager extends EventEmitter {
         error: null,
       };
 
+      this._captureInvocation(task, cfg.invocationArgs, cfg.sourceTool, cfg.stdinText, cfg.reviewScope);
       if (cfg.serviceTierWarning) {
         const warningEvent = { ts: nowIso, kind: "warning", text: cfg.serviceTierWarning };
         task.eventsCount += 1;
@@ -2122,6 +2175,9 @@ class TaskManager extends EventEmitter {
           this.store._dirtyTaskIds?.delete?.(cfg.taskId);
           this.store._persistedStatus?.delete?.(cfg.taskId);
         }
+        try {
+          fs.rmSync(this.store.getTaskDir(cfg.taskId), { recursive: true, force: true });
+        } catch {}
       },
       getTask: () => this.store.getTask(cfg.taskId),
       acquireExternalLock:

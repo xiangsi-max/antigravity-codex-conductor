@@ -94,6 +94,8 @@
     try {
       const timeoutMs = opts && typeof opts.timeoutMs === "number" ? opts.timeoutMs : 15000;
       const res = await rpcRequest("tools/call", { name, arguments: args || {} }, timeoutMs);
+      // Keep the MCP envelope for transcript errors and structured results.
+      if (name === "codex_ui_export_transcript") return res;
       return res && res.structuredContent ? res.structuredContent : res;
     } finally {
       inFlight = Math.max(0, inFlight - 1);
@@ -218,16 +220,25 @@
   function toFileUri(filePath, cwd) {
     let abs = String(filePath || "").trim();
     if (!abs) return "";
-    if (!abs.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(abs) && cwd) {
+    const isUnc = /^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/.test(abs);
+    if (!isUnc && !abs.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(abs) && cwd) {
       const sep = cwd.includes("\\") ? "\\" : "/";
       abs = cwd.replace(/[\\/]+$/, "") + sep + abs.replace(/^[\\/]+/, "");
     }
+    const encodePath = path => path.split("/").map(encodeURIComponent).join("/");
+    const uncMatch = abs.match(/^(?:\\\\|\/\/)([^\\/]+)[\\/]([^\\/]+)(.*)$/);
+    if (uncMatch) {
+      const host = encodeURIComponent(uncMatch[1]);
+      const share = encodeURIComponent(uncMatch[2]);
+      const rest = uncMatch[3].replace(/\\/g, "/").split("/").filter(Boolean).map(encodeURIComponent).join("/");
+      return `file://${host}/${share}${rest ? "/" + rest : ""}`;
+    }
     const normalized = abs.replace(/\\/g, "/");
     if (/^[A-Za-z]:\//.test(normalized)) {
-      return "file:///" + encodeURI(normalized);
+      return "file:///" + normalized.slice(0, 2) + encodePath(normalized.slice(2));
     }
     if (normalized.startsWith("/")) {
-      return "file://" + encodeURI(normalized);
+      return "file://" + encodePath(normalized);
     }
     return "";
   }
@@ -320,6 +331,13 @@
       }
       return sc;
     },
+    async exportTranscript(args) {
+      const res = await callServerTool("codex_ui_export_transcript", args, { timeoutMs: 30000 });
+      if (res && !res.isError && res.structuredContent && args.action === "inspect") {
+        emit({ type: "transcript", data: res.structuredContent });
+      }
+      return res;
+    },
     async manageSession(args) {
       const sc = await callServerTool("codex_ui_session", args || { action: "list" });
       if (sc) emit({ type: "snapshot", data: sc });
@@ -384,7 +402,7 @@
       if (!hostCapabilities || !hostCapabilities.openLinks) return false;
       try {
         const res = await rpcRequest("ui/open-link", { url: safeUrl });
-        return !(res && res.isError);
+        return res !== false && !res?.isError && !res?.error;
       } catch {
         return false;
       }
@@ -397,7 +415,7 @@
           tabType: "fileView",
           uri,
         });
-        return !(res && res.isError);
+        return res !== false && !res?.isError && !res?.error;
       } catch {
         return false;
       }

@@ -57,6 +57,25 @@
       cancel: "Cancel",
       send: "Send to Chat",
       clear: "Clear",
+      sourceTool: "Source Tool",
+      invocationPrompt: "Invocation Prompt",
+      invocationFiles: "{n} files",
+      copyTranscript: "Copy MD",
+      saveTranscript: "Save MD",
+      openExport: "Open",
+      exportPending: "Exporting…",
+      exportBusy: "Server busy. Try again.",
+      exportError: "Transcript request failed",
+      exportEmpty: "No tasks matched this export.",
+      missingTasks: "{n} task(s) missing/omitted",
+      exportSaved: "Saved",
+      exportBytes: "bytes",
+      exportManual: "Clipboard unavailable. Press Ctrl+C to copy.",
+      exportShort: "Content truncated.",
+      exportOpenFailed: "Could not open exported file",
+      exportTooLarge: "Export exceeds {limit} MiB. Select fewer tasks or retry without events.",
+      exportTooLargeNoEvents: "Export exceeds {limit} MiB. Select fewer tasks.",
+      retryWithoutEvents: "Retry without events",
       offlineBanner: "Local provider \"{provider}\" (127.0.0.1:{port}) is offline.",
     },
     zh: {
@@ -113,6 +132,25 @@
       cancel: "终止",
       send: "发到对话",
       clear: "清理",
+      sourceTool: "调用工具",
+      invocationPrompt: "调用提示词",
+      invocationFiles: "{n} 文件",
+      copyTranscript: "复制 MD",
+      saveTranscript: "保存 MD",
+      openExport: "打开",
+      exportPending: "正在导出…",
+      exportBusy: "服务繁忙，请重试。",
+      exportError: "会话请求失败",
+      exportEmpty: "没有可导出的匹配任务。",
+      missingTasks: "缺失 {n} 条任务",
+      exportSaved: "已保存",
+      exportBytes: "字节",
+      exportManual: "剪贴板不可用，请按 Ctrl+C 复制。",
+      exportShort: "内容已截断。",
+      exportOpenFailed: "无法打开导出的文件",
+      exportTooLarge: "导出超过 {limit} MiB，请减少任务数或点击「不含事件重试」。",
+      exportTooLargeNoEvents: "导出超过 {limit} MiB，请减少任务数后再试。",
+      retryWithoutEvents: "不含事件重试",
       offlineBanner: "本地通道 \"{provider}\" (127.0.0.1:{port}) 未启动。",
     },
   };
@@ -125,11 +163,14 @@
   let selectedTaskId = "";
   let capabilities = {};
   let copiedId = "";
+  let clipboardSeq = 0;
   let lastKnownProvider = null;
   let tierSaveError = "";
   let checkingUpdates = false;
   let updateCheckNotice = "";
   let updateCheckFailed = false;
+  let sidebarExportStatus = null;
+  let sidebarExportReqId = 0;
   const PERSISTABLE_SERVICE_TIERS = new Set(["standard", "priority", "ultrafast", "flex"]);
   const BUILT_IN_LOCAL_PROVIDERS = new Set(["ollama", "lmstudio"]);
   const dismissedUpdateVersions = new Set();
@@ -145,6 +186,216 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  function redactPreviewText(text) {
+    if (text == null) return "";
+    return String(text)
+      .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED]")
+      .replace(/(\bBearer[ \t]+)[a-z0-9._~+/-]{16,}=*/gi, "$1[REDACTED]")
+      .replace(/sk-[A-Za-z0-9_-]{16,}|gh[po]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}/g, "[REDACTED]")
+      .replace(/(^|[^a-z0-9])((?:api[_-]?key|access[_-]?token|secret[_-]?key|password|passwd)["']?\s*[:=]\s*)(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|([^\s"'&,;]{8,}))/gi,
+        (_, lead, prefix, double, single) => {
+          const quote = double != null ? '"' : single != null ? "'" : "";
+          return lead + prefix + quote + "[REDACTED]" + quote;
+        });
+  }
+
+  function taskTool(task) {
+    if (!task || typeof task !== "object") return "codex_dispatch";
+    const explicit = typeof task.sourceTool === "string" ? task.sourceTool.trim() : "";
+    if (explicit && /^codex_[a-z0-9_]+$/.test(explicit)) return explicit;
+    if (task.executionMode === "external_api" || ["ask", "external_ask"].includes(task.kind)) return "codex_ask";
+    if (task.kind === "fork" || task.forkedFromTaskId) return "codex_fork";
+    if (task.kind === "resume" || task.resumedFromTaskId) return "codex_resume";
+    if (task.kind === "rework") return "codex_rework";
+    if (task.role === "second_opinion" && task.ephemeral) return "codex_ask";
+    if (task.kind === "review" || task.reviewResult || task.role === "reviewer") return "codex_review";
+    return "codex_dispatch";
+  }
+
+  function isCopyFallbackFocused() {
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    return Boolean(active && active.id === "sb-copy-fallback");
+  }
+
+  function renderFromBridge() {
+    if (isCopyFallbackFocused()) return;
+    render();
+  }
+
+  async function requestSidebarTranscript(args) {
+    const res = await bridge.exportTranscript(args);
+    if (!res) throw new Error(t("exportBusy"));
+    if (res.isError) {
+      const contentText = Array.isArray(res.content) && res.content[0] && typeof res.content[0].text === "string"
+        ? res.content[0].text
+        : "";
+      const message = contentText || (res.error && res.error.message) || res.message || t("exportError");
+      const err = new Error(message);
+      const sc = res.structuredContent && typeof res.structuredContent === "object" ? res.structuredContent : null;
+      if (sc) err.structuredContent = sc;
+      if ((sc && sc.code === "EXPORT_TOO_LARGE") || /exceeds\s+(\d+)\s*MiB/i.test(String(message))) {
+        err.code = "EXPORT_TOO_LARGE";
+      }
+      throw err;
+    }
+    if (!res.structuredContent || typeof res.structuredContent !== "object") {
+      throw new Error(t("exportError"));
+    }
+    return res.structuredContent;
+  }
+
+  function exportTooLargeLimitMiB(err) {
+    if (!err) return null;
+    const sc = err.structuredContent && typeof err.structuredContent === "object" ? err.structuredContent : null;
+    const message = String(err.message || err);
+    const match = /exceeds\s+(\d+)\s*MiB/i.exec(message);
+    if (err.code !== "EXPORT_TOO_LARGE" && (!sc || sc.code !== "EXPORT_TOO_LARGE") && !match) return null;
+    const maxBytes = sc && Number(sc.maxBytes) > 0 ? Number(sc.maxBytes) : 0;
+    if (maxBytes > 0) {
+      const mib = maxBytes / (1024 * 1024);
+      return Number.isInteger(mib) ? mib : Math.round(mib * 10) / 10;
+    }
+    return match ? Number(match[1]) : 16;
+  }
+
+  function formatExportTooLargeError(limitMiB, includeEvents) {
+    return t(includeEvents ? "exportTooLarge" : "exportTooLargeNoEvents").replace("{limit}", String(limitMiB));
+  }
+
+  function isPendingSidebarCopyStatus(status) {
+    return Boolean(status && status.clipboardCopy
+      && (status.message === "exportPending" || status.message === "")
+      && !status.error && !status.errorCode && status.fallback == null && !status.filePath);
+  }
+
+  function clearSupersededSidebarExportStatus(keepStatus = null) {
+    if (sidebarExportStatus && sidebarExportStatus !== keepStatus && isPendingSidebarCopyStatus(sidebarExportStatus)) {
+      sidebarExportStatus = null;
+      return true;
+    }
+    return false;
+  }
+
+  function renderSidebarExportStatus(task) {
+    const status = sidebarExportStatus;
+    if (!status || !task || status.taskId !== task.taskId || selectedTaskId !== task.taskId) return "";
+    const errorText = status.errorCode === "EXPORT_TOO_LARGE"
+      ? formatExportTooLargeError(status.limitMiB, status.includeEvents !== false)
+      : (status.error || "");
+    const message = errorText || (status.message ? t(status.message) : "");
+    const missingNotice = Number(status.missing) > 0 ? ` ${t("missingTasks").replace("{n}", String(status.missing))}` : "";
+    return `
+      <div class="cs-export-status${errorText ? " is-error" : ""}" id="sb-export-status" role="status">
+        <div class="cs-export-status-row">
+          <span class="cs-export-msg">${esc(message)}${esc(missingNotice)}${status.truncated ? ` ${esc(t("exportShort"))}` : ""}</span>
+          ${status.retryWithoutEvents ? `<button class="cs-btn cs-retry-no-events" id="sb-retry-no-events">${esc(t("retryWithoutEvents"))}</button>` : ""}
+          ${status.filePath ? `<button class="cs-btn cs-export-open" id="sb-open-exported-file">${esc(t("openExport"))}</button>` : ""}
+        </div>
+        ${status.filePath ? `<div class="cs-export-path"><code title="${esc(status.filePath)}">${esc(status.filePath)}</code>${status.bytes !== undefined && status.bytes !== null ? ` <span class="cs-export-bytes">(${esc(status.bytes)} ${esc(t("exportBytes"))})</span>` : ""}</div>` : ""}
+        ${status.fallback != null ? `<textarea class="cs-copy-fallback" id="sb-copy-fallback" readonly rows="4" aria-label="${esc(t("copyTranscript"))}">${esc(status.fallback)}</textarea>` : ""}
+      </div>
+    `;
+  }
+
+  async function runSidebarExport(task, action, includeEventsOverride) {
+    if (!task || !task.taskId || !bridge || typeof bridge.exportTranscript !== "function") return;
+    const taskId = task.taskId;
+    const includeEvents = typeof includeEventsOverride === "boolean" ? includeEventsOverride : true;
+    const isClipboardCopy = action !== "save";
+    const myClipboardSeq = isClipboardCopy ? ++clipboardSeq : 0;
+    const reqId = ++sidebarExportReqId;
+    const status = { taskId, cwd: task.cwd || "", reqId, message: "exportPending", includeEvents, clipboardCopy: isClipboardCopy };
+    sidebarExportStatus = status;
+    if (isClipboardCopy) clearSupersededSidebarExportStatus(status);
+    const current = () => selectedTaskId === taskId && sidebarExportStatus === status && sidebarExportReqId === reqId;
+    const abandonSupersededCopy = () => {
+      if (!isClipboardCopy || myClipboardSeq === clipboardSeq) return false;
+      if (current()) {
+        sidebarExportStatus = null;
+        renderFromBridge();
+      }
+      return true;
+    };
+    render();
+    try {
+      if (action === "save") {
+        const data = await requestSidebarTranscript({
+          action: "save", taskId, format: "markdown",
+          ...(includeEvents === false ? { includeEvents: false } : {}),
+        });
+        if (!current()) return;
+        if (!(Number(data && data.count) > 0)) throw new Error(t("exportEmpty"));
+        status.missing = Array.isArray(data.missingTaskIds) ? data.missingTaskIds.length : 0;
+        if (typeof data.filePath !== "string" || !data.filePath.trim()) throw new Error(t("exportError"));
+        status.message = "exportSaved";
+        status.filePath = data.filePath;
+        status.filename = typeof data.filename === "string" ? data.filename : "";
+        status.bytes = data.bytes;
+        status.truncated = Boolean(data.truncated);
+      } else {
+        const data = await requestSidebarTranscript({
+          action: "export", taskId, format: "markdown",
+          ...(includeEvents === false ? { includeEvents: false } : {}),
+        });
+        if (!current()) return;
+        if (!(Number(data && data.count) > 0)) throw new Error(t("exportEmpty"));
+        status.missing = Array.isArray(data.missingTaskIds) ? data.missingTaskIds.length : 0;
+        if (typeof data.content !== "string") throw new Error(t("exportError"));
+        status.truncated = Boolean(data.truncated);
+        try {
+          if (typeof navigator === "undefined" || !navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+            throw new Error("clipboard unavailable");
+          }
+          if (!current()) return;
+          if (abandonSupersededCopy()) return;
+          await navigator.clipboard.writeText(data.content);
+          if (abandonSupersededCopy()) return;
+          if (!current()) return;
+          status.message = "copied";
+        } catch {
+          if (!current()) return;
+          if (abandonSupersededCopy()) return;
+          status.message = "exportManual";
+          status.fallback = data.content;
+        }
+      }
+    } catch (err) {
+      if (!current()) return;
+      if (abandonSupersededCopy()) return;
+      const tooLargeLimit = exportTooLargeLimitMiB(err);
+      if (tooLargeLimit != null) {
+        status.errorCode = "EXPORT_TOO_LARGE";
+        status.limitMiB = tooLargeLimit;
+        if (action === "save" && includeEvents) {
+          status.retryWithoutEvents = () => runSidebarExport({ taskId, cwd: task.cwd || "" }, "save", false);
+        }
+      } else {
+        status.error = (err && err.message) || t("exportError");
+      }
+    }
+    if (!current()) return;
+    if (abandonSupersededCopy()) return;
+    render();
+    if (status.fallback != null) {
+      const fallback = document.getElementById("sb-copy-fallback");
+      if (fallback) {
+        if (typeof fallback.focus === "function") fallback.focus();
+        if (typeof fallback.select === "function") fallback.select();
+      }
+    }
+  }
+
+  async function openSidebarExportFile(status) {
+    if (!status || !status.filePath || !bridge || typeof bridge.openFileInAntigravity !== "function") return;
+    try {
+      const opened = await bridge.openFileInAntigravity(status.filePath, status.cwd || "");
+      status.error = opened === false ? t("exportOpenFailed") : "";
+    } catch {
+      status.error = t("exportOpenFailed");
+    }
+    if (sidebarExportStatus === status) render();
   }
 
   function getScrollPositions(root) {
@@ -344,8 +595,27 @@
   }
 
   function normWsPath(p) {
-    const s = String(p || "").trim().replace(/[\\/]+$/, "");
-    return /^[A-Za-z]:[\\/]/.test(s) ? s.replace(/\\/g, "/").toLowerCase() : s;
+    const raw = String(p || "").trim();
+    if (!raw) return "";
+    if (/^[\\/]{2}/.test(raw)) {
+      let s = raw.replace(/\\/g, "/").replace(/^\/+/, "//");
+      while (s.length > 2 && s.endsWith("/")) s = s.slice(0, -1);
+      return s.toLowerCase();
+    }
+    if (/^[A-Za-z]:(?:[\\/]|$)/.test(raw)) {
+      const s = raw.replace(/\\/g, "/").replace(/\/+$/, "");
+      return s.toLowerCase();
+    }
+    const s = raw.replace(/\/+$/, "");
+    return s || "/";
+  }
+
+  function setSidebarSelectedTask(nextId) {
+    const normalized = String(nextId || "");
+    if (selectedTaskId === normalized) return;
+    selectedTaskId = normalized;
+    sidebarExportStatus = null;
+    sidebarExportReqId += 1;
   }
 
   function renderSharedSessionCard(task) {
@@ -381,6 +651,13 @@
       return `${sessCard}<div class="cs-empty">${esc(t("empty"))}</div>`;
     }
     const statusCls = task.status === "completed" ? "ok" : (task.status === "failed" ? "err" : "");
+    const tool = taskTool(task);
+    const invFiles = Array.isArray(task.invocationFiles)
+      ? task.invocationFiles.filter((file) => typeof file === "string" && file.trim())
+      : [];
+    const promptSummary = typeof task.promptSummary === "string"
+      ? redactPreviewText(task.promptSummary).trim()
+      : "";
     const deltaFiles = (task.gitDelta && Array.isArray(task.gitDelta.allTouchedFiles) && task.gitDelta.allTouchedFiles.length > 0)
       ? task.gitDelta.allTouchedFiles.map((p) => ({ path: p, kind: "delta" }))
       : (task.filesChanged || []);
@@ -441,6 +718,18 @@
       ${sessCard}
       <div class="cs-card">
         <div class="cs-card-title">${esc(task.title || task.taskId)}</div>
+        <div class="cs-invocation-block">
+          <div class="cs-invocation-top">
+            <span class="cs-badge cs-source-tool" title="${esc(t("sourceTool"))}">${esc(tool)}</span>
+            ${invFiles.length > 0 ? `<span class="cs-badge cs-invocation-files">${esc(t("invocationFiles").replace("{n}", String(invFiles.length)))}</span>` : ""}
+          </div>
+          ${promptSummary ? `<div class="cs-prompt-preview" title="${esc(promptSummary)}">${esc(promptSummary)}</div>` : ""}
+        </div>
+        <div class="cs-quick-export">
+          <button class="cs-btn cs-btn-export" id="sb-copy-transcript-md" data-sb-export-copy="${esc(task.taskId)}">${esc(t("copyTranscript"))}</button>
+          <button class="cs-btn cs-btn-export" id="sb-save-transcript-md" data-sb-export-save="${esc(task.taskId)}">${esc(t("saveTranscript"))}</button>
+        </div>
+        ${renderSidebarExportStatus(task)}
         <div class="cs-badges">
           <span class="cs-badge role">${esc(task.roleLabel || task.role)}</span>
           <span class="cs-badge ${statusCls}">${esc(task.phase || task.status)}</span>
@@ -485,12 +774,19 @@
     const root = document.getElementById("app");
     if (!root) return;
     const scrollPositions = getScrollPositions(root);
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    const fallbackFocus = activeEl && activeEl.id === "sb-copy-fallback"
+      ? {
+          start: typeof activeEl.selectionStart === "number" ? activeEl.selectionStart : null,
+          end: typeof activeEl.selectionEnd === "number" ? activeEl.selectionEnd : null,
+        }
+      : null;
 
     const health = snapshot && snapshot.health;
     const settings = (snapshot && snapshot.settings) || {};
     const tasks = (snapshot && snapshot.tasks) || [];
     if (!selectedTaskId || !tasks.some((x) => x.taskId === selectedTaskId)) {
-      selectedTaskId = (snapshot && snapshot.selectedTaskId) || (tasks[0] && tasks[0].taskId) || "";
+      setSidebarSelectedTask((snapshot && snapshot.selectedTaskId) || (tasks[0] && tasks[0].taskId) || "");
       bridge.setSelectedTaskId(selectedTaskId, { fromSnapshot: true });
     }
     const task =
@@ -516,7 +812,10 @@
       ? `<div class="cs-workers-strip">
            ${tasks.slice(0, 8).map((w) => {
              const dotCls = w.status === "completed" ? "ok" : (w.status === "failed" ? "err" : (w.status === "running" ? "run" : "warn"));
-             return `<button class="cs-worker-chip ${w.taskId === selectedTaskId ? "active" : ""}" data-select-task="${esc(w.taskId)}"><span class="cs-dot ${dotCls}"></span>${esc(w.title || w.taskId).slice(0, 22)}</button>`;
+             const chipTool = taskTool(w);
+             const chipTitle = w.title || w.taskId;
+             const chipHint = w.promptSummary ? redactPreviewText(w.promptSummary) : chipTitle;
+             return `<button class="cs-worker-chip ${w.taskId === selectedTaskId ? "active" : ""}" data-select-task="${esc(w.taskId)}" title="${esc(chipHint)}"><span class="cs-dot ${dotCls}"></span><span class="cs-worker-name">${esc(String(chipTitle).slice(0, 22))}</span><span class="cs-worker-tool">${esc(chipTool)}</span></button>`;
            }).join("")}
          </div>`
       : "";
@@ -565,6 +864,21 @@
       </div>
     `;
     restoreScrollPositions(root, scrollPositions);
+    if (fallbackFocus) {
+      const nextFallback = document.getElementById("sb-copy-fallback");
+      if (nextFallback) {
+        if (typeof nextFallback.focus === "function") nextFallback.focus();
+        if (
+          fallbackFocus.start !== null &&
+          fallbackFocus.end !== null &&
+          typeof nextFallback.setSelectionRange === "function"
+        ) {
+          try {
+            nextFallback.setSelectionRange(fallbackFocus.start, fallbackFocus.end);
+          } catch { /* ignore */ }
+        }
+      }
+    }
 
     if (/** @type {any} */ (window).CodexConductorOrb) {
       const orbT = previewCfg && typeof previewCfg.orbTime === "number" ? previewCfg.orbTime : undefined;
@@ -689,11 +1003,35 @@
     const copyBtn = document.getElementById("cs-copy-thread");
     if (copyBtn && task && task.codexThreadId) {
       copyBtn.onclick = () => {
+        const myClipboardSeq = ++clipboardSeq;
+        clearSupersededSidebarExportStatus();
         if (navigator.clipboard && navigator.clipboard.writeText) {
+          if (myClipboardSeq !== clipboardSeq) return;
           navigator.clipboard.writeText(task.codexThreadId).catch(() => {});
         }
         copiedId = task.codexThreadId;
-        render();
+        renderFromBridge();
+      };
+    }
+
+    const copyExportBtn = document.getElementById("sb-copy-transcript-md");
+    if (copyExportBtn && task) copyExportBtn.onclick = () => runSidebarExport(task, "export");
+
+    const saveExportBtn = document.getElementById("sb-save-transcript-md");
+    if (saveExportBtn && task) saveExportBtn.onclick = () => runSidebarExport(task, "save");
+
+    const openExportBtn = document.getElementById("sb-open-exported-file");
+    if (openExportBtn && sidebarExportStatus && sidebarExportStatus.filePath) {
+      const status = sidebarExportStatus;
+      openExportBtn.onclick = () => openSidebarExportFile(status);
+    }
+
+    const retryNoEventsBtn = document.getElementById("sb-retry-no-events");
+    if (retryNoEventsBtn && sidebarExportStatus && sidebarExportStatus.retryWithoutEvents) {
+      const status = sidebarExportStatus;
+      retryNoEventsBtn.onclick = () => {
+        if (sidebarExportStatus !== status || selectedTaskId !== status.taskId) return;
+        return status.retryWithoutEvents();
       };
     }
 
@@ -711,7 +1049,7 @@
 
     root.querySelectorAll("[data-select-task]").forEach((el) => {
       el.addEventListener("click", () => {
-        selectedTaskId = el.getAttribute("data-select-task") || "";
+        setSidebarSelectedTask(el.getAttribute("data-select-task") || "");
         bridge.setSelectedTaskId(selectedTaskId);
         render();
         void bridge.refresh();
@@ -732,10 +1070,10 @@
     if (!evt) return;
     if (evt.type === "capabilities") {
       capabilities = evt.capabilities || {};
-      render();
+      renderFromBridge();
     } else if (evt.type === "locale" && evt.locale) {
       lang = /^zh/i.test(evt.locale) ? "zh" : "en";
-      render();
+      renderFromBridge();
     } else if (evt.type === "snapshot") {
       const nextProv = (evt.data && evt.data.settings && evt.data.settings.preferredProvider) || "";
       const providerChanged = lastKnownProvider !== null && nextProv !== lastKnownProvider;
@@ -758,7 +1096,7 @@
         didFetchModels = true;
         void bridge.getModels(false);
       }
-      render();
+      renderFromBridge();
     } else if (evt.type === "updateCheck" && snapshot && evt.data) {
       snapshot = { ...snapshot, updateCheck: evt.data };
       if (evt.data.status === "error") {
@@ -766,10 +1104,10 @@
       } else if (evt.data.updateAvailable) {
         updateCheckNotice = "";
       }
-      render();
+      renderFromBridge();
     } else if (evt.type === "models") {
       modelsState = evt.data;
-      render();
+      renderFromBridge();
     }
   });
 

@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.xiangsi-max/antigravity-codex-conductor",
   "title": "Antigravity × Codex Conductor",
-  "description": "Orchestrate OpenAI Codex CLI from Antigravity with worktree workers, session sync, and reviews.",
-  "version": "0.10.4",
+  "description": "Orchestrate OpenAI Codex CLI from Antigravity with worktree workers, session sync, redacted invocation transcript export, and reviews.",
+  "version": "0.11.0",
   "websiteUrl": "https://github.com/xiangsi-max/antigravity-codex-conductor#readme",
   "repository": {
     "url": "https://github.com/xiangsi-max/antigravity-codex-conductor",
@@ -15,7 +15,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "antigravity-codex-conductor",
-      "version": "0.10.4",
+      "version": "0.11.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -53,7 +53,7 @@
         },
         {
           "name": "CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS",
-          "description": "Set to 1 to list all 35 tools (including app-only UI tools) to clients without the MCP Apps UI extension.",
+          "description": "Set to 1 to list all 36 tools (including app-only UI tools) to clients without the MCP Apps UI extension.",
           "isRequired": false,
           "isSecret": false
         },

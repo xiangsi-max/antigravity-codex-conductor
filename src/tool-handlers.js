@@ -1,6 +1,11 @@
 // @ts-check
 "use strict";
 
+const {
+  buildTaskTranscript, selectTasksForExport, formatTranscriptMarkdown, formatTranscriptJson,
+  saveExportFile, redactTranscriptText,
+} = require("./transcript-export");
+
 const { truncateText } = require("./event-parser");
 const { validateDynamicCodexBaseUrl } = require("./external-providers");
 const { assertSafeModelId } = require("./validate");
@@ -21,11 +26,309 @@ function okResult(text, structuredContent) {
   };
 }
 
-function errResult(message) {
-  return {
+function errResult(message, structuredContent) {
+  const result = {
     isError: true,
     content: [{ type: "text", text: `Error: ${message}` }],
   };
+  if (structuredContent !== undefined) result.structuredContent = structuredContent;
+  return result;
+}
+
+const MAX_TRANSCRIPT_EXPORT_BYTES = 512 * 1024;
+const MAX_TRANSCRIPT_SAVE_BYTES = 16 * 1024 * 1024;
+const TRUNCATION_SUFFIX = "\n...[truncated]";
+
+function inspectStructuredBytes(action, transcript, truncated) {
+  try {
+    return Buffer.byteLength(JSON.stringify({ action, transcript, truncated }));
+  } catch {
+    return Infinity;
+  }
+}
+
+function clipUtf8Safe(text, maxChars) {
+  if (text.length <= maxChars) return text;
+  let end = Math.max(0, maxChars);
+  if (end > 0) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  return text.slice(0, end);
+}
+
+function compactReviewResult(review, totalFindings) {
+  const compact = { verdict: null, summary: null, findingsTruncated: true };
+  if (typeof review?.verdict === "string") compact.verdict = clipUtf8Safe(review.verdict, 1000);
+  if (typeof review?.summary === "string") compact.summary = clipUtf8Safe(review.summary, 4000);
+  const total = totalFindings ?? (Number.isFinite(review?.totalFindings) ? review.totalFindings : null);
+  if (total != null) compact.totalFindings = total;
+  return compact;
+}
+
+function minimalInspectTranscript(transcript, identity = null) {
+  const short = (value, max = 200) => typeof value === "string" ? clipUtf8Safe(value, max) : null;
+  const pick = (key) => identity && Object.prototype.hasOwnProperty.call(identity, key)
+    ? identity[key] : transcript?.[key];
+  const full = key => {
+    const value = pick(key);
+    return typeof value === "string" ? value : null;
+  };
+  const invocation = transcript?.invocation && typeof transcript.invocation === "object" ? transcript.invocation : {};
+  return {
+    taskId: short(pick("taskId"), 200) || "",
+    title: full("title") || "",
+    status: short(pick("status"), 100) || "unknown",
+    phase: short(pick("phase"), 100),
+    sourceTool: short(pick("sourceTool"), 100) || "unknown",
+    hasFullInvocation: Boolean(transcript?.hasFullInvocation),
+    legacyFallback: Boolean(transcript?.legacyFallback),
+    codexThreadId: short(pick("codexThreadId"), 200),
+    parentTaskId: short(pick("parentTaskId"), 200),
+    createdAt: short(pick("createdAt"), 100),
+    startedAt: short(pick("startedAt"), 100),
+    completedAt: short(pick("completedAt"), 100),
+    durationMs: typeof pick("durationMs") === "number" ? pick("durationMs") : null,
+    role: short(pick("role"), 100),
+    model: short(pick("model"), 200),
+    provider: full("provider"),
+    sandbox: short(pick("sandbox"), 100),
+    reasoningEffort: short(pick("reasoningEffort"), 100),
+    cwd: full("cwd"),
+    sessionKey: short(pick("sessionKey"), 200),
+    invocation: {
+      sourceTool: short(invocation.sourceTool, 100) || short(pick("sourceTool"), 100) || "unknown",
+      rawPrompt: "",
+      rawPromptTruncated: Boolean(invocation.rawPromptTruncated || invocation.rawPrompt),
+      assembledPrompt: null,
+      assembledPromptOmitted: Boolean(invocation.assembledPromptOmitted || invocation.assembledPrompt),
+      assembledPromptTruncated: Boolean(invocation.assembledPromptTruncated),
+      files: [],
+      legacyFallback: Boolean(invocation.legacyFallback ?? transcript?.legacyFallback),
+    },
+    output: { lastMessage: "", error: full("outputError"), reviewResult: null },
+    events: [],
+    eventsTruncated: true,
+  };
+}
+
+function fitMinimalInspectTranscript(action, transcript, pristine, maxBytes, truncated) {
+  const candidate = minimalInspectTranscript(transcript, pristine);
+  if (inspectStructuredBytes(action, candidate, truncated) <= maxBytes) return candidate;
+  const fields = [
+    { holder: candidate, key: "title" },
+    { holder: candidate, key: "cwd" },
+    { holder: candidate, key: "provider" },
+    { holder: candidate.output, key: "error" },
+  ].map(field => ({ ...field, original: field.holder[field.key] }));
+  const maxLen = fields.reduce((max, field) =>
+    Math.max(max, typeof field.original === "string" ? field.original.length : 0), 0);
+  const applyCap = cap => {
+    for (const field of fields) {
+      field.holder[field.key] = typeof field.original === "string"
+        ? clipUtf8Safe(field.original, cap) : field.original;
+    }
+  };
+  applyCap(0);
+  if (inspectStructuredBytes(action, candidate, truncated) <= maxBytes) {
+    let low = 0;
+    let high = maxLen;
+    let best = 0;
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      applyCap(mid);
+      if (inspectStructuredBytes(action, candidate, truncated) <= maxBytes) {
+        best = mid;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    applyCap(best);
+  }
+  return candidate;
+}
+
+function fitInspectTranscript(action, transcript, maxBytes = MAX_TRANSCRIPT_EXPORT_BYTES) {
+  let truncated = false;
+  const bytes = () => inspectStructuredBytes(action, transcript, truncated);
+  if (bytes() <= maxBytes) return { transcript, truncated };
+  truncated = true;
+  const pristine = transcript && typeof transcript === "object" ? {
+    taskId: transcript.taskId,
+    title: transcript.title,
+    sourceTool: transcript.sourceTool,
+    status: transcript.status,
+    phase: transcript.phase,
+    role: transcript.role,
+    model: transcript.model,
+    provider: transcript.provider,
+    sandbox: transcript.sandbox,
+    reasoningEffort: transcript.reasoningEffort,
+    cwd: transcript.cwd,
+    sessionKey: transcript.sessionKey,
+    codexThreadId: transcript.codexThreadId,
+    parentTaskId: transcript.parentTaskId,
+    createdAt: transcript.createdAt,
+    startedAt: transcript.startedAt,
+    completedAt: transcript.completedAt,
+    durationMs: transcript.durationMs,
+    outputError: typeof transcript.output?.error === "string" ? transcript.output.error : null,
+  } : null;
+
+  if (Array.isArray(transcript.events) && transcript.events.length > 0) {
+    transcript.events = [];
+    transcript.eventsTruncated = true;
+  }
+  if (bytes() <= maxBytes) return { transcript, truncated };
+
+  const review = transcript.output?.reviewResult;
+  if (transcript.output && review != null) {
+    if (Array.isArray(review)) {
+      transcript.output.reviewResult = compactReviewResult({}, review.length);
+    } else if (typeof review === "object") {
+      let totalFindings = Number.isFinite(review.totalFindings) ? review.totalFindings : null;
+      if (Array.isArray(review.findings) && review.findings.length > 0) {
+        totalFindings = review.findings.length;
+        review.findings = [];
+        review.findingsTruncated = true;
+        review.totalFindings = totalFindings;
+      }
+      if (bytes() > maxBytes) transcript.output.reviewResult = compactReviewResult(review, totalFindings);
+    } else if (typeof review === "string" && review.length > 0) {
+      transcript.output.reviewResult = clipUtf8Safe(review, 4000);
+    }
+  }
+  if (bytes() <= maxBytes) return { transcript, truncated };
+
+  if (transcript.invocation && typeof transcript.invocation === "object") {
+    if (transcript.invocation.args !== undefined) delete transcript.invocation.args;
+    if (transcript.invocation.assembledPrompt) {
+      transcript.invocation.assembledPrompt = null;
+      transcript.invocation.assembledPromptOmitted = true;
+      transcript.invocation.assembledPromptTruncated = true;
+    }
+  }
+  if (bytes() <= maxBytes) return { transcript, truncated };
+
+  // Cap every remaining string via a single monotonic binary search so shrinking
+  // converges quickly without an arbitrary iteration limit.
+  const targets = [];
+  const seen = new WeakSet();
+  const stack = [];
+  if (transcript && typeof transcript === "object") seen.add(transcript);
+  for (const [key, value] of Object.entries(transcript)) stack.push({ holder: transcript, key, value });
+  while (stack.length > 0) {
+    const { holder, key, value } = stack.pop();
+    if (holder === transcript && key === "taskId") continue;
+    if (typeof value === "string") {
+      const flags = [];
+      if (transcript.invocation && holder === transcript.invocation) {
+        if (key === "rawPrompt") flags.push({ obj: transcript.invocation, key: "rawPromptTruncated" });
+        else if (key === "assembledPrompt") flags.push({ obj: transcript.invocation, key: "assembledPromptTruncated" });
+      }
+      targets.push({ get: () => holder[key], set: next => { holder[key] = next; }, flags });
+      continue;
+    }
+    if (!value || typeof value !== "object" || seen.has(value)) continue;
+    seen.add(value);
+    for (const [childKey, childValue] of Object.entries(value)) {
+      stack.push({ holder: value, key: childKey, value: childValue });
+    }
+  }
+  const snapshot = targets.map(target => ({
+    target,
+    original: target.get(),
+    flags: target.flags.map(flag => ({ ...flag, original: Boolean(flag.obj[flag.key]) })),
+  }));
+  const maxLen = snapshot.reduce((max, entry) =>
+    Math.max(max, typeof entry.original === "string" ? entry.original.length : 0), 0);
+  if (maxLen > 0) {
+    const applyCap = cap => {
+      for (const entry of snapshot) {
+        const { target, original, flags } = entry;
+        for (const flag of flags) flag.obj[flag.key] = flag.original;
+        if (typeof original !== "string" || original.length <= cap + TRUNCATION_SUFFIX.length) {
+          target.set(original);
+          continue;
+        }
+        target.set(cap > 0 ? clipUtf8Safe(original, cap) + TRUNCATION_SUFFIX : "");
+        for (const flag of flags) flag.obj[flag.key] = true;
+      }
+    };
+    applyCap(0);
+    if (bytes() <= maxBytes) {
+      let low = 0;
+      let high = maxLen;
+      let best = 0;
+      while (low <= high) {
+        const mid = Math.floor((low + high) / 2);
+        applyCap(mid);
+        if (bytes() <= maxBytes) {
+          best = mid;
+          low = mid + 1;
+        } else {
+          high = mid - 1;
+        }
+      }
+      applyCap(best);
+    }
+  }
+  if (bytes() <= maxBytes) return { transcript, truncated };
+
+  // Absolute postcondition: strip non-essential payloads until the budget holds.
+  if (transcript.invocation && Array.isArray(transcript.invocation.files) && transcript.invocation.files.length) {
+    transcript.invocation.files = [];
+  }
+  if (bytes() > maxBytes && transcript.output && transcript.output.reviewResult != null) {
+    transcript.output.reviewResult = null;
+  }
+  if (bytes() > maxBytes && transcript.invocation && typeof transcript.invocation === "object") {
+    if (transcript.invocation.args !== undefined) delete transcript.invocation.args;
+    transcript.invocation = {
+      sourceTool: typeof transcript.invocation.sourceTool === "string"
+        ? clipUtf8Safe(transcript.invocation.sourceTool, 100) : "unknown",
+      rawPrompt: typeof transcript.invocation.rawPrompt === "string" ? transcript.invocation.rawPrompt : "",
+      rawPromptTruncated: Boolean(transcript.invocation.rawPromptTruncated),
+      assembledPrompt: null,
+      assembledPromptOmitted: Boolean(transcript.invocation.assembledPromptOmitted || transcript.invocation.assembledPrompt),
+      assembledPromptTruncated: Boolean(transcript.invocation.assembledPromptTruncated),
+      files: [],
+      legacyFallback: Boolean(transcript.invocation.legacyFallback ?? transcript.legacyFallback),
+    };
+  }
+  if (bytes() > maxBytes && transcript.output && typeof transcript.output === "object") {
+    transcript.output = {
+      lastMessage: typeof transcript.output.lastMessage === "string" ? transcript.output.lastMessage : "",
+      error: typeof transcript.output.error === "string" ? transcript.output.error : null,
+      reviewResult: null,
+    };
+  }
+  if (bytes() > maxBytes && transcript.invocation && transcript.invocation.rawPrompt) {
+    transcript.invocation.rawPrompt = "";
+    transcript.invocation.rawPromptTruncated = true;
+  }
+  if (bytes() > maxBytes && transcript.output && transcript.output.lastMessage) {
+    transcript.output.lastMessage = "";
+  }
+  if (bytes() > maxBytes && transcript.output && transcript.output.error) {
+    transcript.output.error = null;
+  }
+  if (bytes() > maxBytes && Array.isArray(transcript.events) && transcript.events.length) {
+    transcript.events = [];
+    transcript.eventsTruncated = true;
+  }
+  if (bytes() > maxBytes) {
+    transcript = fitMinimalInspectTranscript(action, transcript, pristine, maxBytes, truncated);
+  }
+  if (bytes() > maxBytes) {
+    transcript = { taskId: "", status: "unknown", sourceTool: "unknown", invocation: {}, output: {}, events: [], eventsTruncated: true };
+  }
+  if (bytes() > maxBytes) {
+    transcript = {};
+  }
+
+  return { transcript, truncated };
 }
 
 /**
@@ -284,7 +587,7 @@ function createToolHandlers(deps) {
     async codex_rework(args) {
       const blocked = requireCollabMode();
       if (blocked) return blocked;
-      const spawned = await taskManager.rework(args);
+      const spawned = await taskManager.rework({ ...args, sourceTool: "codex_rework" });
       const res = await taskManager.maybeSyncWait(spawned, args.syncWaitMs);
       return okResult(
         formatTaskOutcomeText(`Dispatched Codex rework round #${spawned.reworkRound}`, res.task, res.settled),
@@ -647,10 +950,120 @@ function createToolHandlers(deps) {
       return okResult("model_updated", snap);
     },
 
+    async codex_ui_export_transcript(args) {
+      const { action, taskId, taskIds, sourceTool, query, limit, format = "markdown" } = args;
+      if (action === "save" && !canInvokeUiMutation?.()) {
+        return errResult("Saving transcripts requires an MCP Apps UI client.");
+      }
+      if (typeof taskId === "string" && taskId.length > 256) return errResult("Task ID must be at most 256 characters.");
+      if (action === "inspect") {
+        if (!taskId) return errResult("taskId is required for inspect.");
+        const task = store.getTask(taskId);
+        if (!task?.taskId) return errResult("Task not found.");
+        const transcript = buildTaskTranscript(task, store, args);
+        const fitted = fitInspectTranscript(action, transcript);
+        return okResult("Transcript for " + fitted.transcript.taskId, {
+          action, transcript: fitted.transcript, truncated: fitted.truncated,
+        });
+      }
+      if (taskIds && (!taskIds.length || taskIds.length > 50 || taskIds.some(id => typeof id !== "string" || !id || id.length > 256))) {
+        return errResult("Provide 1 to 50 nonempty task IDs (at most 256 characters each).");
+      }
+      if (taskId === "") return errResult("Provide a nonempty task ID.");
+      const filters = { taskId, taskIds, sourceTool, query, limit: args.limit };
+      const allTasks = store.listTasks({ limit: Infinity });
+      const tasks = selectTasksForExport(allTasks, filters);
+      const matchingTasks = selectTasksForExport(allTasks, filters, { ignoreLimit: true });
+      const existingTaskIds = new Set(allTasks.map(task => task.taskId));
+      const meta = {
+        exportedAt: new Date().toISOString(),
+        filters: { sourceTool: redactTranscriptText(sourceTool).slice(0, 100), query: redactTranscriptText(query).slice(0, 1024), limit: limit ?? 20 },
+      };
+      const requestedIds = taskId ? [taskId] : Array.isArray(taskIds) ? [...new Set(taskIds)] : [];
+      const missingTaskIds = requestedIds.filter(id => !existingTaskIds.has(id));
+      const render = format === "json" ? formatTranscriptJson : formatTranscriptMarkdown;
+      const maxBytes = action === "save" ? MAX_TRANSCRIPT_SAVE_BYTES : MAX_TRANSCRIPT_EXPORT_BYTES;
+      const transcripts = [];
+      let truncated = matchingTasks.length > tasks.length;
+      let saveBudgetExceeded = false;
+      const measureExportBytes = items => {
+        const content = render(items, meta);
+        if (action === "save") return Buffer.byteLength(content);
+        try {
+          return Buffer.byteLength(JSON.stringify({
+            action, format, count: items.length, taskIds: items.map(item => item.taskId),
+            ...(missingTaskIds.length ? { missingTaskIds } : {}),
+            content, truncated: Boolean(truncated), meta,
+          }));
+        } catch {
+          return Infinity;
+        }
+      };
+      // Keep JSON parseable and stop reading sidecars once the next task exceeds the budget.
+      let bytes = action === "save" ? Buffer.byteLength(render([], meta)) : 0;
+      for (const task of tasks) {
+        const item = buildTaskTranscript(task, store, args);
+        let nextBytes;
+        if (action === "save") {
+          // Save writes the raw rendered text, so the 16 MiB cap applies to content bytes.
+          // A single-task render overestimates incremental size by the header; check the
+          // actual batch near the limit so repeated headers never cost a task.
+          nextBytes = bytes + Buffer.byteLength(render([item], meta));
+          if (nextBytes > maxBytes) nextBytes = measureExportBytes([...transcripts, item]);
+        } else {
+          // Export embeds content as a JSON string in structuredContent; quotes, newlines
+          // and NUL bytes expand when escaped, so measure the serialized envelope directly.
+          nextBytes = measureExportBytes([...transcripts, item]);
+          if (nextBytes > maxBytes && item.events.length) {
+            item.events = [];
+            item.eventsTruncated = true;
+            truncated = true;
+            nextBytes = measureExportBytes([...transcripts, item]);
+          }
+        }
+        bytes = nextBytes;
+        if (bytes > maxBytes) {
+          truncated = true;
+          if (action === "save") saveBudgetExceeded = true;
+          break;
+        }
+        transcripts.push(item);
+      }
+      if (saveBudgetExceeded) {
+        return errResult(
+          `Export exceeds ${MAX_TRANSCRIPT_SAVE_BYTES / (1024 * 1024)} MiB. Select fewer tasks or omit events.`,
+          {
+            code: "EXPORT_TOO_LARGE",
+            action: "save",
+            format,
+            maxBytes: MAX_TRANSCRIPT_SAVE_BYTES,
+            includeEvents: args.includeEvents !== false,
+            ...(missingTaskIds.length ? { missingTaskIds } : {}),
+          }
+        );
+      }
+      if (action === "save" && transcripts.length === 0) {
+        return errResult(missingTaskIds.length
+          ? "No matching tasks to save. Missing task IDs: " + missingTaskIds.join(", ") + "."
+          : "No matching tasks to save.");
+      }
+      const content = render(transcripts, meta);
+      const summary = {
+        action, format, count: transcripts.length, taskIds: transcripts.map(t => t.taskId),
+        ...(missingTaskIds.length ? { missingTaskIds } : {}),
+        ...(truncated ? { truncated: true } : {}),
+      };
+      if (action === "save") {
+        const saved = saveExportFile(store.dataDir, { format, content, filenameHint: taskId });
+        return okResult("Saved transcript to " + saved.filePath, { ...summary, ...saved });
+      }
+      return okResult("Exported tasks: " + summary.count, { ...summary, content, truncated, meta });
+    },
+
     async codex_ui_rework(args) {
       const blocked = requireCollabMode();
       if (blocked) return blocked;
-      const spawned = await taskManager.rework(args);
+      const spawned = await taskManager.rework({ ...args, sourceTool: "codex_ui_rework" });
       let snap;
       try {
         snap = await buildUiSnapshot(spawned.taskId);
@@ -746,4 +1159,5 @@ module.exports = {
   okResult,
   errResult,
   createToolHandlers,
+  fitInspectTranscript,
 };

@@ -10,10 +10,10 @@
 [![GitHub Stars](https://img.shields.io/github/stars/xiangsi-max/antigravity-codex-conductor?style=flat&color=38bdf8)](https://github.com/xiangsi-max/antigravity-codex-conductor/stargazers)
 [![CI](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml/badge.svg)](https://github.com/xiangsi-max/antigravity-codex-conductor/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/antigravity-codex-conductor?color=cb3837&logo=npm)](https://www.npmjs.com/package/antigravity-codex-conductor)
-[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.10.4-6366f1.svg)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xiangsi-max%2Fantigravity-codex-conductor/versions/latest)
+[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.11.0-6366f1.svg)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xiangsi-max%2Fantigravity-codex-conductor/versions/latest)
 [![Glama MCP Server](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor/badges/score.svg)](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor)
 
-**默认开启 Quota-Saver 省额架构，双 Agent 协同反而更省配额** —— 通过热线程 Prompt Cache 自动复用（`reusedSession`）、轻量只读 `codex_ask` 分层路由至 `fastModel`、`4 KB`（`4,000` 字符上限）精简交接摘要，以及 `14` 个 `visibility: ["app"]` 零 Token 控制台轮询工具，从机制上压缩 Antigravity 与 Codex 的综合消耗。Antigravity 负责总控与验收，Codex 在 `--worktree` 隔离沙箱里落地实现，支持 `codex_rework` 一键打回返工、模型感知 `service_tier` 速度档位（标准 / `Fast` / `Ultrafast`）、**0 运行时依赖**（`Node >= 20`，推荐 22 或 24；33 个 MCP 工具，`codex app-server --stdio` + `codex exec` 双引擎）。
+**默认开启 Quota-Saver 省额架构，双 Agent 协同反而更省配额** —— 通过热线程 Prompt Cache 自动复用（`reusedSession`）、轻量只读 `codex_ask` 分层路由至 `fastModel`、`4 KB`（`4,000` 字符上限）精简交接摘要，以及 `17` 个 `visibility: ["app"]` 零 Token 控制台轮询工具，从机制上压缩 Antigravity 与 Codex 的综合消耗。Antigravity 负责总控与验收，Codex 在 `--worktree` 隔离沙箱里落地实现，支持 `codex_rework` 一键打回返工、模型感知 `service_tier` 速度档位（标准 / `Fast` / `Ultrafast`）、**0 运行时依赖**（`Node >= 20`，推荐 22 或 24；36 个 MCP 工具，含内部调用检查器与脱敏会话导出，`codex app-server --stdio` + `codex exec` 双引擎）。
 
 **一行命令安装**：`git clone https://github.com/xiangsi-max/antigravity-codex-conductor.git ~/.gemini/config/plugins/codex-conductor`  
 **查看演示**：[实时动态演示与界面预览 →](#demo)
@@ -44,7 +44,12 @@
 
 ---
 
-## `v0.10.4` 外部快问角色展示修复与 `v0.10.3` 新特性
+## `v0.11.0` 内部调用检查器与会话导出、`v0.10.4` 外部快问角色展示修复与 `v0.10.3` 新特性
+
+### Antigravity → Codex 内部调用检查器与会话导出（v0.11.0）
+- **按任务落盘的调用侧车（`src/transcript-export.js`、`src/task-manager.js`、`src/snapshot-builder.js`）**：每次 `codex_ask`、`codex_dispatch`、`codex_resume`、`codex_fork`、`codex_review`、`codex_rework` 与 `codex_ui_rework` 调用都会在任务上记录轻量 `sourceTool`、`invocationFiles`、`hasInvocationTranscript` 元数据，并把完整脱敏调用记录（原始提示词/关键词、关键入参、发送给 Codex 的拼装提示词、引用文件、验收标准、反馈、补充上下文与评审范围）写入 `tasks/<taskId>/invocation.json`。`state.json` 保持紧凑；旧任务无侧车时回退显示 300 字符脱敏 `promptSummary` 并明确提示。
+- **控制台与状态侧栏实时可见（`ui/console.js`、`ui/sidebar.js`、`ui/bridge.js`）**：控制台「任务与历史」新增调用工具徽标、提示词关键词预览与搜索高亮、按调用工具筛选、完整「原始调用提示词 / 关键词」与「发送给 Codex 的完整拼装提示词」检查器、批量与会话导出共享且同步的「包含过程事件」复选框、一键复制原始提示词/复制或保存 Markdown 与 JSON（单任务、最多 50 条筛选批量、线程/返工调用链）、「线程与会话」标签页会话复制/保存 Markdown，以及用 Antigravity 打开导出文件（含剪贴板与可选中文本兜底）。保存超过上限时，控制台与状态侧栏会显示本地化错误和一键「不含事件重试」按钮。状态侧栏在 worker 芯片与任务卡上显示实时调用工具胶囊、脱敏提示词预览、快捷「复制 MD」/「保存 MD」及「打开」。
+- **控制台专用 `codex_ui_export_transcript`（`src/tool-definitions.js`、`src/tool-handlers.js`）**：支持 `inspect`、`export`、`save` 三种动作（Markdown 或 JSON，可选 `sourceTool` / `query` / `limit` / `includeAssembledPrompt` / `includeEvents`）。MCP 工具总数现为 **36**（19 个核心 + 17 个控制台专用）；非 UI `tools/list` 保持 **`45,723 B`**（19 工具），UI `tools/list` 为 **`77,422 B`**（36 工具、208 个文档化参数）。`inspect`/`export` 响应保持 **512 KiB** 上限；`save` 上限为 **16 MiB**（超出时返回 `EXPORT_TOO_LARGE` 且不写文件）。`save` 受 `canInvokeUiMutation()` 保护，仅 MCP Apps UI 客户端可写文件；导出以 `0o700` / `0o600` 权限原子写入 `<dataDir>/exports/*.md|.json`（不回退复制），拒绝符号链接/目录联接路径，并在落盘与导出前脱敏密钥。
 
 ### 外部 `codex_ask` 角色标签、系统提示词与推理档位元数据修复（`v0.10.4`）
 - **修复外部快问任务显示 `undefined (<provider>)`（`src/task-manager.js`、`src/snapshot-builder.js`）**：修正 `_runExternalAsk` 读取 `roleCfg.roleLabel` 与 `ROLE_PRESETS[roleCfg.role]?.preamble`，避免不传输 `reasoning_effort` 的外部 `/chat/completions` 任务卡片误标推理档位（显式入参仍严格校验），并在读取旧历史记录时自动修复 `undefined (<provider>)` 角色标签。
@@ -52,7 +57,7 @@
 ### 可选外部 Codex CLI 编程通道与模型感知动态推理深度（`v0.10.3`）
 - **外部模型源一键开启 Codex CLI 编程通道（`src/external-providers.js`、`src/task-manager.js`、`src/process-control.js`、`ui/console.js`、`ui/sidebar.js`）**：插件内配置的外部 OpenAI 兼容模型源（`<dataDir>/providers.json`）默认保持 Ask-only，支持一键开启 `allowCodexCli: true` 升级为完整 Codex CLI 编程/评审通道（设为默认模型、`codex_dispatch`、`codex_review`、`codex_resume`、`codex_fork`、`codex_rework`）；通过动态 `-c model_providers.cc_ext_<id>.*`（Responses API）按任务注入，不改写 `~/.codex/config.toml` 与 `~/.codex/auth.json`。API Key 仅经子进程环境变量 `CODEX_CONDUCTOR_PROVIDER_API_KEY` 传递（绝不进入 `argv`/状态文件/日志，并从 `app-server` 及非目标进程清除）；按 64 位端点+凭据哈希隔离热线程泳道，对上游错误与回显做密钥脱敏（`redactProviderSecrets`），删除外部源时自动清理并拦截残留默认模型。
 - **模型感知动态 `reasoningEffort`（`src/validate.js`、`src/task-manager.js`、`ui/console.js`）**：移除固定的 4 档枚举限制，改用安全动态校验 `normalizeReasoningEffort()`，完整支持各模型声明的推理深度（如 `low`..`xhigh`、`max`、`ultra`、`persistent` 等）。控制台推理深度下拉随所选模型实时匹配，执行期同步按模型能力校验（显式非法挡位启动前拦截，已保存不兼容偏好自动降级为模型默认并记录告警事件）。
-- **保持零依赖与体积红线**：非 UI `tools/list` 为 **`45,723 B`**（19 工具，对比 `v0.8.0` 基线 `76,774 B` 减少 **40.4%**，距 `52,000 B` 上限余量 `6,277 B`）；UI 为 **`71,389 B`**（33 工具、191 个文档化参数）。
+- **保持零依赖与体积红线**：非 UI `tools/list` 为 **`45,723 B`**（19 工具，对比 `v0.8.0` 基线 `76,774 B` 减少 **40.4%**，距 `52,000 B` 上限余量 `6,277 B`）；UI 为 **`77,422 B`**（36 工具、208 个文档化参数）。
 
 ### 暗色下拉对比度、按通道热线程隔离、省额预算与运行时加固（`v0.10.2`）
 - **暗色主题原生 `<select>` 下拉修复与桥接安全（`src/ui-builder.js`、`ui/console.css`、`ui/sidebar.css`、`ui/bridge.js`）**：通过 `<meta name="color-scheme" content="dark light" />`、`document.documentElement.style.colorScheme` 宿主主题同步以及不透明下拉菜单 Token 修复 Antigravity 暗色模式下模型/推理深度/通道/速度档位下拉白底白字问题；新增 `postMessage` 的 `event.source === window.parent` 校验与 SEP-1865 `ui/open-link` 外链打开支持。
@@ -76,7 +81,7 @@
 ## `v0.9.0` 重点更新回顾
 
 ### 稳定性加固、持久化写合并、`tools/list` 能力过滤与威胁模型（`v0.9.0`）
-- **`tools/list` 按能力过滤（`v0.9.0` 历史测量值）**：`v0.9.0` 中，未声明 `io.modelcontextprotocol/ui` 扩展的客户端仅收到 19 个核心工具（**51,383 字节**，对比 `v0.8.0` 基线 **76,774 字节**减少 33.1%）；UI 客户端收到全部 33 个工具（76,936 字节）。当前 `v0.10.4` 测量值为 **45,723 字节 / 19 个非 UI 工具**（对比该基线减少 40.4%）与 **71,389 字节 / 33 个 UI 工具**。设置 `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` 可对 Glama 等检查器全量暴露。
+- **`tools/list` 按能力过滤（`v0.9.0` 历史测量值）**：`v0.9.0` 中，未声明 `io.modelcontextprotocol/ui` 扩展的客户端仅收到 19 个核心工具（**51,383 字节**，对比 `v0.8.0` 基线 **76,774 字节**减少 33.1%）；UI 客户端收到全部 33 个工具（76,936 字节）。当前 `v0.11.0` 测量值为 **45,723 字节 / 19 个非 UI 工具**（对比该基线减少 40.4%）与 **77,422 字节 / 36 个 UI 工具**（17 个控制台专用）。设置 `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` 可对 Glama 等检查器全量暴露。
 - **定长窗口持久化写合并与紧凑 `state.json`**：非终态任务更新按 400 ms 定长窗口合并落盘（设 `CODEX_CONDUCTOR_SAVE_DELAY_MS=0` 可回滚为每次同步写）；进入终态（`completed`/`failed`/`cancelled`/`interrupted`）、终态完整记录提交及 EOF/退出钩子立即同步 flush，磁盘写失败时按指数退避（400 ms → 30 s）重试并在 `codex_doctor` 告警。200 任务 × 60 事件实测（`docs/bench/`）：`state.json` 体积 **4.34 MB → 3.10 MB**（−28.6%）；单窗口内 1,000 事件落盘 **1,000 次 → 1 次**（含延迟落盘在内的总同步阻塞 **18.92 µs/事件**，调用循环 **5.35 µs/事件**，对比 `v0.8.0` **30,875 µs/事件**）；稳态持续流式输出 **2.24 次/秒**（≤2.5 次/秒定长上限）；终态单次立即同步 flush **14.15 ms**。
 - **2 MB 日志轮转与有界尾部读**：`events.jsonl` 与 `stderr.log` 超 2 MB 自动轮转至 `.1`（可由 `CODEX_CONDUCTOR_LOG_MAX_BYTES` 覆写，Windows 连续轮转不报错）；`readStderr` 与 `readEvents`（默认返回最新 500 条）均走有界尾部读，避免整文件 OOM。
 - **实测/声明分离体检、参数校验与安全文档**：`codex_doctor` 与 CLI `--doctor` 共用 `formatSafetyLines`，将实测字段（`safetyAudit`：`officialCliOnly`、`binaryProvenance`、`provenanceVerified`、`shellFallback`）与声明策略（`safetyPolicy`）解耦。新增 `src/validate.js`（shell fallback provider 注入防护 + 基于 `inputSchema` 的参数类型/约束校验）、`app-server` 8 KB 脱敏 stderr 环形缓冲、`--uninstall` 目标目录防误删保护、stdio 异常 `-32603` 错误响应，以及 [SECURITY.md](../SECURITY.md) 与 [威胁模型](./threat-model.md)。
@@ -105,7 +110,7 @@
    - **本地交接裁剪估算（`handoffCompression`）**：单独展示 `4 KB` 交接裁剪字符数与本地启发式估算（`字符数 ÷ 4`），**界面不与服务端 `cachedInputTokens` 相加**；JSON 中的旧字段 `estimatedTokensSaved` 仅保留作向后兼容。
 2. **分层模型路由（`fastModel`）**：轻量只读检查（`codex_ask`）自动路由至更省的快问模型（如 DeepSeek 或 mini 系列），把高配模型额度留给重构与代码审查。
 3. **4 KB 精简交接摘要（`COMPACT_HANDOFF_CHARS = 4000`）**：自动压缩回传 Antigravity 对话上下文的交接长度，降低主控上下文膨胀。
-4. **0 Token 控制台刷新**：所有侧边栏与控制台轮询均走 `visibility: ["app"]` 专用通道（`codex_ui_*`），不消耗任何大模型 Token（且对非 UI 客户端的 `tools/list` 自动隐藏，响应体积由 71,389 字节降至 45,723 字节，对比 `v0.8.0` 基线 76,774 字节下降 40.4%）。
+4. **0 Token 控制台刷新**：所有侧边栏与控制台轮询均走 `visibility: ["app"]` 专用通道（`codex_ui_*`），不消耗任何大模型 Token（且对非 UI 客户端的 `tools/list` 自动隐藏，UI 响应体积由 77,422 字节降至 45,723 字节，对比 `v0.8.0` 基线 76,774 字节下降 40.4%）。
 
 ### 官方协议支持与合规边界
 - **100% 官方协议**：仅调用官方 Codex CLI 子命令（`codex exec`、`codex app-server --stdio`）及用户显式配置的 API 地址。
@@ -116,7 +121,7 @@
 
 ## 对比直接运行 `codex exec --worktree` + 手写评审 Prompt
 
-如果你已经在终端里直接使用 `codex exec --worktree` 并手写评审提示词，Codex Conductor 在官方 CLI 之上提供五项结构化工程能力：
+如果你已经在终端里直接使用 `codex exec --worktree` 并手写评审提示词，Codex Conductor 在官方 CLI 之上提供六项结构化工程能力：
 
 | 场景 | 直接 `codex exec --worktree` + 手写 Prompt | **Antigravity × Codex Conductor** |
 | :--- | :--- | :--- |
@@ -124,11 +129,12 @@
 | **验收打回返工闭环** | 手工查找线程 ID、粘贴评审意见再运行 `codex exec resume` | `codex_rework({ taskId, reviewTaskId, feedback })`（或界面一键 `codex_ui_rework`）自动拼装原目标与编号问题列表并续跑原线程，持久化 `reworkRound` 与 `reworkHistory` |
 | **热线程复用与共享简报** | 每次命令行启动都是冷上下文，需重复贴目标与约束 | `codex_sync_context({ action: "update", goal, constraints })` 自动注入 `[Shared Antigravity × Codex Session Context]` 并接力兼容工作区热线程（`reusedSession: true`） |
 | **4 KB 交接压缩** | 冗长终端日志与完整 diff 直接灌入上层模型上下文窗口 | `quotaSaverMode: true` 将交接文本字段（`lastMessage` 与压缩后的 `reviewResult`）限制在 `4,000` 字符以内（`COMPACT_HANDOFF_CHARS`），任务日志与 `gitDelta` 元数据持久化落盘，并可按需通过 `codex_status({ taskId, includeDiff: true })` 生成 32 KiB 预算的当前工作区 Diff |
-| **MCP App 控制台与侧栏** | 纯终端输出，切换模型/通道需手改 `config.toml` | `codex_open_console` 与 `codex_open_status` 提供实时进度、Diff 查看、一键切换模型/通道/速度档位，并通过 14 个 `visibility: ["app"]` 工具实现零 Token 轮询 |
+| **MCP App 控制台与侧栏** | 纯终端输出，切换模型/通道需手改 `config.toml` | `codex_open_console` 与 `codex_open_status` 提供实时进度、Diff 查看、调用检查器与会话导出、一键切换模型/通道/速度档位，并通过 17 个 `visibility: ["app"]` 工具实现零 Token 轮询 |
+| **内部调用检查器与会话导出** | 仅终端回滚输出，需手工复制提示词或日志 | 每个任务记录调用工具与脱敏原始/拼装提示词侧车；控制台、侧栏、线程/返工调用链、线程会话及专用 `codex_ui_export_transcript` 提供关键词搜索、工具筛选、一键复制/保存 Markdown 与 JSON 及在 Antigravity 打开文件 |
 
-## 能力对比：为什么选择 Codex Conductor `v0.10.4`？
+## 能力对比：为什么选择 Codex Conductor `v0.11.0`？
 
-| 维度 | **Codex Conductor `v0.10.4`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | 直接使用 Codex CLI | 普通单 Worker MCP 包装器 |
+| 维度 | **Codex Conductor `v0.11.0`** | [`agy-whip-codex`](https://github.com/kingrichsound/agy-whip-codex) | 直接使用 Codex CLI | 普通单 Worker MCP 包装器 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Antigravity 原生插件** | 内置 `plugin.json`、`hooks.json` 与 Skills，零配置自动发现 | Antigravity 原生监工插件，支持零打扰隐身模式 | 无 | 需手动改 `mcp_config.json` 并复制规则 |
 | **Quota-Saver 省额架构** | 按泳道热线程缓存复用 + `fastModel` 分层路由 + `4 KB` 交接压缩 + 按能力过滤 `tools/list`（非 UI `45,723 B`）+ 实时省额 KPI | 侧重任务书派发与监工验收流程 | 需手工控制 | 每次全量重复发上下文 |
@@ -139,7 +145,7 @@
 | **多通道与外部模型路由** | `~/.codex/config.toml` 多通道切换 + 插件内可选外部 Codex CLI 通道（`allowCodexCli`，只读 `config.toml`、env 隔离密钥）+ 外部 `codex_ask` 路由 + TCP `ms` 测速 | 官方本地 Codex CLI / Desktop 集成 | 手动传参 | 偏重官方客户端登录 |
 | **跨模型评审与 Diff 审计** | 专属 `codex_review`（`--output-schema`）+ 行级漏洞表 + 任务前后 Git Delta 精准审计 | 多轮 Markdown 评估与 Diff 查看 | 人工写提示词 | 仅通用只读问答文本 |
 | **静默更新检查** | 6 小时缓存非阻塞 GitHub Releases 检查 + 顶部提示条 + `--doctor` 版本对比（可 env 彻底关闭） | 内置静默更新检查 | 手动 `codex update` | 较少内置 |
-| **分发与运行时依赖** | **0 npm 运行时依赖**（`Node >= 20`），npm `npx`、官方 MCP Registry、威胁模型与 Glama 全 A 收录（33 工具） | GitHub 插件安装 | 原生二进制 | 前端通常需编译构建 |
+| **分发与运行时依赖** | **0 npm 运行时依赖**（`Node >= 20`），npm `npx`、官方 MCP Registry、威胁模型与 Glama 全 A 收录（36 工具） | GitHub 插件安装 | 原生二进制 | 前端通常需编译构建 |
 
 ---
 
@@ -148,7 +154,7 @@
 ```mermaid
 flowchart LR
   U[用户] --> AGY[Antigravity 总控]
-  AGY -->|MCP stdio · 35 个工具| MCP[Codex Conductor MCP Server]
+  AGY -->|MCP stdio · 36 个工具| MCP[Codex Conductor MCP Server]
   MCP <-->|共享简报 + 多实例文件锁| SESS[TaskStore + SharedSessionStore]
   MCP <-->|常驻 JSON-RPC| APP[codex app-server --stdio]
   APP -->|5h/周额度 · 模型矩阵 · 速度档位| UI[状态侧边栏 + 6 标签控制台]
@@ -212,7 +218,7 @@ node src/server.js --doctor
 
 ---
 
-## MCP 工具与界面一览（共 35 个工具）
+## MCP 工具与界面一览（共 36 个工具）
 
 ### 模型可调用工具（19 个）
 | 工具名 | 作用 |
@@ -237,10 +243,23 @@ node src/server.js --doctor
 | `codex_open_status` | 打开极简右侧实时 **Codex 状态栏**（`ui://codex-conductor/sidebar.html`） |
 | `codex_open_console` | 打开 6 标签页 **Codex Conductor 全局控制台**（`ui://codex-conductor/console.html`） |
 
-### 控制台专用工具（16 个，`visibility: ["app"]`，零 Token 消耗）
-> 从 `v0.9.0` 起，这 16 个工具只对声明了 `io.modelcontextprotocol/ui` 扩展的客户端列出。不支持 UI 的客户端只拿到 19 个核心工具（`tools/list` 为 45,723 字节，对比 `v0.8.0` 基线 76,774 字节减少 40.4%；UI 客户端为 76,041 字节 / 35 工具）。设置 `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` 可对所有客户端列出全部 35 个。
+### 控制台专用工具（17 个，`visibility: ["app"]`，零 Token 消耗）
+> 从 `v0.9.0` 起，这 17 个工具只对声明了 `io.modelcontextprotocol/ui` 扩展的客户端列出。不支持 UI 的客户端只拿到 19 个核心工具（`tools/list` 为 45,723 字节，对比 `v0.8.0` 基线 76,774 字节减少 40.4%；UI 客户端为 77,422 字节 / 36 工具）。设置 `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` 可对所有客户端列出全部 36 个。
 
-- `codex_ui_snapshot`、`codex_ui_cancel_task`、`codex_ui_clear_finished`、`codex_ui_set_provider`、`codex_ui_set_collab_mode`、`codex_ui_set_model`、`codex_ui_rework`、`codex_ui_session`、`codex_ui_update_settings`、`codex_ui_check_updates`、`codex_ui_clear_telemetry`、`codex_ui_quota`、`codex_ui_models`、`codex_ui_providers`、`codex_ui_threads`、`codex_ui_dsh_setup`
+- `codex_ui_snapshot`、`codex_ui_cancel_task`、`codex_ui_clear_finished`、`codex_ui_set_provider`、`codex_ui_set_collab_mode`、`codex_ui_set_model`、`codex_ui_rework`、`codex_ui_session`、`codex_ui_update_settings`、`codex_ui_check_updates`、`codex_ui_clear_telemetry`、`codex_ui_quota`、`codex_ui_models`、`codex_ui_providers`、`codex_ui_threads`、`codex_ui_dsh_setup`、`codex_ui_export_transcript`
+
+---
+
+## 内部调用检查器与会话导出
+
+每次 Antigravity → Codex 调用（`codex_ask`、`codex_dispatch`、`codex_resume`、`codex_fork`、`codex_review`、`codex_rework`、`codex_ui_rework`）都会记录 Antigravity 实际发送的提示词与 Codex 返回结果，无需手工翻日志即可核对调用并导出会话：
+
+- **紧凑任务元数据 + 每任务侧车**：`state.json` 仅保存 `sourceTool`、`invocationFiles`（最多 12 个）、`hasInvocationTranscript` 与脱敏的 300 字符 `promptSummary`；完整脱敏记录保存在 `<dataDir>/tasks/<taskId>/invocation.json`（原始提示词/关键词、关键入参、发送给 Codex 的拼装提示词、引用文件、验收标准、反馈、补充上下文与评审范围；单个提示词上限 64K 字符，侧车上限 1.5 MiB）。没有侧车的旧任务会显示 300 字符摘要并提示为旧任务。
+- **控制台「任务与历史」**：调用工具徽标、带搜索高亮的提示词关键词预览、调用工具筛选、完整「原始调用提示词 / 关键词」与「发送给 Codex 的完整拼装提示词」检查器、复制原始提示词、复制/保存 Markdown 与 JSON（单任务或最多 50 条筛选批量）、线程/返工调用链导出（聚合 `parentTaskId`、`reworkRootTaskId`、`reworkHistory` 与共享 `codexThreadId`）、紧凑的「包含过程事件」复选框（默认开启，与「线程与会话」同步），并可在 Antigravity 中直接打开导出的文件。若保存超过 16 MiB 上限，服务端返回 `EXPORT_TOO_LARGE`，界面会显示本地化错误及一键「不含事件重试」按钮，以 `includeEvents: false` 重试完全相同的请求。
+- **控制台「线程与会话」标签页**：**复制会话 (n)** 一键复制同一工作区会话下最多 50 个任务的脱敏 Markdown 记录到剪贴板，**保存会话 (n)** 将同一份 Markdown 记录保存到本地文件，会话表头旁的「包含过程事件」复选框与「任务与历史」保持同步。
+- **状态侧栏**：worker 芯片与任务卡显示实时调用工具胶囊、脱敏提示词预览，支持快捷「复制 MD」/「保存 MD」、「打开」已保存文件，以及保存过大时的本地化「不含事件重试」按钮。
+- **控制台专用 `codex_ui_export_transcript`**：支持 `action: "inspect" | "export" | "save"`，可选 `taskId` / `taskIds`（1–50）、`format: "markdown" | "json"`、`includeAssembledPrompt`、`includeEvents`、`sourceTool`、`query` 与 `limit`（1–50）。`inspect` 返回单任务调用记录与有时间/体积上限的时间线（最多 500 条 / 512 KiB）；`export` 返回脱敏文本（上限 512 KiB）；`save` 原子写入 `<dataDir>/exports/codex-transcript-<timestamp>-<hint>-<rand>.md|.json`（上限 16 MiB，超出返回结构化 `EXPORT_TOO_LARGE` 且不写任何文件），并受 `canInvokeUiMutation()` 限制，仅 MCP Apps UI 客户端可写导出文件。
+- **密钥脱敏与私有存储**：Bearer Token、`sk-` / GitHub / AWS / Google 令牌族、PEM 私钥、URL 查询串凭据与 API Key 赋值会在写入 `invocation.json`、返回 inspect/export、渲染 Markdown/JSON 及保存导出前统一脱敏。导出目录权限为 `0o700`、文件为 `0o600`，采用原子写入且不回退复制，并拒绝符号链接/目录联接路径。详见 [威胁模型](./threat-model.md)。
 
 ---
 
@@ -255,7 +274,7 @@ node src/server.js --doctor
 | `CODEX_TELEMETRY_CONTENT` | `1` | 设为 `0` 时从本地统计日志中脱敏任务标题 |
 | `CODEX_OPEN_WORLD_HINT` | `1` | 13 个联网/外部调用工具默认声明 `openWorldHint: true`；设为 `0` / `false` / `no` 可在严格沙箱客户端下强制全部声明为 `false` |
 | `CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK` | `0` | 设为 `1`、`true`、`yes` 或 `on` 可彻底关闭自动与手动 GitHub Releases 更新检查（默认可在控制台设置 `0–168` 小时定时检查，默认 `6` 小时） |
-| `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS` | `0` | 设为 `1`（或 `true` / `yes`）时，对未声明 MCP Apps UI 扩展的客户端也列出全部 35 个工具（供 Glama 等目录/检查器使用）；默认非 UI 客户端只拿到 19 个核心工具 |
+| `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS` | `0` | 设为 `1`（或 `true` / `yes`）时，对未声明 MCP Apps UI 扩展的客户端也列出全部 36 个工具（供 Glama 等目录/检查器使用）；默认非 UI 客户端只拿到 19 个核心工具 |
 | `CODEX_CONDUCTOR_SAVE_DELAY_MS` | `400` | 非终态 `state.json` 写合并定长窗口（毫秒）；终态立即落盘；设为 `0` 回滚为每次 `putTask` 同步写 |
 | `CODEX_CONDUCTOR_LOG_MAX_BYTES` | `2097152` (2 MB) | 单任务日志（`events.jsonl` / `stderr.log`）轮转至 `.1` 前的字节上限 |
 | `CODEX_CONDUCTOR_SAVE_DIFF_SNAPSHOTS` | `0` | 设为 `1`/`true`/`yes`/`on` 时，在任务完成释放写锁前落盘 32 KiB 上限的 Diff 快照（`tasks/<taskId>/diff-snapshot.json`）；优先级高于 `settings.saveDiffSnapshots` |
@@ -266,7 +285,7 @@ node src/server.js --doctor
 
 **和直接用 Codex CLI 有什么区别？**
 
-Codex Conductor 是原生 Antigravity MCP 插件，提供 35 个工具、`hooks.json` 中的协作开关，以及 MCP App 侧栏和六标签页控制台。在此基础上，它通过 `SharedSessionStore` 和热线程自动恢复提供按工作区共享的目标、决策与约束简报，支持并行 `--worktree` worker 与同仓原地写任务的写锁串行化，执行 Git Delta 前后审计，提供结构化跨模型 `codex_review`、一键验收返工（`codex_rework` + `codex_ui_rework`）、模型感知 `service_tier` 速度档位、界面一键切换模型与 provider、可配置定时间隔与手动触发的 GitHub Releases 更新检查、一键自动配置 DSH 接入，以及省额模式（Quota-Saver），包括 `fastModel`、热缓存复用、4,000 字符精简交接和零 Token 的 `visibility: ["app"]` 界面轮询。
+Codex Conductor 是原生 Antigravity MCP 插件，提供 36 个工具、`hooks.json` 中的协作开关，以及 MCP App 侧栏和六标签页控制台。在此基础上，它通过 `SharedSessionStore` 和热线程自动恢复提供按工作区共享的目标、决策与约束简报，支持并行 `--worktree` worker 与同仓原地写任务的写锁串行化，执行 Git Delta 前后审计，提供结构化跨模型 `codex_review`、一键验收返工（`codex_rework` + `codex_ui_rework`）、脱敏内部调用检查与 Markdown/JSON 会话导出（控制台、侧栏、线程/返工调用链、线程会话及 `codex_ui_export_transcript`）、模型感知 `service_tier` 速度档位、界面一键切换模型与 provider、可配置定时间隔与手动触发的 GitHub Releases 更新检查、一键自动配置 DSH 接入，以及省额模式（Quota-Saver），包括 `fastModel`、热缓存复用、4,000 字符精简交接和零 Token 的 `visibility: ["app"]` 界面轮询。
 
 **需要什么账号或订阅？**
 
@@ -284,11 +303,11 @@ Windows 是一等 CI 测试目标，与 `ubuntu-latest`、`macos-latest` 一起�
 
 **数据会不会离开本机？API Key 怎么存？**
 
-插件没有运行时依赖，没有自有云后端，也不会向作者或任何第三方服务器发送遥测。任务、设置、共享简报、更新检查缓存（`update-check.json`）和可选的本地遥测（`telemetry.jsonl`，可用 `CODEX_TELEMETRY=0` 禁用）都保存在本地 `PLUGIN_DATA`，默认目录为 `~/.gemini/codex-conductor-data`。
+插件没有运行时依赖，没有自有云后端，也不会向作者或任何第三方服务器发送遥测。任务、设置、共享简报、按任务脱敏调用侧车（`tasks/<taskId>/invocation.json`）、导出的会话文件（`exports/*.md|.json`）、更新检查缓存（`update-check.json`）和可选的本地遥测（`telemetry.jsonl`，可用 `CODEX_TELEMETRY=0` 禁用）都保存在本地 `PLUGIN_DATA`，默认目录为 `~/.gemini/codex-conductor-data`。
 
 插件的网络出口严格限定为：（1）可选、非阻塞的 GitHub Releases 最新版本查询（`GET https://api.github.com/repos/xiangsi-max/antigravity-codex-conductor/releases/latest`，6 小时缓存、4 秒超时，设置 `CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK=1` 彻底关闭），（2）你显式配置并启用/测速的外部 OpenAI 兼容端点（`providers.json`），（3）本地回环 TCP 延迟探测（`127.0.0.1`），以及（4）所拉起 Codex CLI 进程自身的网络访问。完整源码核对清单见 [威胁模型](./threat-model.md)。
 
-`~/.codex/config.toml`、`~/.codex/auth.json` 与 `OPENAI_API_KEY` 仅用于探测通道元数据与认证是否存在，凭据值绝不返回客户端、不写日志、不外发。通过 Conductor 界面填写的可选外部 provider API Key 保存在本地 `<dataDir>/providers.json`（POSIX `0o600`，Windows 继承用户目录默认 ACL），在界面和工具输出中始终以 `sk-***xxxx` 掩码显示，仅发往该 provider 自身的 `baseUrl`。
+`~/.codex/config.toml`、`~/.codex/auth.json` 与 `OPENAI_API_KEY` 仅用于探测通道元数据与认证是否存在，凭据值绝不返回客户端、不写日志、不外发。通过 Conductor 界面填写的可选外部 provider API Key 保存在本地 `<dataDir>/providers.json`（POSIX `0o600`，Windows 继承用户目录默认 ACL），在界面和工具输出中始终以 `sk-***xxxx` 掩码显示，仅发往该 provider 自身的 `baseUrl`。调用侧车与导出的会话会在落盘、响应和导出前对 Bearer Token、API Key 赋值、私钥、令牌族与查询串凭据做脱敏；该规则为尽力而为，无法保证识别自由文本提示词中任意粘贴的其他机密信息。
 
 **适合谁用，不适合谁用？**
 

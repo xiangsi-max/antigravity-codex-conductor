@@ -590,3 +590,228 @@ html[data-theme="light"] .cs-select {
   flex-wrap: wrap;
   gap: 6px;
 }
+
+.cs-invocation-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--cc-border);
+  border-radius: 8px;
+  background: var(--cc-bg);
+}
+
+.cs-invocation-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.cs-badge.cs-source-tool {
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--cc-accent);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.cs-badge.cs-invocation-files {
+  border: 1px solid rgba(129, 140, 248, 0.3);
+  background: rgba(129, 140, 248, 0.14);
+  color: var(--cc-accent-2);
+}
+
+.cs-prompt-preview {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--cc-text-muted);
+}
+
+.cs-quick-export {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cs-btn-export {
+  padding: 3px 9px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border-color: rgba(56, 189, 248, 0.38);
+  background: rgba(56, 189, 248, 0.1);
+  color: var(--cc-accent);
+}
+
+.cs-btn-export:hover {
+  border-color: var(--cc-accent);
+  background: rgba(56, 189, 248, 0.18);
+}
+
+.cs-export-status {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 7px 8px;
+  border: 1px solid var(--cc-border);
+  border-radius: 8px;
+  background: var(--cc-bg);
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--cc-text-muted);
+}
+
+.cs-export-status.is-error {
+  border-color: rgba(248, 113, 113, 0.42);
+  background: rgba(248, 113, 113, 0.08);
+  color: var(--cc-danger);
+}
+
+.cs-export-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cs-export-msg {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cs-export-open {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border-color: rgba(56, 189, 248, 0.38);
+  background: rgba(56, 189, 248, 0.12);
+  color: var(--cc-accent);
+}
+
+.cs-retry-no-events {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border-color: rgba(56, 189, 248, 0.38);
+  background: rgba(56, 189, 248, 0.12);
+  color: var(--cc-accent);
+}
+
+html[data-theme="light"] .cs-badge.cs-source-tool {
+  border-color: rgba(7, 89, 133, 0.28);
+  background: rgba(7, 89, 133, 0.08);
+  color: #075985;
+}
+
+html[data-theme="light"] .cs-btn-export {
+  border-color: rgba(7, 89, 133, 0.4);
+  background: rgba(7, 89, 133, 0.07);
+  color: #075985;
+}
+
+html[data-theme="light"] .cs-btn-export:hover {
+  border-color: #075985;
+  background: rgba(7, 89, 133, 0.13);
+}
+
+html[data-theme="light"] .cs-export-open {
+  border-color: rgba(7, 89, 133, 0.4);
+  background: rgba(7, 89, 133, 0.08);
+  color: #075985;
+}
+
+html[data-theme="light"] .cs-retry-no-events {
+  border-color: rgba(7, 89, 133, 0.4);
+  background: rgba(7, 89, 133, 0.08);
+  color: #075985;
+}
+
+html[data-theme="light"] .cs-retry-no-events:hover {
+  border-color: #075985;
+  background: rgba(7, 89, 133, 0.13);
+}
+
+.cs-export-path {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--cc-mono);
+  font-size: 10px;
+  color: var(--cc-text-muted);
+}
+
+.cs-export-path code {
+  font-family: inherit;
+  color: var(--cc-accent);
+}
+
+html[data-theme="light"] .cs-export-path code {
+  color: #075985;
+}
+
+.cs-export-bytes {
+  color: var(--cc-text-dim);
+  white-space: nowrap;
+}
+
+.cs-copy-fallback {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  max-height: 120px;
+  margin: 0;
+  padding: 6px 7px;
+  border: 1px solid var(--cc-border);
+  border-radius: 6px;
+  background: var(--cc-bg-2);
+  color: var(--cc-text);
+  font-family: var(--cc-mono);
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: auto;
+  resize: vertical;
+}
+
+.cs-worker-name {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cs-worker-tool {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--cc-accent);
+  font-family: var(--cc-mono);
+  font-size: 9.5px;
+  line-height: 1.45;
+}
+
+html[data-theme="light"] .cs-worker-tool {
+  color: #075985;
+}

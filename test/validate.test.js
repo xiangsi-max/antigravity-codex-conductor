@@ -133,7 +133,7 @@ test("validateToolArguments enforces declared required, type, enum, maxLength, m
   assert.throws(() => assertSafeShellFallbackArgs(["exec", "-c"]), /Missing config assignment/);
 });
 
-test("MCP server rejects invalid tool argument types with isError + field name and never false-positives on minimal valid args for all 35 tools", async () => {
+test("MCP server rejects invalid tool argument types with isError + field name and never false-positives on minimal valid args for all 36 tools", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-val-"));
   const server = createConductorServer({
     dataDir: tmpDir,
@@ -149,7 +149,7 @@ test("MCP server rejects invalid tool argument types with isError + field name a
       params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } } },
     });
     const { result: { tools } } = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(tools.length, 35);
+    assert.equal(tools.length, 36);
 
     // Explicit invalid type on codex_status({ taskId: {} })
     const badStatus = await server.handleMessage({

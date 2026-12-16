@@ -1036,6 +1036,102 @@ html[data-theme="light"] .cc-select {
   gap: 6px;
 }
 
+.cc-task-card .cc-source-tool {
+  background: rgba(56, 189, 248, 0.12);
+  color: var(--cc-accent);
+}
+
+html[data-theme="light"] .cc-task-card .cc-source-tool {
+  border-color: rgba(7, 89, 133, 0.28);
+  background: rgba(7, 89, 133, 0.08);
+  color: #075985;
+}
+
+.cc-prompt-preview {
+  width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--cc-text-muted);
+}
+
+.cc-batch-export .cc-btn {
+  padding: 3px 6px;
+  font-size: 10.5px;
+}
+
+.cc-export-events-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--cc-text-muted);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.cc-export-events-toggle input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--cc-accent);
+}
+
+.cc-retry-no-events {
+  padding: 3px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.12);
+  color: var(--cc-accent);
+}
+
+.cc-retry-no-events:hover:not(:disabled) {
+  border-color: var(--cc-accent);
+}
+
+html[data-theme="light"] .cc-retry-no-events {
+  border-color: rgba(7, 89, 133, 0.4);
+  background: rgba(7, 89, 133, 0.08);
+  color: #075985;
+}
+
+html[data-theme="light"] .cc-retry-no-events:hover:not(:disabled) {
+  border-color: #075985;
+  background: rgba(7, 89, 133, 0.13);
+}
+
+.cc-invocation {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.cc-invocation summary {
+  cursor: pointer;
+  color: var(--cc-accent);
+}
+
+html[data-theme="light"] .cc-invocation summary {
+  color: #075985;
+}
+
+.cc-invocation .cc-pre {
+  max-height: 32vh;
+  overflow: auto;
+}
+
+#transcript-copy-fallback {
+  display: block;
+  margin-top: 6px;
+  font-family: var(--cc-mono);
+}
+
+@media (max-width: 760px), (max-height: 560px) {
+  .cc-workers-page .cc-sidebar { overflow-y: auto; }
+  .cc-workers-page .cc-task-list { flex: none; overflow: visible; }
+}
+
 .cc-task-card:hover {
   border-color: rgba(56, 189, 248, 0.5);
 }
@@ -1494,4 +1590,104 @@ html[data-theme="light"] .cc-select {
   font-family: var(--cc-mono);
   font-size: 10.5px;
   color: var(--cc-success);
+}
+
+/* Search highlight, filter summary, chain & session export */
+.cc-hl {
+  background: rgba(250, 204, 21, 0.32);
+  color: inherit;
+  padding: 0 1px;
+  border-radius: 3px;
+  font-weight: 700;
+}
+
+.cc-filter-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cc-filter-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.12);
+  color: var(--cc-accent);
+  font-family: var(--cc-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+html[data-theme="light"] .cc-filter-count {
+  color: #075985;
+}
+
+.cc-filter-clear {
+  padding: 2px 8px;
+  font-size: 10.5px;
+}
+
+.cc-chain-export {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--cc-border);
+  border-radius: 8px;
+  background: var(--cc-bg);
+}
+
+.cc-chain-export-label {
+  align-self: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--cc-text-muted);
+}
+
+.cc-chain-export .cc-btn {
+  padding: 3px 8px;
+  font-size: 10.5px;
+}
+
+#session-export-status,
+#chain-export-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--cc-border);
+  border-left: 3px solid var(--cc-accent);
+  border-radius: 8px;
+  background: var(--cc-bg);
+  color: var(--cc-text);
+  font-size: 11.5px;
+}
+
+#session-export-status.cc-warn-callout,
+#chain-export-status.cc-warn-callout {
+  border-color: rgba(251, 191, 36, 0.42);
+  border-left-color: var(--cc-warning);
+  background: rgba(251, 191, 36, 0.1);
+  color: var(--cc-warning);
+}
+
+#session-export-status code,
+#chain-export-status code {
+  font-family: var(--cc-mono);
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
+
+#chain-copy-fallback,
+#session-copy-fallback {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  font-family: var(--cc-mono);
 }
