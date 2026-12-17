@@ -257,6 +257,39 @@ function createFakeAppClient() {
   return { client, children };
 }
 
+test("AppServerClient recovers from a broken stdin and ignores errors from replaced pipes", async () => {
+  const { client, children } = createFakeAppClient();
+  client._rpc = AppServerClient.prototype._rpc;
+  const pending = client.listModels();
+  await new Promise((resolve) => setImmediate(resolve));
+  children[0].stdin.emit("error", new Error("broken pipe"));
+  const failed = await pending;
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /stdin error: broken pipe/);
+  assert.equal(client.pending.size, 0);
+  assert.equal(client.proc, null);
+  client._rpc = async () => ({ data: [{ id: "reconnected" }] });
+  const result = await client.listModels();
+  assert.equal(result.models[0].id, "reconnected");
+  children[0].stdin.emit("error", new Error("late error"));
+  assert.equal(client.proc, children[1]);
+  await client.close();
+});
+
+test("cached UI models and quota follow the preferred provider even after a one-off override", async () => {
+  const { client } = createFakeAppClient();
+  client._rpc = async () => ({ data: [{ id: "override-model" }] });
+  await client.listModels({ provider: "override" });
+  await client.readRateLimits({ provider: "override" });
+  assert.equal(client.getCachedModels(), null);
+  assert.equal(client.getCachedModelInfo("override-model"), null);
+  assert.equal(client.getCachedQuota(), null);
+  client.getProvider = () => "override";
+  assert.equal(client.getCachedModelInfo("override-model").id, "override-model");
+  assert.equal(client.getCachedQuota().ok, true);
+  await client.close();
+});
+
 test("AppServerClient close during provider reset never spawns the replacement", async () => {
   const { client, children } = createFakeAppClient();
   await client._ensureStarted("provider-a");

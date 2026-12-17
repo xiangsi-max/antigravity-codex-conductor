@@ -147,12 +147,21 @@ export async function measureStore(storePath = path.join(REPO_ROOT, "src", "stor
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-measure-store-"));
   const seed = buildSeedTasks(200, 60);
 
+  function saveSeed(store) {
+    store.save();
+    const saved = JSON.parse(fs.readFileSync(store.statePath, "utf8"));
+    const count = Object.keys(saved.tasks).length;
+    if (count !== Object.keys(seed).length) {
+      throw new Error(`Invalid benchmark setup: saved ${count} of ${Object.keys(seed).length} tasks.`);
+    }
+  }
+
   try {
     // 1. State size + single sync write latency (20 runs)
     const dir1 = path.join(tmpDir, "sync");
     const store1 = new TaskStore({ dataDir: dir1, saveDelayMs: 50 });
     store1.tasks = structuredClone(seed);
-    store1.save();
+    saveSeed(store1);
     const stateJsonBytes = fs.statSync(store1.statePath).size;
 
     const writeDurationsMs = [];
@@ -182,7 +191,7 @@ export async function measureStore(storePath = path.join(REPO_ROOT, "src", "stor
       recentEvents: [],
     };
     store2.tasks[liveTask.taskId] = liveTask;
-    store2.save();
+    saveSeed(store2);
     const readProf2 = attachWriteProfiler(store2);
 
     const beforeBurst = readProf2();
@@ -230,7 +239,7 @@ export async function measureStore(storePath = path.join(REPO_ROOT, "src", "stor
       recentEvents: [],
     };
     store3.tasks[steadyTask.taskId] = steadyTask;
-    store3.save();
+    saveSeed(store3);
     const readProf3 = attachWriteProfiler(store3);
 
     const beforeSteady = readProf3();

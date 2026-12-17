@@ -201,6 +201,24 @@ test("TaskManager rework resumes source thread, builds feedback prompt, and pers
   fs.rmSync(cwd, { recursive: true, force: true });
 });
 
+test("a peer settings write during rework launch preserves the new history entry", async (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "cc-rework-peer-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const dataDir = path.join(cwd, "data");
+  const store = new TaskStore({ dataDir });
+  store.commitTask({ taskId: "root", status: "completed", codexThreadId: "thread", cwd });
+  const manager = new TaskManager({ store });
+  manager._spawnTask = async (cfg) => {
+    const task = store.commitTask({ taskId: cfg.taskId, status: "running", cwd });
+    new TaskStore({ dataDir }).setPreferredProvider("peer");
+    return task;
+  };
+  const task = await manager.rework({ taskId: "root", feedback: "Fix a regression" });
+  const saved = new TaskStore({ dataDir });
+  assert.equal(saved.getSettings().preferredProvider, "peer");
+  assert.equal(saved.getTask("root").reworkHistory?.[0]?.taskId, task.taskId);
+});
+
 test("TaskManager rework serializes concurrent rounds, bounds persisted history, and refreshes expired model tiers", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-rework-edge-"));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "cc-rework-edge-cwd-"));
@@ -1179,6 +1197,81 @@ test("mock Codex rejects incompatible approval and sandbox flags like the real C
   assert.match(result.stderr, /--sandbox <SANDBOX_MODE>.*cannot be used with '--approve-for-me'/);
 });
 
+test("a failed patch is not a changed file or a successful edit, but a successful recovery is honored", async (t) => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cc-failed-patch-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const cwd = path.join(tmp, "demo");
+  fs.mkdirSync(cwd);
+  execFileSync("git", ["init", "-q"], { cwd, windowsHide: true });
+  const store = new TaskStore({ dataDir: path.join(tmp, "data") });
+  let recovery;
+  const manager = new TaskManager({
+    store,
+    resolver: () => ({ ok: true, spawnCommand: "mock", spawnPrefixArgs: [] }),
+    spawnFn() {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      });
+      child.stdin.resume();
+      setImmediate(() => {
+        const edit = (type, status, file) => child.stdout.write(JSON.stringify({
+          type, item: { type: "file_change", status, changes: [{ path: file, kind: "update" }] },
+        }) + "\n");
+        edit("item.started", undefined, "refused.txt");
+        edit("item.completed", "failed", "refused.txt");
+        if (recovery) fs.writeFileSync(path.join(cwd, recovery + ".txt"), "done");
+        if (recovery === "retry") edit("item.completed", "completed", "retry.txt");
+        child.stdout.write('{"type":"turn.completed"}\n');
+        child.emit("close", 0, null);
+      });
+      return child;
+    },
+  });
+  for (recovery of ["", "retry", "other-tool"]) {
+    const task = await manager.dispatch({ cwd, role: "implementer", prompt: "Test patch result" });
+    const result = (await manager.waitForTasks({ taskIds: [task.taskId], timeoutMs: 5000 })).tasks[0];
+    assert.equal(result.status, recovery ? "completed" : "failed");
+    assert.deepEqual(result.filesChanged.map((f) => f.path), recovery === "retry" ? ["retry.txt"] : []);
+    if (!recovery) assert.match(result.error, /no file changes/);
+  }
+});
+
+test("TaskManager handles stdin errors and failed turns even when a worker exits with code zero", async (t) => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-worker-pipe-"));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const store = new TaskStore({ dataDir });
+  let scenario;
+  const manager = new TaskManager({
+    store, maxConcurrent: 1,
+    resolver: () => ({ ok: true, spawnCommand: "mock", spawnPrefixArgs: [] }),
+    spawnFn() {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      });
+      child.stdin.resume();
+      setImmediate(() => {
+        if (scenario === "pipe") child.stdin.emit("error", new Error("write EPIPE"));
+        else child.stdout.write('{"type":"turn.failed","error":{"message":"failed turn"}}\n');
+        if (scenario === "retry") child.stdout.write('{"type":"turn.completed"}\n');
+        child.emit("close", 0, null);
+      });
+      return child;
+    },
+  });
+  for (scenario of ["pipe", "failed", "retry"]) {
+    const task = await manager.dispatch({ cwd: dataDir, prompt: "Test", role: "reviewer" });
+    const result = await manager.waitForTasks({ taskIds: [task.taskId], timeoutMs: 5000 });
+    assert.equal(result.settled, true);
+    assert.equal(result.tasks[0].status, scenario === "retry" ? "completed" : "failed");
+    if (scenario !== "retry") assert.match(result.tasks[0].error, scenario === "pipe" ? /EPIPE/ : /failed turn/);
+    assert.equal(manager.scheduler.activeSlotCount(), 0);
+  }
+});
+
 test("TaskManager streams >100 KB UTF-8 prompt (Chinese + emoji) strictly via stdin, never argv", async () => {
   const { EventEmitter } = require("node:events");
   const { PassThrough } = require("node:stream");
@@ -1856,7 +1949,7 @@ test("read-only file context handles exact serialized and raw byte boundaries an
   }
 });
 
-test("TaskManager removes task directories when a spawned task is rejected for capacity", async () => {
+test("late capacity rejection removes the task directory and any already flushed task", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-capacity-cleanup-"));
   const cwd = path.join(tmpDir, "cwd");
   fs.mkdirSync(cwd);
@@ -1875,6 +1968,9 @@ test("TaskManager removes task directories when a spawned task is rejected for c
     });
     manager.scheduler.schedule = async (opts) => {
       opts.onCreate({ queued: false });
+      // An external workspace lock can take longer than the coalescing window.
+      store.flush();
+      assert.equal(new TaskStore({ dataDir: store.dataDir }).getTask(taskId).status, "running");
       opts.onCapacityRejected();
       throw new Error("Max concurrent Codex workers (1) reached. Wait for or cancel an active task first.");
     };
@@ -1895,6 +1991,7 @@ test("TaskManager removes task directories when a spawned task is rejected for c
     }), /Max concurrent/);
     assert.equal(fs.existsSync(store.getTaskDir(taskId)), false);
     assert.equal(store.getTask(taskId), null);
+    assert.equal(new TaskStore({ dataDir: store.dataDir }).getTask(taskId), null);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

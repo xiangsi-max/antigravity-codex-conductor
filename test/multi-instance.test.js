@@ -63,8 +63,8 @@ function spawnMcpServer(dataDir, extraEnv = {}) {
   let nextId = 1;
   const pending = new Map();
 
-  proc.stdout.on("data", (chunk) => {
-    buf += chunk.toString("utf8");
+  proc.stdout.setEncoding("utf8").on("data", (chunk) => {
+    buf += chunk;
     let nl;
     while ((nl = buf.indexOf("\n")) >= 0) {
       const line = buf.slice(0, nl).trim();
@@ -293,6 +293,87 @@ test("Reconcile treats self and absent owners as stale only when their children 
     }
   } finally {
     cleanupDir(dataDir);
+  }
+});
+
+test("a settings conflict preserves pending task writes and a read refresh preserves local edits", (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-refresh-"));
+  t.after(() => cleanupDir(dataDir));
+  const a = new TaskStore({ dataDir, saveDelayMs: 60_000 });
+  const b = new TaskStore({ dataDir });
+  a.putTask({ taskId: "pending", status: "running", eventsCount: 1 });
+  b.setPreferredProvider("peer");
+  assert.throws(() => a.setPreferredProvider("mine"), ConflictError);
+  assert.equal(a.getHealth().dirty, true);
+  assert.ok(a._timer, "the coalesced save must still be scheduled");
+  b.commitTask({ taskId: "other", status: "completed" });
+  assert.equal(a.refreshIfChanged(), true);
+  assert.equal(a.refreshIfChanged(), false);
+  assert.equal(a.getSettings().preferredProvider, "peer");
+  assert.equal(a.getTask("other").status, "completed");
+  assert.equal(a.getTask("pending").eventsCount, 1);
+  assert.equal(a.getHealth().writeCount, 0, "refresh is read-only");
+  assert.equal(a.flush(), true);
+  assert.equal(b.refreshIfChanged(), true);
+  assert.equal(b.getTask("pending").eventsCount, 1);
+  assert.equal(b.getSettings().preferredProvider, "peer");
+
+  a.putTask({ taskId: "other", status: "running", eventsCount: 2 });
+  b.clearFinished();
+  a.refreshIfChanged();
+  assert.equal(a.getTask("other"), null);
+  a.flush();
+  assert.equal(new TaskStore({ dataDir }).getTask("other"), null);
+});
+
+test("an idle instance cannot restore deleted tasks after deletion records are capped", (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-old-deletions-"));
+  t.after(() => cleanupDir(dataDir));
+  const tasks = {};
+  for (let i = 0; i < 501; i++) {
+    const taskId = "done_" + i;
+    tasks[taskId] = { taskId, status: "completed" };
+  }
+  const idle = new TaskStore({ dataDir, maxTasks: 501 });
+  idle.tasks = tasks;
+  idle.save();
+  const active = new TaskStore({ dataDir });
+  assert.equal(active.clearFinished(), 501);
+  assert.equal(Object.keys(JSON.parse(fs.readFileSync(active.statePath, "utf8")).deletedTasks).length, 500);
+  idle.setPreferredProvider("mine");
+  assert.deepEqual(new TaskStore({ dataDir }).listTasks(), []);
+});
+
+test("a live MCP peer sees committed settings and tasks and can wait for completion without claiming ownership", async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-watch-peer-"));
+  t.after(() => cleanupDir(dataDir));
+  const server = spawnMcpServer(dataDir, { CODEX_PATH: createMockShim(dataDir) });
+  const call = (name, args = {}) => server.request("tools/call", { name, arguments: args });
+  try {
+    await server.init();
+    const peer = new TaskStore({ dataDir });
+    peer.setCollaborationEnabled(true);
+    const task = { taskId: "peer", status: "queued", serverPid: process.pid, cwd: dataDir };
+    peer.commitTask(task);
+    const snapshot = (await call("codex_ui_snapshot")).structuredContent;
+    assert.equal(snapshot.settings.collaborationEnabled, true);
+    assert.equal(snapshot.tasks[0].status, "queued");
+    const cancelled = await call("codex_cancel", { taskId: task.taskId });
+    assert.equal(cancelled.isError, true);
+    assert.match(cancelled.content[0].text, /another Conductor instance/);
+    assert.equal(new TaskStore({ dataDir }).getTask(task.taskId).status, "queued");
+
+    const waiting = call("codex_wait", { taskIds: ["peer"], timeoutMs: 8000 });
+    await call("codex_list_tasks"); // Ensure the server has received the pending wait.
+    peer.commitTask({ ...task, status: "completed", lastMessage: "处理完成" });
+    const result = (await waiting).structuredContent;
+    assert.equal(result.settled, true);
+    assert.equal(result.timedOut, false);
+    assert.equal(result.tasks[0].lastMessage, "处理完成");
+    peer.clearFinished();
+    assert.deepEqual((await call("codex_list_tasks")).structuredContent.tasks, []);
+  } finally {
+    await server.close();
   }
 });
 

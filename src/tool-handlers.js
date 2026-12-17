@@ -777,7 +777,7 @@ function createToolHandlers(deps) {
     },
 
     async codex_open_status(args) {
-      const snap = await buildUiSnapshot(args.taskId ? String(args.taskId) : "");
+      const snap = await buildUiSnapshot(args.taskId || "", { diffSource: args.diffSource });
       return okResult(
         `Opened Codex Status sidebar (${snap.stats.total} tasks, ${snap.stats.running} running).`,
         snap
@@ -785,7 +785,7 @@ function createToolHandlers(deps) {
     },
 
     async codex_open_console(args) {
-      const snap = await buildUiSnapshot(args.taskId ? String(args.taskId) : "");
+      const snap = await buildUiSnapshot(args.taskId || "", { diffSource: args.diffSource });
       return okResult(
         `Opened Codex Conductor monitor (${snap.stats.total} tasks, ${snap.stats.running} running).`,
         snap
@@ -812,7 +812,7 @@ function createToolHandlers(deps) {
     },
 
     async codex_ui_set_provider(args) {
-      store.setPreferredProvider(args.provider);
+      store.updateSettings({ preferredProvider: args.provider ?? null }, { expectedSettingsVersion: args.expectedSettingsVersion });
       await appServerClient.reset();
       await getHealth(true);
       const snap = await buildUiSnapshot("");
@@ -820,7 +820,7 @@ function createToolHandlers(deps) {
     },
 
     async codex_ui_set_collab_mode(args) {
-      store.setCollaborationEnabled(Boolean(args.enabled));
+      store.updateSettings({ collaborationEnabled: Boolean(args.enabled) }, { expectedSettingsVersion: args.expectedSettingsVersion });
       const snap = await buildUiSnapshot("");
       return okResult("collab_mode_updated", snap);
     },

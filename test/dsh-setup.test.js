@@ -30,6 +30,46 @@ const {
 } = require("../src/dsh-setup");
 const { withFileLockSync, withFileLockAsync, readLockMetadata } = require("../src/file-lock");
 
+test("Windows DSH inspection finds the bundled CLI only when PATH and explicit overrides are absent", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-desktop-dsh-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const install = path.join(dir, "Desktop App");
+  const cli = path.join(install, "resources", "runtime", "cli", "bin", "dsh.cmd");
+  fs.mkdirSync(path.dirname(cli), { recursive: true });
+  fs.writeFileSync(cli, "");
+  const app = path.join(install, "DeepSeek Harness.exe");
+  fs.writeFileSync(app, "");
+  const env = { SystemRoot: dir, DSH_HOME: path.join(dir, "profiles-home"), PATH: "" };
+  const calls = [];
+  const manager = createDshSetupManager({
+    env, platform: "win32", homeDir: dir,
+    runDshCommand: async (bin, args) => {
+      calls.push([bin, ...args]);
+      if (bin === cli) return { ok: true, stdout: "0.3.0-rc.3" };
+      assert.equal(bin, path.join(dir, "System32", "reg.exe"));
+      assert.equal(args[0], "query");
+      assert.equal(args.at(-1), "InstallLocation");
+      return { ok: true, stdout: "    InstallLocation    REG_SZ    " + install + "\r\n" };
+    },
+  });
+  const result = await manager.inspect();
+  assert.equal(result.dshBinary, cli);
+  assert.equal(result.dshBinarySource, "desktop");
+  assert.equal(result.dshVersion, "0.3.0-rc.3");
+  assert.deepEqual(calls.at(-1), [cli, "--version"]);
+  env.PATH = path.dirname(cli);
+  assert.equal((await manager.inspect()).dshBinarySource, "PATH");
+  env.PATH = "";
+  env.DSH_CLI_PATH = path.join(dir, "missing.cmd");
+  calls.length = 0;
+  assert.equal((await manager.inspect()).dshInstalled, false);
+  assert.equal(calls.length, 0);
+  delete env.DSH_CLI_PATH;
+  fs.unlinkSync(app);
+  assert.equal((await manager.inspect()).dshInstalled, false);
+  assert.ok(calls.every(([bin]) => bin !== cli));
+});
+
 test("profile name, env key, version, and transient npx validators reject unsafe inputs", () => {
   assert.equal(isValidProfileName("tui"), true);
   assert.equal(isValidProfileName("desktop"), true);

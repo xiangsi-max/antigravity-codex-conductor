@@ -166,6 +166,7 @@
   let clipboardSeq = 0;
   let lastKnownProvider = null;
   let tierSaveError = "";
+  let toolError = "";
   let checkingUpdates = false;
   let updateCheckNotice = "";
   let updateCheckFailed = false;
@@ -803,6 +804,9 @@
     const profiles = (health && health.auth && health.auth.customProvider && health.auth.customProvider.providers) || [];
     const activeProv = settings.preferredProvider || (health && health.auth && health.auth.customProvider && health.auth.customProvider.activeProvider) || "";
     const activeProfile = profiles.find((p) => p.name === activeProv) || null;
+    const unlisted = ["preferredModel", "fastModel"]
+      .filter((key) => settings[key] && health?.unlistedModels?.[key] === settings[key])
+      .map((key) => settings[key]).join(", ");
     const offlineMsg =
       activeProfile && activeProfile.endpointType === "local-loopback" && activeProfile.localListening === false
         ? t("offlineBanner").replace("{provider}", activeProfile.name).replace("{port}", String(activeProfile.localPort || ""))
@@ -857,8 +861,12 @@
           </div>
         </div>
         ${renderUpdateBar()}
-        ${tierSaveError ? `<div class="cs-banner" role="alert">${esc(tierSaveError)}</div>` : ""}
+        ${toolError || tierSaveError ? `<div class="cs-banner" role="alert">${esc(toolError || tierSaveError)}
+          <button class="cs-btn" id="cs-dismiss-error" aria-label="${lang === "zh" ? "关闭错误提示" : "Dismiss error"}">×</button></div>` : ""}
         ${offlineMsg ? `<div class="cs-banner">${esc(offlineMsg)}</div>` : ""}
+        ${unlisted ? `<div class="cs-banner" role="alert">${esc(lang === "zh"
+          ? `当前模型列表中没有 ${unlisted}，请在控制台检查模型与通道。`
+          : `Model missing from the current list (${unlisted}). Check Models & Providers in the Console.`)}</div>` : ""}
         ${workersStrip}
         <div class="cs-body">${renderBody(task)}</div>
       </div>
@@ -916,6 +924,8 @@
       };
     }
 
+    const dismissError = document.getElementById("cs-dismiss-error");
+    if (dismissError) dismissError.onclick = () => { toolError = ""; tierSaveError = ""; render(); };
     const dismissUpdate = document.getElementById("cs-dismiss-update");
     if (dismissUpdate) {
       dismissUpdate.onclick = () => {
@@ -1068,7 +1078,10 @@
 
   bridge.onEvent((evt) => {
     if (!evt) return;
-    if (evt.type === "capabilities") {
+    if (evt.type === "toolError") {
+      toolError = evt.message;
+      renderFromBridge();
+    } else if (evt.type === "capabilities") {
       capabilities = evt.capabilities || {};
       renderFromBridge();
     } else if (evt.type === "locale" && evt.locale) {

@@ -696,7 +696,8 @@
   let modelSourceFilter = "all";
   let showAddForm = false;
   let editingSession = false;
-  let sessionDraft = { key: "", cwd: "", goal: "", decisions: "", constraints: "" };
+  let sessionDraft = { key: "", cwd: "", goal: "", decisions: "", constraints: "", revision: 0 };
+  let toolError = "";
   let reworkOpen = false;
   let reworkDraft = { targetTaskId: "", reviewTaskId: "", feedback: "", serviceTier: "" };
   let submittingReworkDraft = null;
@@ -3414,6 +3415,9 @@
         : "";
     const authMethod = (health && health.auth && health.auth.method) || "";
     const healthWarnings = health && Array.isArray(health.warnings) ? health.warnings : [];
+    const unlisted = ["preferredModel", "fastModel"].filter((key) =>
+      settings[key] && health?.unlistedModels?.[key] === settings[key]);
+    const unlistedNames = unlisted.map((key) => settings[key]).join(", ");
     const specificAuthBanner =
       !authOk && health && (authMethod === "missing-provider" || authMethod.startsWith("missing-env:"))
         ? (healthWarnings.find((w) => /is not defined in ~\/\.codex\/config\.toml|requires environment variable/.test(w)) || t("authWarn"))
@@ -3477,8 +3481,13 @@
         </div>
 
         ${renderUpdateBar()}
-        ${tierSaveError ? `<div class="cc-banner" role="alert">${esc(tierSaveError)}</div>` : ""}
+        ${toolError || tierSaveError ? `<div class="cc-banner" role="alert">${esc(toolError || tierSaveError)}
+          <button class="cc-btn" id="cc-dismiss-error" aria-label="${lang === "zh" ? "关闭错误提示" : "Dismiss error"}">×</button></div>` : ""}
         ${localOfflineMsg ? `<div class="cc-banner">${esc(localOfflineMsg)}</div>` : (specificAuthBanner ? `<div class="cc-banner">${esc(specificAuthBanner)}</div>` : "")}
+        ${unlisted.length ? `<div class="cc-banner" role="alert">
+          ${esc(lang === "zh" ? `当前 Codex 模型列表中没有 ${unlistedNames}，请检查通道或更换模型。` : `${unlistedNames} is missing from the current Codex model list. Check the provider or change models.`)}
+          <button class="cc-btn" id="cc-reset-unlisted">${lang === "zh" ? "仅清除未列出的模型" : "Clear unlisted models"}</button>
+        </div>` : ""}
 
         <nav class="cc-tabs">
           <button class="cc-tab ${activeTab === "overview" ? "active" : ""}" data-tab="overview">${esc(t("tabOverview"))}</button>
@@ -3506,6 +3515,12 @@
     };
 
     bind("cc-refresh", () => void bridge.refresh());
+    bind("cc-reset-unlisted", () => {
+      const patch = Object.fromEntries(unlisted.map((key) => [key, ""]));
+      if (Number.isInteger(health?.store?.settingsVersion)) patch.expectedSettingsVersion = health.store.settingsVersion;
+      void bridge.updateSettings(patch);
+    });
+    bind("cc-dismiss-error", () => { toolError = ""; tierSaveError = ""; render(); });
     bind("cc-copy-dsh-config", async () => {
       if (!snapshot) return;
       const myClipboardSeq = ++clipboardSeq;
@@ -3792,6 +3807,7 @@
       const tasksList = (snapshot && Array.isArray(snapshot.tasks)) ? snapshot.tasks : [];
       const selTk = tasksList.find((tk) => tk.taskId === selectedTaskId) || tasksList[0] || null;
       sessionDraft = {
+        revision: sess ? Number(sess.briefRevision || 1) : 0,
         key: (sess && sess.key) || (selTk && selTk.sessionKey) || "",
         cwd: (sess && sess.cwd) || (selTk && selTk.cwd) || "",
         goal: (sess && sess.goal) || "",
@@ -3813,18 +3829,23 @@
       const dEl = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("f-sess-decisions"));
       const cEl = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("f-sess-constraints"));
       const splitLines = (v) => String(v || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const draft = sessionDraft;
       const saved = await bridge.manageSession({
         action: "update",
+        expectedBriefRevision: draft.revision,
         key: sessionDraft.key || undefined,
         cwd: sessionDraft.cwd || undefined,
         goal: gEl ? gEl.value : sessionDraft.goal,
         decisions: splitLines(dEl ? dEl.value : sessionDraft.decisions),
         constraints: splitLines(cEl ? cEl.value : sessionDraft.constraints),
       });
-      if (saved) {
+      if (draft !== sessionDraft || !editingSession) return;
+      if (saved && !saved.isError) {
         editingSession = false;
-        render();
+      } else {
+        toolError = saved?.content?.[0]?.text || (lang === "zh" ? "无法保存会话简报。" : "Could not save the session brief.");
       }
+      render();
     });
     bind("cc-clear-session", async () => {
       const btn = document.getElementById("cc-clear-session");
@@ -4385,7 +4406,10 @@
 
   bridge.onEvent((evt) => {
     if (!evt) return;
-    if (evt.type === "capabilities") {
+    if (evt.type === "toolError") {
+      toolError = evt.message;
+      renderFromBridge();
+    } else if (evt.type === "capabilities") {
       capabilities = evt.capabilities || {};
       renderFromBridge();
     } else if (evt.type === "locale" && evt.locale) {
@@ -4408,6 +4432,11 @@
         lastDshDataDir = nextDshDataDir;
       }
       if (providerChanged) {
+        quotaState = evt.data?.quota || null;
+        if (!quotaState) void bridge.getQuota(false);
+        threadsState = null;
+        didInitialThreads = activeTab === "threads";
+        if (didInitialThreads) void bridge.manageThreads({ action: "list" });
         modelsState = evt.data && evt.data.models ? evt.data.models : null;
         if (!modelsState) void bridge.getModels(true);
       } else if (evt.data && evt.data.models && !modelsState) {

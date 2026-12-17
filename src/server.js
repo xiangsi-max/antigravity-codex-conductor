@@ -45,6 +45,11 @@ const VERSION = require("./version");
 
 const MAX_MCP_FRAME_BYTES = 16 * 1024 * 1024;
 const MAX_MCP_HEADER_BYTES = 8 * 1024;
+// Settings writes compare the version the client last saw against the file under lock.
+const SETTINGS_WRITERS = new Set([
+  "codex_set_provider", "codex_set_model", "codex_set_collab_mode",
+  "codex_ui_set_provider", "codex_ui_set_model", "codex_ui_set_collab_mode", "codex_ui_update_settings",
+]);
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   "2025-11-25",
@@ -52,6 +57,32 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   "2025-03-26",
   "2024-11-05",
 ]);
+
+function withStoreWarnings(health, sharedSessions, externalProviders) {
+  const errors = [sharedSessions.getLoadError?.(), externalProviders.getLoadError?.()].filter(Boolean);
+  if (!errors.length) return health;
+  return { ...health, warnings: [...(health.warnings || []), ...errors] };
+}
+
+// A saved override can outlive its provider. Use an existing catalog only,
+// so Doctor and read-only snapshots never start a worker to discover models.
+function withModelWarnings(health, settings, catalog, externalProviders) {
+  const provider = settings.preferredProvider || health.auth?.customProvider?.effectiveProvider || "openai";
+  if (provider !== "openai" || health.auth?.method !== "codex-login" ||
+      !catalog?.ok || !catalog.models?.length) return health;
+  const unlistedModels = {};
+  const warnings = [];
+  for (const key of ["preferredModel", "fastModel"]) {
+    const id = settings[key];
+    if (!id || (key === "fastModel" && !settings.quotaSaverMode)) continue;
+    if (catalog.models.some((m) => m.id === id) || externalProviders.inspectExternalModel?.(id)) continue;
+    unlistedModels[key] = id;
+    warnings.push(`Saved ${key} "${id}" is absent from the current Codex model list. Check the provider or select an available model.`);
+  }
+  return warnings.length
+    ? { ...health, unlistedModels, warnings: [...(health.warnings || []), ...warnings] }
+    : health;
+}
 
 /**
  * Create a testable Codex Conductor MCP Server instance.
@@ -116,9 +147,7 @@ function createConductorServer(opts = {}) {
   }
   const healthInspector = opts.healthInspector || inspectCodexHealth;
   const openWorld = typeof opts.openWorldHint === "boolean" ? opts.openWorldHint : isOpenWorldHintEnabled();
-  let cachedHealth = null;
-  let cachedHealthAt = 0;
-  let cachedHealthProvider = "";
+  let healthRequest = null;
 
   const clientState = {
     supportsUi: false,
@@ -128,22 +157,29 @@ function createConductorServer(opts = {}) {
   async function getHealth(force = false) {
     const now = Date.now();
     const preferredProvider = store.getSettings().preferredProvider || "";
-    if (
-      force ||
-      !cachedHealth ||
-      now - cachedHealthAt >= 15000 ||
-      cachedHealthProvider !== preferredProvider
-    ) {
-      cachedHealth = await healthInspector({ preferredProvider });
-      cachedHealthAt = now;
-      cachedHealthProvider = preferredProvider;
+    if (force || !healthRequest || now - healthRequest.at >= 15000 || healthRequest.provider !== preferredProvider) {
+      healthRequest = {
+        at: now,
+        provider: preferredProvider,
+        result: healthInspector({ preferredProvider }),
+      };
+    }
+    // Concurrent snapshot requests share the probe. A late failure cannot invalidate a newer one.
+    const request = healthRequest;
+    let health;
+    try {
+      health = await request.result;
+    } catch (err) {
+      if (request === healthRequest) healthRequest = null;
+      throw err;
     }
     const appServerStderrTail =
       typeof appServerClient.getStderrTail === "function"
         ? appServerClient.getStderrTail()
         : "";
+    const checked = withStoreWarnings(health, sharedSessions, externalProviders);
     return {
-      ...cachedHealth,
+      ...withModelWarnings(checked, store.getSettings(), appServerClient.getCachedModels?.(), externalProviders),
       store: store.getHealth(),
       appServer: {
         running: typeof appServerClient.isRunning === "function" ? appServerClient.isRunning() : false,
@@ -327,6 +363,12 @@ function createConductorServer(opts = {}) {
       }
       const projectedArgs = projectToolArguments(tool.inputSchema, args);
       try {
+        if (!SETTINGS_WRITERS.has(name)) {
+          const previousInterval = store.getSettings().updateCheckIntervalHours;
+          if (store.refreshIfChanged?.() && store.getSettings().updateCheckIntervalHours !== previousInterval) {
+            updateChecker.rescheduleAutoRefresh?.();
+          }
+        }
         const result = await handleToolCall(name, projectedArgs);
         return { jsonrpc: "2.0", id, result };
       } catch (err) {
@@ -414,15 +456,17 @@ async function runDoctorCli(argv = process.argv.slice(2)) {
   }
   const store = new TaskStore({ dataDir });
   const extStore = new ExternalProviderStore({ dataDir: store.dataDir });
+  const sharedSessions = new SharedSessionStore({ dataDir: store.dataDir });
   const updateChecker = new UpdateChecker({
     dataDir: store.dataDir,
     currentVersion: VERSION,
     getIntervalHours: () => store.getSettings().updateCheckIntervalHours,
   });
-  const [health, updateCheck] = await Promise.all([
+  const [inspectedHealth, updateCheck] = await Promise.all([
     inspectCodexHealth({ preferredProvider: store.getSettings().preferredProvider || "" }),
     updateChecker.check({ timeoutMs: 4000 }),
   ]);
+  const health = withStoreWarnings(inspectedHealth, sharedSessions, extStore);
   const rootDir = path.resolve(__dirname, "..");
   const hooksPresent = fs.existsSync(path.join(rootDir, "hooks.json"));
   let uiHealthy = false;
@@ -653,8 +697,10 @@ function startStdioServer(argv = process.argv.slice(2)) {
     }
     process.exit(1);
   });
-  let framingMode = "line";
   let rawBuffer = Buffer.alloc(0);
+  let storage = Buffer.alloc(0);
+  let pendingBodyBytes = null;
+  let lineScanStart = 0;
 
   /** @type {Set<Promise<void>>} */
   const pendingWrites = new Set();
@@ -717,11 +763,22 @@ function startStdioServer(argv = process.argv.slice(2)) {
 
   function drain() {
     while (rawBuffer.length > 0) {
+      if (pendingBodyBytes !== null) {
+        if (rawBuffer.length < pendingBodyBytes) return;
+        const text = rawBuffer.toString("utf8", 0, pendingBodyBytes);
+        rawBuffer = rawBuffer.subarray(pendingBodyBytes);
+        pendingBodyBytes = null;
+        try {
+          dispatch(JSON.parse(text), "lsp");
+        } catch {
+          // Ignore malformed frame
+        }
+        continue;
+      }
       while (rawBuffer.length > 0 && (rawBuffer[0] === 0x0a || rawBuffer[0] === 0x0d)) rawBuffer = rawBuffer.subarray(1);
       if (rawBuffer.length === 0) return;
       const head = rawBuffer.subarray(0, Math.min(rawBuffer.length, 64)).toString("utf8");
-      if (/^[ \t]*Content-Length[ \t]*:/i.test(head)) {
-        framingMode = "lsp";
+      if (/^[ \t]*Content-(?:Length|Type)[ \t]*:/i.test(head)) {
         const sep = rawBuffer.indexOf("\r\n\r\n");
         const lfSep = rawBuffer.indexOf("\n\n");
         const headerEnd = sep < 0 ? lfSep : lfSep < 0 ? sep : Math.min(sep, lfSep);
@@ -753,23 +810,19 @@ function startStdioServer(argv = process.argv.slice(2)) {
           rejectInput("Content-Length exceeds " + MAX_MCP_FRAME_BYTES + " bytes");
           return;
         }
-        const total = headerEnd + sepLen + contentLen;
-        if (rawBuffer.length < total) return;
-        const text = rawBuffer.subarray(headerEnd + sepLen, total).toString("utf8");
-        rawBuffer = rawBuffer.subarray(total);
-        try {
-          dispatch(JSON.parse(text), "lsp");
-        } catch {
-          // Ignore malformed frame
-        }
+        rawBuffer = rawBuffer.subarray(headerEnd + sepLen);
+        lineScanStart = 0;
+        pendingBodyBytes = contentLen || null;
         continue;
       }
 
-      const nl = rawBuffer.indexOf(0x0a);
+      const nl = rawBuffer.indexOf(0x0a, lineScanStart);
       if (nl < 0) {
+        lineScanStart = rawBuffer.length;
         if (rawBuffer.length > MAX_MCP_FRAME_BYTES) rejectInput("JSON line exceeds 16 MiB");
         return;
       }
+      lineScanStart = 0;
       if (nl > MAX_MCP_FRAME_BYTES) {
         rejectInput("JSON line exceeds 16 MiB");
         return;
@@ -778,7 +831,7 @@ function startStdioServer(argv = process.argv.slice(2)) {
       rawBuffer = rawBuffer.subarray(nl + 1);
       if (!line) continue;
       try {
-        dispatch(JSON.parse(line), framingMode);
+        dispatch(JSON.parse(line), "line");
       } catch {
         // Ignore malformed JSON line
       }
@@ -810,8 +863,26 @@ function startStdioServer(argv = process.argv.slice(2)) {
   process.stdin.on("data", (chunk) => {
     if (inputRejected || closing) return;
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
-    rawBuffer = rawBuffer.length === 0 ? buf : Buffer.concat([rawBuffer, buf]);
+    // Keep complete single-chunk frames zero-copy. For fragmented frames grow
+    // geometrically instead of recopying the entire prefix on every read.
+    if (!rawBuffer.length) {
+      rawBuffer = buf;
+    } else {
+      const needed = rawBuffer.length + buf.length;
+      if (storage.length < needed) {
+        storage = Buffer.allocUnsafe(Math.max(needed, Math.min(2 * needed, MAX_MCP_FRAME_BYTES)));
+      }
+      if (rawBuffer.buffer !== storage.buffer || rawBuffer.byteOffset !== storage.byteOffset) {
+        rawBuffer.copy(storage);
+      }
+      buf.copy(storage, rawBuffer.length);
+      rawBuffer = storage.subarray(0, needed);
+    }
     drain();
+    if (!rawBuffer.length) {
+      rawBuffer = Buffer.alloc(0);
+      storage = Buffer.alloc(0);
+    }
   });
   process.stdin.on("end", handleInputClosed);
   process.stdin.on("close", handleInputClosed);

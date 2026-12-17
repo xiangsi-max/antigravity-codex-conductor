@@ -3,7 +3,23 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { parseCodexJsonlLine, createStreamParser } = require("../src/event-parser");
+const { parseCodexJsonlLine, createStreamParser, truncateText } = require("../src/event-parser");
+
+test("worker JSONL preserves split UTF-8, mixed content and the last unterminated event", () => {
+  const events = [];
+  const parser = createStreamParser((event) => events.push(event));
+  const input = [
+    { type: "item.completed", item: { type: "file_change", changes: [{ path: "文档/🚀.md" }] } },
+    { type: "item.completed", item: { type: "message", content: [null, { text: "完成" }, "🚀"] } },
+  ].map((item) => JSON.stringify(item)).join("\r\n");
+  for (const byte of Buffer.from(input)) parser.push(Buffer.from([byte]));
+  parser.flush();
+  parser.flush();
+  assert.equal(events.length, 2);
+  assert.equal(events[0].files[0].path, "文档/🚀.md");
+  assert.equal(events[1].text, "完成\n🚀");
+  assert.equal(truncateText("好🚀", 2), "好… [truncated 2 chars]");
+});
 
 test("parseCodexJsonlLine extracts thread_id, commands, file changes, messages, and usage", () => {
   const t = parseCodexJsonlLine('{"type":"thread.started","thread_id":"th_123"}');

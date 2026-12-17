@@ -1327,6 +1327,31 @@ function createDshSetupManager(opts = {}) {
   const serverScriptPath = path.resolve(opts.serverScriptPath || path.join(__dirname, "server.js"));
   const nodeExecPath = opts.nodeExecPath || process.execPath;
   const runCmd = opts.runDshCommand || defaultRunDshCommand;
+  // The Windows desktop installer bundles the CLI, but need not add it to PATH.
+  // Query only its registered install location. Never execute an uninstall string.
+  async function findDesktopCli(deadlineMs) {
+    const windowsDir = env.SystemRoot || env.SYSTEMROOT;
+    if (platform !== "win32" || !windowsDir || !path.isAbsolute(windowsDir)) return null;
+    const reg = path.join(windowsDir, "System32", "reg.exe");
+    const key = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\1bf39983-50d0-5fe0-9ef4-cece76f67c5e";
+    for (const hive of ["HKCU", "HKLM"]) {
+      const timeoutMs = Math.min(2000, (deadlineMs ?? Infinity) - Date.now());
+      if (timeoutMs <= 100) break;
+      const result = await runCmd(reg, ["query", hive + "\\" + key, "/v", "InstallLocation"], { timeoutMs, env, platform });
+      const location = result.ok && result.stdout.match(/^\s*InstallLocation\s+REG_SZ\s+(.+)$/im)?.[1].trim();
+      if (!location || !path.isAbsolute(location) || location.startsWith("\\\\") || CMD_QUOTED_UNSAFE_RE.test(location)) continue;
+      const executable = path.join(location, "resources", "runtime", "cli", "bin", "dsh.cmd");
+      try {
+        if (!fs.lstatSync(path.join(location, "DeepSeek Harness.exe")).isFile() ||
+            !fs.lstatSync(executable).isFile()) continue;
+        return { ok: true, executable, isCmdShim: true, source: "desktop" };
+      } catch {
+        // A registry entry can outlive the application.
+      }
+    }
+    return null;
+  }
+
   const getHealth = opts.getHealth || null;
   const store = opts.store || null;
   const installTotalTimeoutMs =
@@ -1551,7 +1576,8 @@ function createDshSetupManager(opts = {}) {
       dshVersion = params.cachedCli.dshVersion;
       dshVersionError = params.cachedCli.dshVersionError;
     } else {
-      const bin = resolveDshBinary({ env, platform });
+      let bin = resolveDshBinary({ env, platform });
+      if (!bin.ok && bin.source === "none") bin = await findDesktopCli(params.deadlineMs) || bin;
       dshInstalled = Boolean(bin.ok && bin.executable);
       dshBinary = bin.executable;
       dshBinarySource = bin.source;

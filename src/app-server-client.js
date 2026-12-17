@@ -148,16 +148,16 @@ class AppServerClient {
   }
 
   getCachedModels() {
-    return this._modelsCache ? this._modelsCache.data : null;
+    return this._modelsCache?.provider === (this.getProvider() || null) ? this._modelsCache.data : null;
   }
 
   /** @param {string} modelId */
   getCachedModelInfo(modelId) {
-    return this._modelsCache?.data?.models?.find((model) => model.id === modelId) || null;
+    return this.getCachedModels()?.models?.find((model) => model.id === modelId) || null;
   }
 
   getCachedQuota() {
-    return this._quotaCache ? this._quotaCache.data : null;
+    return this._quotaCache?.provider === (this.getProvider() || null) ? this._quotaCache.data : null;
   }
 
   /** @param {string} text */
@@ -490,6 +490,11 @@ class AppServerClient {
       this._stderrDecoder = new StringDecoder("utf8");
       this._stderrTruncated = false;
 
+      child.stdin?.on("error", (err) => {
+        if (this.proc !== child) return;
+        this._rejectAllPending(`codex app-server stdin error: ${err.message}`);
+        void this._closeNow(child).catch(() => {});
+      });
       if (child.stdout) {
         child.stdout.on("data", (c) => {
           if (this._procGen === procGen) this._handleStdoutChunk(c, stdoutDecoder);

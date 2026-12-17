@@ -100,6 +100,118 @@ async function withToolFixture(optionsOrFn, maybeFn) {
   }
 }
 
+test("unreadable sessions and providers survive writes, report diagnostics, and recover without restart", async () => {
+  await withToolFixture(async ({ call, dataDir, sharedSessions, externalProviders }) => {
+    const sessionsPath = path.join(dataDir, "sessions.json");
+    const providersPath = path.join(dataDir, "providers.json");
+    const provider = { id: "local", baseUrl: "http://localhost:1234/v1" };
+    for (const [sessions, providers] of [
+      ['{"sessions":', '{"providers": private-config-excerpt }'],
+      ['{"sessions":[]}', '{"providers":{}}'],
+      ['{"sessions":{"main":false}}', '{"providers":[null]}'],
+    ]) {
+      fs.writeFileSync(sessionsPath, sessions);
+      fs.writeFileSync(providersPath, providers);
+      const doc = await call("codex_doctor");
+      assert.match(doc.content[0].text, /Cannot read sessions\.json/);
+      assert.match(doc.content[0].text, /Cannot read providers\.json/);
+      assert.doesNotMatch(JSON.stringify(doc), /private-config-excerpt/);
+      const snapshot = (await call("codex_ui_snapshot")).structuredContent;
+      assert.deepEqual(snapshot.sessions, []);
+      assert.deepEqual(snapshot.externalProviders, []);
+      assert.throws(() => sharedSessions.recordTurn("demo", { taskId: "t", role: "reviewer" }), /sessions\.json/);
+      assert.throws(() => sharedSessions.upsertBrief("demo", { goal: "edit" }), /sessions\.json/);
+      assert.throws(() => sharedSessions.clearSession("demo"), /sessions\.json/);
+      assert.throws(() => sharedSessions.save(), /sessions\.json/);
+      assert.throws(() => externalProviders.upsert(provider), /providers\.json/);
+      assert.equal(fs.readFileSync(sessionsPath, "utf8"), sessions);
+      assert.equal(fs.readFileSync(providersPath, "utf8"), providers);
+    }
+    fs.writeFileSync(sessionsPath, '{"sessions":{"demo":{"goal":"original"}}}');
+    fs.writeFileSync(providersPath, JSON.stringify([provider]));
+    assert.equal(sharedSessions.getSession("demo").goal, "original");
+    assert.equal(externalProviders.listSanitized()[0].id, provider.id);
+    assert.doesNotMatch((await call("codex_doctor")).content[0].text, /Cannot read/);
+    assert.equal(sharedSessions.upsertBrief("demo", { goal: "repaired" }).goal, "repaired");
+    assert.equal(externalProviders.setEnabled("local", true).enabled, true);
+  });
+});
+
+test("Quick settings reject stale edits from another view of the same server and allow unrelated changes", async () => {
+  await withToolFixture(async ({ call, store }) => {
+    const initial = (await call("codex_ui_snapshot")).structuredContent;
+    const expectedSettingsVersion = initial.health.store.settingsVersion;
+    store.updateSettings({ preferredModel: "recent", preferredProvider: "openai", collaborationEnabled: true });
+    const saved = store.getSettings();
+    for (const [tool, args] of [
+      ["codex_ui_set_model", { model: "stale" }],
+      ["codex_ui_set_provider", { provider: "auto" }],
+      ["codex_ui_set_collab_mode", { enabled: false }],
+    ]) {
+      const failed = await call(tool, { ...args, expectedSettingsVersion });
+      assert.equal(failed.isError, true, tool);
+      assert.match(failed.content[0].text, /Settings conflict/);
+      assert.deepEqual(store.getSettings(), saved);
+    }
+    const result = await call("codex_ui_set_model", { fastModel: "other", expectedSettingsVersion });
+    assert.equal(result.structuredContent.settings.fastModel, "other");
+    assert.equal(result.structuredContent.settings.preferredModel, "recent");
+  });
+});
+
+test("A slow diff cannot pair the latest settings with an older revision in a snapshot", async () => {
+  await withToolFixture(async ({ call, store, server }) => {
+    store.putTask({ taskId: "slow", status: "completed", createdAt: new Date().toISOString() });
+    server.taskManager.getTaskDiff = async () => {
+      store.updateSettings({ preferredModel: "new" });
+      return null;
+    };
+    const result = (await call("codex_ui_snapshot", { taskId: "slow" })).structuredContent;
+    assert.equal(result.settings.preferredModel, "new");
+    assert.equal(result.health.store.settingsVersion, store.getHealth().settingsVersion);
+  });
+});
+
+test("Doctor flags stale saved model IDs only with a successful matching Codex catalog", async () => {
+  await withToolFixture({
+    healthInspector: async () => ({ ok: true, auth: { configured: true, method: "codex-login" } }),
+  }, async ({ call, store, externalProviders }) => {
+    const stale = { preferredModel: "old/gpt-5.3-codex", fastModel: "old/fast" };
+    store.updateSettings(stale);
+    const doctor = async () => (await call("codex_doctor")).structuredContent;
+    assert.equal((await doctor()).unlistedModels, undefined);
+    assert.equal((await call("codex_ui_models")).structuredContent.ok, true);
+    assert.deepEqual((await doctor()).unlistedModels, stale);
+    const snap = (await call("codex_ui_snapshot")).structuredContent;
+    assert.deepEqual(snap.health.unlistedModels, stale);
+    assert.equal(snap.settings.preferredModel, stale.preferredModel);
+    store.updateSettings({ preferredModel: "gpt-5.3-codex", quotaSaverMode: false });
+    assert.equal((await doctor()).unlistedModels, undefined);
+    externalProviders.upsert({ id: "old", baseUrl: "https://api.example.invalid/v1", defaultModel: "fast" });
+    store.updateSettings({ quotaSaverMode: true });
+    assert.equal((await doctor()).unlistedModels, undefined);
+    store.updateSettings({ preferredProvider: "other", preferredModel: "unlisted" });
+    assert.equal((await doctor()).unlistedModels, undefined);
+  });
+});
+
+test("concurrent health reads share a probe and retry failed probes", async () => {
+  let calls = 0;
+  await withToolFixture({
+    healthInspector: async () => {
+      if (++calls === 1) throw new Error("temporary probe failure");
+      return { ok: true };
+    },
+  }, async ({ call }) => {
+    const pair = () => Promise.all([call("codex_doctor"), call("codex_ui_snapshot")]);
+    assert.ok((await pair()).every((r) => r.isError));
+    assert.ok((await pair()).every((r) => !r.isError));
+    assert.equal(calls, 2);
+    await call("codex_doctor", { refresh: true });
+    assert.equal(calls, 3);
+  });
+});
+
 test("CLI invocation sidecar, compact snapshot and gated transcript exports", async () => {
   await withToolFixture(async ({ call, server, store, dataDir }) => {
     await call("codex_set_collab_mode", { enabled: true });
@@ -546,7 +658,7 @@ test("DSH current MCP protocol request negotiates the supported fallback and cor
   });
 });
 
-test("tools/list preserves invariants (36 tools, 208 params, exact openWorld/destructive sets, TDQS sections) and matches readable tool-schema snapshot", async () => {
+test("tools/list preserves invariants (36 tools, 211 params, exact openWorld/destructive sets, TDQS sections) and matches readable tool-schema snapshot", async () => {
   await withToolFixture(async ({ server }) => {
     await server.handleMessage({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } } } });
     const { result: { tools } } = await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" });
@@ -566,7 +678,7 @@ test("tools/list preserves invariants (36 tools, 208 params, exact openWorld/des
     ];
 
     assert.equal(tools.length, 36);
-    assert.equal(tools.flatMap((tool) => Object.keys(tool.inputSchema.properties)).length, 208);
+    assert.equal(tools.flatMap((tool) => Object.keys(tool.inputSchema.properties)).length, 211);
     assert.deepEqual(tools.filter((tool) => tool.annotations.openWorldHint).map((t) => t.name).sort(), expectedOpenWorld);
     assert.deepEqual(tools.filter((tool) => tool.annotations.destructiveHint).map((t) => t.name).sort(), expectedDestructive);
     assert.equal(tools.filter((tool) => tool.annotations.title).length, 36);
@@ -610,6 +722,7 @@ test("MCP server supports codex_rework, codex_ui_rework, serviceTier validation/
   let fetchCalls = 0;
   await withToolFixture({
     autoCheckUpdates: true,
+    env: {},
     updateFetchFn: async () => {
       fetchCalls += 1;
       return {
@@ -742,6 +855,7 @@ test("MCP server supports codex_rework, codex_ui_rework, serviceTier validation/
 test("codex_ui_update_settings controls periodic checks and codex_ui_check_updates forces a refresh", async () => {
   let fetchCalls = 0;
   await withToolFixture({
+    env: {},
     updateFetchFn: async () => {
       fetchCalls += 1;
       return {
@@ -843,6 +957,24 @@ test("codex_wait distinguishes all-missing IDs and codex_cancel stops live worke
     assert.equal(liveWaitRes.settled, true);
     assert.equal(liveWaitRes.timedOut, false);
     assert.equal(liveWaitRes.tasks[0].status, "cancelled");
+  });
+});
+
+test("both open tools honor an explicit snapshot diff, including when it is unavailable", async () => {
+  await withToolFixture(async ({ call, store, dataDir }) => {
+    const taskId = "has_snapshot";
+    store.commitTask({ taskId, status: "completed", cwd: dataDir });
+    for (const tool of ["codex_open_status", "codex_open_console"]) {
+      const diff = (await call(tool, { taskId, diffSource: "snapshot" })).structuredContent.selectedDiff;
+      assert.equal(diff.source, "snapshot");
+      assert.equal(diff.available, false);
+    }
+    store.writeDiffSnapshot(taskId, { available: true, complete: true, patch: "saved diff" });
+    for (const tool of ["codex_open_status", "codex_open_console"]) {
+      const diff = (await call(tool, { taskId, diffSource: "snapshot" })).structuredContent.selectedDiff;
+      assert.equal(diff.source, "snapshot");
+      assert.equal(diff.patch, "saved diff");
+    }
   });
 });
 
@@ -1169,7 +1301,7 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
         parameterCount++;
       }
     }
-    assert.equal(parameterCount, 208);
+    assert.equal(parameterCount, 211);
     const properties = (name) => tools.find((tool) => tool.name === name).inputSchema.properties;
     for (const name of ["codex_ask", "codex_dispatch", "codex_resume", "codex_fork", "codex_review", "codex_rework"]) {
       assert.equal(properties(name).reasoningEffort.type, "string", name);
@@ -1561,6 +1693,30 @@ test("MCP server handles initialize, tools/list, resources/read, and error codes
   }
 });
 
+test("stdio keeps the reply framing of each large UTF-8 request on a mixed stream", (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-stdio-mixed-"));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const ping = (id) => JSON.stringify({
+    jsonrpc: "2.0", id, method: "ping", params: { text: "任务🚀".repeat(120000) },
+  });
+  const frame = (id, typeFirst) => {
+    const body = " \n" + ping(id);
+    const type = typeFirst ? "Content-Type: application/json\r\n" : "";
+    return type + "Content-Length: " + Buffer.byteLength(body) + "\r\n\r\n" + body;
+  };
+  const input = frame("帧一", false) + ping("行一") + "\n" + frame("帧二", true) + ping("行二") + "\r\n";
+  const out = execFileSync(process.execPath, [SERVER_PATH, "--data-dir=" + dataDir], {
+    env: { ...process.env, CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK: "1" },
+    input, encoding: "utf8", timeout: 15000, windowsHide: true,
+  });
+  const reply = (id) => JSON.stringify({ jsonrpc: "2.0", id, result: {} });
+  for (const id of ["帧一", "帧二"]) {
+    assert.ok(out.includes("Content-Length: " + Buffer.byteLength(reply(id)) + "\r\n\r\n" + reply(id)));
+  }
+  for (const id of ["行一", "行二"]) assert.ok(out.includes(reply(id) + "\n"));
+  assert.equal(out.match(/Content-Length:/g).length, 2);
+});
+
 test("Stdio server supports Content-Length LSP framing", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-lsp-"));
   const proc = spawn(process.execPath, [SERVER_PATH, `--data-dir=${tmpDir}`], {
@@ -1903,7 +2059,7 @@ test("N16 stdio dispatcher returns -32603 error and logs to stderr; unknown serv
       windowsHide: true,
     });
     let out = "";
-    proc.stdout.on("data", (chunk) => { out += chunk.toString("utf8"); });
+    proc.stdout.setEncoding("utf8").on("data", (chunk) => { out += chunk; });
     proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {} } })}\n`);
     proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "codex_wait", arguments: { taskIds: ["missing_eof_id"], mode: "any", timeoutMs: 5500 } } })}\n`);
     proc.stdin.end(); // Half-close stdin immediately while id:2 is still in flight (>5s)
@@ -1951,7 +2107,7 @@ test("N16 stdio dispatcher returns -32603 error and logs to stderr; unknown serv
     slowProc.stdin.end();
 
     await new Promise((r) => setTimeout(r, 750));
-    slowProc.stdout.on("data", (chunk) => { slowOut += chunk.toString("utf8"); });
+    slowProc.stdout.setEncoding("utf8").on("data", (chunk) => { slowOut += chunk; });
     slowProc.stdout.resume();
 
     const slowExit = await slowClose;
@@ -2055,6 +2211,7 @@ test("MCP external provider CLI opt-in gates model defaults, model metadata and 
 for (const [label, header] of [
   ["malformed", "Content-Length: 42garbage\r\n\r\n"],
   ["duplicate", "Content-Length: 42\r\nContent-Length: 42\r\n\r\n"],
+  ["missing", "Content-Type: application/json\r\n\r\n"],
 ]) {
   test(`Stdio server rejects ${label} Content-Length immediately without a body or EOF`, async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-lsp-invalid-"));

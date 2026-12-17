@@ -1,10 +1,9 @@
 // @ts-check
 "use strict";
 
-const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const crypto = require("crypto");
+const { fileStamp, isRecord, readDataFile } = require("./json-data-file");
 const { canonicalPath } = require("./git-audit");
 const { withFileLockSync, atomicWriteFileSync } = require("./file-lock");
 
@@ -239,51 +238,58 @@ class SharedSessionStore {
   }
 
   _readDiskSessions() {
-    if (!fs.existsSync(this.sessionsPath)) {
-      return { sessions: createNullDict(), deletedSessions: createNullDict() };
+    const parsed = readDataFile(this.sessionsPath, (value) =>
+      isRecord(value) && isRecord(value.sessions) && Object.values(value.sessions).every(isRecord) &&
+      (value.deletedSessions === undefined || isRecord(value.deletedSessions))
+    );
+    const next = createNullDict();
+    for (const [k, v] of Object.entries(parsed?.sessions || {})) {
+      if (RESERVED_KEYS.has(k)) continue;
+      let targetKey = k;
+      if (
+        process.platform !== "win32" &&
+        typeof v.cwd === "string" &&
+        v.cwd &&
+        k === v.cwd.toLowerCase() &&
+        path.resolve(v.cwd) !== k
+      ) {
+        targetKey = normalizeSessionKey(v.cwd);
+        v.key = targetKey;
+      }
+      next[targetKey] = v;
     }
+    const deleted = createNullDict();
+    for (const [k, ts] of Object.entries(parsed?.deletedSessions || {})) {
+      if (!RESERVED_KEYS.has(k) && typeof ts === "string" && ts) deleted[k] = ts;
+    }
+    return { sessions: next, deletedSessions: deleted };
+  }
+
+  _refreshIfChangedOnDisk() {
+    const stamp = fileStamp(this.sessionsPath);
+    if (stamp === null || stamp !== this._diskStamp) this.load(stamp);
+  }
+
+  getLoadError() {
+    this._refreshIfChangedOnDisk();
+    return this.loadError;
+  }
+
+  load(stamp = fileStamp(this.sessionsPath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.sessionsPath, "utf8"));
-      const src =
-        parsed && typeof parsed === "object" && parsed.sessions && typeof parsed.sessions === "object"
-          ? parsed.sessions
-          : null;
-      const next = createNullDict();
-      if (src) {
-        for (const [k, v] of Object.entries(src)) {
-          if (!hasOwn(src, k) || RESERVED_KEYS.has(k)) continue;
-          if (!v || typeof v !== "object") continue;
-          let targetKey = k;
-          if (
-            process.platform !== "win32" &&
-            typeof v.cwd === "string" &&
-            v.cwd &&
-            k === v.cwd.toLowerCase() &&
-            path.resolve(v.cwd) !== k
-          ) {
-            targetKey = normalizeSessionKey(v.cwd);
-            v.key = targetKey;
-          }
-          next[targetKey] = v;
-        }
-      }
-      const deleted = createNullDict();
-      if (parsed && parsed.deletedSessions && typeof parsed.deletedSessions === "object") {
-        for (const [k, ts] of Object.entries(parsed.deletedSessions)) {
-          if (!hasOwn(parsed.deletedSessions, k) || RESERVED_KEYS.has(k)) continue;
-          if (typeof ts === "string" && ts) deleted[k] = ts;
-        }
-      }
-      return { sessions: next, deletedSessions: deleted };
-    } catch {
-      return { sessions: createNullDict(), deletedSessions: createNullDict() };
+      const disk = this._readDiskSessions();
+      this._setSnapshot(disk.sessions, disk.deletedSessions, stamp);
+    } catch (err) {
+      this._setSnapshot(createNullDict(), createNullDict(), stamp);
+      this.loadError = err.message;
     }
   }
 
-  load() {
-    const disk = this._readDiskSessions();
-    this.sessions = disk.sessions;
-    this._deletedSessions = disk.deletedSessions;
+  _setSnapshot(sessions, deletedSessions, stamp) {
+    this.sessions = sessions;
+    this._deletedSessions = deletedSessions;
+    this._diskStamp = stamp;
+    this.loadError = null;
     this._knownBriefRevisions.clear();
     for (const [k, v] of Object.entries(this.sessions)) {
       if (hasOwn(this.sessions, k) && v) {
@@ -325,14 +331,7 @@ class SharedSessionStore {
       JSON.stringify({ version: 1, sessions: sessionsMap, deletedSessions: cappedDeleted }, null, 2),
       { encoding: "utf8" }
     );
-    this.sessions = sessionsMap;
-    this._deletedSessions = cappedDeleted;
-    this._knownBriefRevisions.clear();
-    for (const [k, v] of Object.entries(this.sessions)) {
-      if (hasOwn(this.sessions, k) && v) {
-        this._knownBriefRevisions.set(k, Number(v.briefRevision || 1));
-      }
-    }
+    this._setSnapshot(sessionsMap, cappedDeleted, fileStamp(this.sessionsPath));
   }
 
   save() {
@@ -414,6 +413,7 @@ class SharedSessionStore {
   }
 
   getSession(keyOrCwd) {
+    this._refreshIfChangedOnDisk();
     const key = normalizeSessionKey(keyOrCwd);
     if (hasOwn(this.sessions, key)) return this.sessions[key];
     const legacyKey = this._resolveLegacyPosixKey(key);
@@ -421,6 +421,7 @@ class SharedSessionStore {
   }
 
   listSessions() {
+    this._refreshIfChangedOnDisk();
     return Object.keys(this.sessions)
       .filter((k) => hasOwn(this.sessions, k) && this.sessions[k])
       .map((k) => this.sessions[k])
@@ -705,8 +706,7 @@ class SharedSessionStore {
           this._writeSessionsFileAtomic(sessionsMap, deletedMap);
           return true;
         }
-        this.sessions = sessionsMap;
-        this._deletedSessions = deletedMap;
+        this._setSnapshot(sessionsMap, deletedMap, fileStamp(this.sessionsPath));
         return false;
       },
       {

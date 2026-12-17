@@ -16,8 +16,8 @@ function createMcpClient(proc) {
   let nextId = 1;
   const pending = new Map();
 
-  proc.stdout.on("data", (chunk) => {
-    buf += chunk.toString("utf8");
+  proc.stdout.setEncoding("utf8").on("data", (chunk) => {
+    buf += chunk;
     let nl;
     while ((nl = buf.indexOf("\n")) >= 0) {
       const line = buf.slice(0, nl).trim();

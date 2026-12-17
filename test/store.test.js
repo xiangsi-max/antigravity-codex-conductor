@@ -88,6 +88,24 @@ test("TaskStore.ensureTaskDir rejects a symlinked tasks directory and allows ali
   assert.doesNotThrow(() => aliasedStore.ensureTaskDir("t_alias"));
 });
 
+test("invalid map fields in state.json cannot silently drop tasks during the next save", (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-invalid-map-"));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const store = new TaskStore({ dataDir });
+  store.commitTask({ taskId: "valid", status: "completed" });
+  const invalidStates = ["tasks", "settings", "deletedTasks", "settingsFieldVersions"].map((field) => ({ [field]: [] }));
+  for (const state of [...invalidStates, { tasks: { broken: null } }, { tasks: { broken: [] } }]) {
+    const original = JSON.stringify(state);
+    fs.writeFileSync(store.statePath, original);
+    assert.equal(store.refreshIfChanged(), false);
+    assert.equal(store.getHealth().stateLoadError.code, "EINVALIDSTATE");
+    assert.equal(store.getTask("valid").status, "completed");
+    assert.throws(() => store.save(), /Refusing to overwrite/);
+    assert.equal(fs.readFileSync(store.statePath, "utf8"), original);
+  }
+  assert.equal(store.getTask("toString"), null);
+});
+
 test("TaskStore preserves unreadable state.json and reports its load and save errors", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-corrupt-"));
   try {

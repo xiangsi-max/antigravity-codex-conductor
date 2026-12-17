@@ -291,7 +291,6 @@ function createSnapshotHelpers(deps) {
   }
 
   async function buildUiSnapshot(selectedId, optsSnap = {}) {
-    const health = await getHealth(false);
     const allTasks = store.listTasks({ limit: 50 });
     const running = allTasks.filter((t) => t.status === "running" || t.status === "queued").length;
     const chosenId =
@@ -315,13 +314,17 @@ function createSnapshotHelpers(deps) {
         selectedDiff = null;
       }
     }
+    // Diff inspection can yield to a settings write. Capture the revision and
+    // the displayed values together after that work finishes.
+    const health = await getHealth(false);
+    const settings = store.getSettings();
     return {
       version,
       updateCheck: updateChecker.getCachedState(),
       health,
       safetyAudit: buildSafetyAudit(health),
       safetyPolicy: buildSafetyPolicy(),
-      settings: store.getSettings(),
+      settings,
       telemetry: telemetry.summarize({ days: 7 }),
       sessions: sharedSessions.listSessions(),
       externalProviders: externalProviders.listSanitized(),

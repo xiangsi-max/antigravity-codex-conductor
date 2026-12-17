@@ -23,6 +23,11 @@ async function withTempDir(callback) {
   }
 }
 
+// Mock fetches must work regardless of the developer's update-check preference.
+function createChecker(options) {
+  return new UpdateChecker({ env: {}, ...options });
+}
+
 function releaseResponse(data, ok = true) {
   return { ok, status: ok ? 200 : 403, json: async () => data };
 }
@@ -47,7 +52,7 @@ test("normalizes and compares stable, prerelease, and invalid versions", () => {
 
 test("fetches a newer release and persists its cache", async () => {
   await withTempDir(async (dataDir) => {
-    const checker = new UpdateChecker({
+    const checker = createChecker({
       dataDir,
       currentVersion: "1.2.0",
       now: () => Date.parse("2026-12-12T12:00:00.000Z"),
@@ -77,10 +82,10 @@ test("uses fresh disk cache, refetches after TTL, and recomputes against current
       calls += 1;
       return releaseResponse({ tag_name: "1.2.3" });
     };
-    const first = new UpdateChecker({ dataDir, currentVersion: "1.2.0", now: () => now, fetchFn, cacheTtlMs: 100 });
+    const first = createChecker({ dataDir, currentVersion: "1.2.0", now: () => now, fetchFn, cacheTtlMs: 100 });
     assert.equal(first.getCacheTtlMs(), 100);
     assert.equal((await first.check()).updateAvailable, true);
-    const second = new UpdateChecker({ dataDir, currentVersion: "1.2.0", now: () => now + 50, fetchFn, cacheTtlMs: 100 });
+    const second = createChecker({ dataDir, currentVersion: "1.2.0", now: () => now + 50, fetchFn, cacheTtlMs: 100 });
     const cached = await second.check();
     assert.equal(calls, 1);
     assert.equal(cached.fromCache, true);
@@ -98,7 +103,7 @@ test("uses fresh disk cache, refetches after TTL, and recomputes against current
 test("disabled checking never calls fetch", async () => {
   await withTempDir(async (dataDir) => {
     let calls = 0;
-    const checker = new UpdateChecker({
+    const checker = createChecker({
       dataDir,
       currentVersion: "1.2.0",
       env: { CODEX_CONDUCTOR_DISABLE_UPDATE_CHECK: " 1 " },
@@ -121,7 +126,7 @@ test("intervalHours 0 disables auto checks but manual force still queries GitHub
 
     let calls = 0;
     let intervalHours = 2;
-    const checker = new UpdateChecker({
+    const checker = createChecker({
       dataDir,
       currentVersion: "1.2.0",
       getIntervalHours: () => intervalHours,
@@ -156,7 +161,7 @@ test("intervalHours 0 disables auto checks but manual force still queries GitHub
     const stored = JSON.parse(fs.readFileSync(path.join(dataDir, "update-check.json"), "utf8"));
     assert.equal(stored.latestVersion, "1.2.4");
 
-    assert.equal(new UpdateChecker({ dataDir, currentVersion: "1.2.0", intervalHours: 169 }).getIntervalHours(), 6);
+    assert.equal(createChecker({ dataDir, currentVersion: "1.2.0", intervalHours: 169 }).getIntervalHours(), 6);
     checker.abort();
   });
 });
@@ -165,7 +170,7 @@ test("reloads update-check.json when another process changes its mtime or size",
   await withTempDir(async (dataDir) => {
     const nowMs = Date.parse("2026-12-15T12:00:00.000Z");
     let calls = 0;
-    const checker = new UpdateChecker({
+    const checker = createChecker({
       dataDir,
       currentVersion: "1.2.0",
       now: () => nowMs,
@@ -205,7 +210,7 @@ test("reloads update-check.json when another process changes its mtime or size",
 test("periodic auto-refresh reschedules cleanly and abort clears timers", async () => {
   await withTempDir(async (dataDir) => {
     let calls = 0;
-    const checker = new UpdateChecker({
+    const checker = createChecker({
       dataDir,
       currentVersion: "1.2.0",
       cacheTtlMs: 150,
@@ -257,7 +262,7 @@ test("network failures, rate limits, and timeouts return error states and preser
   await withTempDir(async (dataDir) => {
     let now = 10_000;
     let calls = 0;
-    const checker = new UpdateChecker({
+    const checker = createChecker({
       dataDir,
       currentVersion: "1.2.0",
       now: () => now,
@@ -291,7 +296,7 @@ test("network failures, rate limits, and timeouts return error states and preser
 test("abort cancels a hanging request without leaving its timer active", async () => {
   await withTempDir(async (dataDir) => {
     let requestSignal;
-    const checker = new UpdateChecker({
+    const checker = createChecker({
       dataDir,
       currentVersion: "1.2.0",
       timeoutMs: 60_000,
@@ -313,7 +318,7 @@ test("abort cancels a hanging request without leaving its timer active", async (
 test("falls back to same-origin GitHub releases redirect when REST API is rate limited (403/429)", async () => {
   await withTempDir(async (dataDir) => {
     const calls = [];
-    const checker = new UpdateChecker({
+    const checker = createChecker({
       dataDir,
       currentVersion: "0.10.2",
       now: () => Date.parse("2026-12-15T12:00:00.000Z"),
@@ -349,7 +354,7 @@ test("falls back to same-origin GitHub releases redirect when REST API is rate l
     );
 
     // Cross-origin redirect must be rejected safely
-    const evilChecker = new UpdateChecker({
+    const evilChecker = createChecker({
       dataDir,
       currentVersion: "0.10.2",
       fetchFn: async (url) => {
@@ -372,7 +377,7 @@ test("falls back to same-origin GitHub releases redirect when REST API is rate l
 test("recovers from an initial cold failure when another process subsequently writes a newer cache file", async () => {
   await withTempDir(async (dataDir) => {
     let now = 50_000;
-    const checker = new UpdateChecker({
+    const checker = createChecker({
       dataDir,
       currentVersion: "0.10.4",
       now: () => now,

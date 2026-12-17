@@ -51,8 +51,8 @@ function mountBridge() {
       return bridge.refresh();
     },
     poll: () => poll(),
-    hostInput: (taskId) => send({ method: "ui/notifications/tool-input", params: { arguments: { taskId } } }),
-    hostResult: (taskId) => send({ method: "ui/notifications/tool-result", params: { structuredContent: { selectedTaskId: taskId } } }),
+    hostInput: (taskId, diffSource) => send({ method: "ui/notifications/tool-input", params: { arguments: { taskId, diffSource } } }),
+    hostResult: (taskId, data = {}) => send({ method: "ui/notifications/tool-result", params: { structuredContent: { selectedTaskId: taskId, ...data } } }),
     hostContext: (ctx) => send({ method: "ui/notifications/host-context-changed", params: ctx }),
     respond(index, taskId) {
       send({ id: snapshotRequests()[index].id, result: { structuredContent: { selectedTaskId: taskId } } });
@@ -62,6 +62,82 @@ function mountBridge() {
     },
   };
 }
+
+test("Bridge preserves the requested diff after a mutation and respects later local changes", async () => {
+  const host = mountBridge();
+  host.hostInput("A", "snapshot");
+  host.hostResult("A", { selectedDiff: { source: "snapshot" }, settings: {}, health: { store: { settingsVersion: 3 } } });
+  const pending = host.bridge.updateSettings({ quotaSaverMode: true });
+  const patch = host.requests.at(-1);
+  assert.equal(patch.params.arguments.expectedSettingsVersion, 3);
+  host.respondId(patch.id, { structuredContent: { selectedTaskId: "B", selectedDiff: { source: "live" } } });
+  await pending;
+  assert.deepEqual(host.snapshots, ["A"]);
+  assert.equal(host.requests.at(-1).params.arguments.diffSource, "snapshot");
+  host.bridge.setDiffSource("live");
+  host.hostResult("A", { selectedDiff: { source: "snapshot" } });
+  host.respond(0, "A");
+  await new Promise(setImmediate);
+  assert.equal(host.requests.at(-1).params.arguments.diffSource, undefined);
+  host.respond(1, "A");
+  await new Promise(setImmediate);
+  assert.deepEqual(host.snapshots, ["A", "A"]);
+});
+
+test("Quick settings use the displayed revision and a late reply cannot restore an older revision", async () => {
+  const host = mountBridge();
+  const snapshot = (settingsVersion) => ({ selectedTaskId: "A", settings: {}, health: { store: { settingsVersion } } });
+  host.hostResult("A", snapshot(0));
+  const actions = [host.bridge.setModel({ model: "old" }), host.bridge.setProvider("auto"), host.bridge.setCollabMode(true)];
+  const requests = host.requests.slice();
+  assert.deepEqual(requests.map((r) => r.params.arguments.expectedSettingsVersion), [0, 0, 0]);
+  host.respondId(requests[2].id, { structuredContent: snapshot(3) });
+  await actions[2];
+  host.respondId(requests[1].id, { structuredContent: snapshot(2) });
+  host.respondId(requests[0].id, { structuredContent: snapshot(1) });
+  await Promise.all(actions);
+  assert.deepEqual(host.snapshots, ["A", "A"]);
+  const next = host.bridge.setModel({ model: "new" });
+  const req = host.requests.at(-1);
+  assert.equal(req.params.arguments.expectedSettingsVersion, 3);
+  host.respondId(req.id, { structuredContent: snapshot(4) });
+  await next;
+});
+
+test("Bridge queues actions at capacity, keeps error envelopes and never publishes them as snapshots", async () => {
+  const host = mountBridge();
+  const events = [];
+  host.bridge.onEvent((evt) => events.push(evt));
+  host.hostResult("A");
+  const polls = Array.from({ length: 4 }, () => host.bridge.getModels());
+  const action = host.bridge.cancelTask("A");
+  assert.equal(host.requests.length, 4);
+  for (const req of host.requests) host.respondId(req.id, { structuredContent: { models: [] } });
+  await Promise.all(polls);
+  const cancel = host.requests.at(-1);
+  assert.equal(cancel.params.name, "codex_ui_cancel_task");
+  const failure = { isError: true, content: [{ text: "Use the owner" }], structuredContent: { code: "OWNER" } };
+  host.respondId(cancel.id, failure);
+  assert.equal(await action, failure);
+  assert.deepEqual(host.snapshots, ["A"]);
+  assert.equal(events.at(-1).message, "Use the owner");
+  const refresh = host.bridge.refresh();
+  host.respondId(host.requests.at(-1).id, failure);
+  await refresh;
+  assert.deepEqual(host.snapshots, ["A"]);
+});
+
+test("Bridge ignores model, quota and thread replies from an earlier provider", async () => {
+  const host = mountBridge();
+  const events = [];
+  host.bridge.onEvent((evt) => events.push(evt.type));
+  host.hostResult("A", { settings: { preferredProvider: "one" } });
+  const pending = [host.bridge.getModels(), host.bridge.getQuota(), host.bridge.manageThreads()];
+  host.hostResult("A", { settings: { preferredProvider: "two" } });
+  for (const req of host.requests) host.respondId(req.id, { structuredContent: { quota: {}, models: [], threads: [] } });
+  await Promise.all(pending);
+  assert.deepEqual(events, ["snapshot", "snapshot"]);
+});
 
 test("Bridge coalesces rapid A -> B -> C selections and poll ticks into one C refresh", async () => {
   const host = mountBridge();

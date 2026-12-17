@@ -167,6 +167,43 @@ function mountConsole({ clipboardAvailable = true, enableDshBridge = false, loca
   };
 }
 
+test("Console warns about unlisted models and clears just the affected settings at the displayed revision", () => {
+  const ui = mountConsole({ locale: "zh-CN" });
+  const settings = { preferredModel: "good", fastModel: "old/fast", preferredServiceTier: "priority" };
+  const health = { unlistedModels: { fastModel: "old/fast" }, store: { settingsVersion: 7 } };
+  ui.snapshot({ tasks: [], settings, health });
+  assert.match(ui.markup, /当前 Codex 模型列表中没有 old\/fast/);
+  assert.equal(ui.updateSettingsCalls.length, 0);
+  ui.click("cc-reset-unlisted");
+  assert.deepEqual(ui.updateSettingsCalls, [{ fastModel: "", expectedSettingsVersion: 7 }]);
+  ui.snapshot({ tasks: [], settings: { ...settings, fastModel: "new" }, health });
+  assert.equal(ui.control("cc-reset-unlisted"), undefined);
+});
+
+test("Console keeps the original brief revision and draft after a conflicting edit", async () => {
+  const ui = mountConsole();
+  const session = { key: "demo", goal: "start", briefRevision: 2 };
+  ui.snapshot({ tasks: [], sessions: [session] });
+  ui.click("cc-edit-session");
+  ui.input("f-sess-goal", "my local draft");
+  ui.snapshot({ tasks: [], sessions: [{ ...session, goal: "peer", briefRevision: 3 }] });
+  let sent;
+  ui.bridge.manageSession = async (args) => {
+    sent = args;
+    return { isError: true, content: [{ text: "Conflict <demo>" }] };
+  };
+  await ui.click("cc-save-session");
+  assert.equal(sent.expectedBriefRevision, 2);
+  assert.equal(sent.goal, "my local draft");
+  assert.match(ui.markup, /Conflict &lt;demo&gt;/);
+  assert.equal(ui.control("f-sess-goal").value, "my local draft");
+  ui.click("cc-dismiss-error");
+  assert.doesNotMatch(ui.markup, /Conflict/);
+  ui.click("cc-cancel-session");
+  ui.click("cc-edit-session");
+  assert.equal(ui.control("f-sess-goal").value, "peer");
+});
+
 test("Console keeps per-tab scroll and renders Worker polls with a hidden provider draft", () => {
   const ui = mountConsole();
   ui.tab("providers");
@@ -553,6 +590,13 @@ test("Bridge ignores stale reworkTask selection updates after user switches sele
   const snapRpc = posted.find((m) => m.method === "tools/call" && m.params.name === "codex_ui_snapshot");
   assert.ok(snapRpc);
   assert.equal(snapRpc.params.arguments.taskId, "task_B");
+  for (const fn of listeners) {
+    fn({ source: win.parent, data: {
+      jsonrpc: "2.0", id: snapRpc.id, result: { structuredContent: { selectedTaskId: "task_B" } },
+    } });
+  }
+  await new Promise(setImmediate);
+  assert.equal(events.at(-1).data.selectedTaskId, "task_B");
 });
 
 test("Console and Sidebar CSS explicitly set dark/light color-scheme and opaque option contrast for native selects", () => {
@@ -1090,7 +1134,8 @@ test("Bridge checkUpdates preserves selected task detail via updateCheck event a
   });
   const errRes = await pendingErr;
   assert.equal(errRes.isError, true);
-  assert.equal(events.length, 0);
+  assert.deepEqual(events.map((e) => e.type), ["toolError"]);
+  assert.equal(events[0].message, "state.json unreadable");
 });
 
 test("Console DSH one-click auto-setup inspects profiles, supports multi-select & local/npx toggle, validates envKeys, installs, and uninstalls", async () => {
@@ -1323,6 +1368,11 @@ test("bridge.js dshSetup sends codex_ui_dsh_setup, uses extended install timeout
   // collabUpdated=true should kick off a snapshot refresh
   const snapRpc = posted.find((m) => m.method === "tools/call" && m.params.name === "codex_ui_snapshot");
   assert.ok(snapRpc, "collabUpdated=true must trigger snapshot refresh");
+  listeners.get("message")({ source: parent, data: {
+    jsonrpc: "2.0", id: snapRpc.id, result: { structuredContent: { settings: { collaborationEnabled: true } } },
+  } });
+  await new Promise(setImmediate);
+  assert.equal(events.at(-1).data.settings.collaborationEnabled, true);
 });
 
 

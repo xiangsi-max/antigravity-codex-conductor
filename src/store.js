@@ -5,6 +5,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
+const { isRecord } = require("./json-data-file");
 const { validateSavedServiceTier } = require("./service-tier");
 const { assertProviderName, normalizeReasoningEffort, sliceTailCharsSafe } = require("./validate");
 const { withFileLockSync, isPidAlive, atomicWriteFileSync } = require("./file-lock");
@@ -249,20 +250,28 @@ class TaskStore {
 
   /** @returns {{ exists: boolean, parsed: Record<string, any> | null, size: number, mtimeMs: number, error: { code: string | null, message: string } | null }} */
   _readDiskStateRaw() {
-    if (!fs.existsSync(this.statePath)) {
-      return { exists: false, parsed: null, size: -1, mtimeMs: -1, error: null };
-    }
     try {
       const st = fs.statSync(this.statePath);
       const raw = fs.readFileSync(this.statePath, "utf8");
       const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      const invalidField = isRecord(parsed)
+        ? ["tasks", "settings", "deletedTasks", "settingsFieldVersions"].find(
+            (key) => Object.hasOwn(parsed, key) && !isRecord(parsed[key])
+          )
+        : null;
+      const invalidTask = !invalidField && isRecord(parsed?.tasks) &&
+        Object.values(parsed.tasks).some((task) => !isRecord(task));
+      if (!isRecord(parsed) || invalidField || invalidTask) {
         return {
           exists: true,
           parsed: null,
           size: st.size,
           mtimeMs: st.mtimeMs,
-          error: { code: "EINVALIDSTATE", message: "state.json must contain a JSON object." },
+          error: {
+            code: "EINVALIDSTATE",
+            message: invalidTask ? "Each state.json task must be an object."
+              : invalidField ? `state.json field "${invalidField}" must be an object.` : "state.json must contain a JSON object.",
+          },
         };
       }
       return {
@@ -273,6 +282,9 @@ class TaskStore {
         error: null,
       };
     } catch (err) {
+      if (/** @type {any} */ (err)?.code === "ENOENT") {
+        return { exists: false, parsed: null, size: -1, mtimeMs: -1, error: null };
+      }
       return {
         exists: true,
         parsed: null,
@@ -280,7 +292,7 @@ class TaskStore {
         mtimeMs: -1,
         error: {
           code: (err && /** @type {any} */ (err).code) || "EINVALIDSTATE",
-          message: (err && /** @type {any} */ (err).message) || String(err),
+          message: err instanceof SyntaxError ? "Invalid JSON in state.json." : (err && /** @type {any} */ (err).message) || String(err),
         },
       };
     }
@@ -306,18 +318,19 @@ class TaskStore {
 
   /** @returns {void} */
   load() {
-    const defaults = defaultSettingsObject();
     this._dirtyTaskIds.clear();
     this._deletedTaskIds.clear();
     this._dirtySettingsPatch = Object.create(null);
+    this._applyDiskState(this._readDiskStateRaw());
+  }
 
-    const disk = this._readDiskStateRaw();
+  _applyDiskState(disk) {
     this.stateLoadError = disk.error
       ? { ...disk.error, at: new Date(this.now()).toISOString() }
       : null;
     if (!disk.exists || !disk.parsed) {
       this.tasks = {};
-      this.settings = { ...defaults };
+      this.settings = defaultSettingsObject();
       this._persistedStatus.clear();
       this._deletedTasks = {};
       this._settingsVersion = 0;
@@ -330,7 +343,7 @@ class TaskStore {
 
     const parsed = disk.parsed;
     this.tasks = parsed.tasks && typeof parsed.tasks === "object" ? parsed.tasks : {};
-    this._persistedStatus.clear();
+    this._persistedStatus = new Map();
     for (const t of Object.values(this.tasks)) {
       if (t && t.taskId) this._persistedStatus.set(t.taskId, t.status);
     }
@@ -354,6 +367,45 @@ class TaskStore {
     this._lastDiskMtimeMs = disk.mtimeMs;
   }
 
+  _matchesDiskRevision() {
+    if (this._lastDiskNonce === null || this.stateLoadError) return false;
+    try {
+      const st = fs.statSync(this.statePath);
+      return st.size === this._lastDiskSize && st.mtimeMs === this._lastDiskMtimeMs &&
+        this._readDiskRevNonce() === this._lastDiskNonce;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Adopt peer writes without flushing, stopping the save timer or discarding local work. */
+  refreshIfChanged() {
+    if (this._matchesDiskRevision()) return false;
+    const disk = this._readDiskStateRaw();
+    if (!disk.parsed) {
+      if (disk.error) this.stateLoadError = { ...disk.error, at: new Date(this.now()).toISOString() };
+      return false;
+    }
+    const localTasks = this.tasks;
+    const previousStatus = this._persistedStatus;
+    this._applyDiskState(disk);
+    for (const id of this._deletedTaskIds.keys()) delete this.tasks[id];
+    this._mergeLocalTasks(this.tasks, localTasks, this._deletedTasks, previousStatus);
+    return true;
+  }
+
+  // Preserve new records (including bulk imports) and explicit edits. A missing
+  // previously saved task may have been deleted before the oldest retained marker.
+  _mergeLocalTasks(target, localTasks, deletedTasks, previousStatus) {
+    for (const [id, local] of Object.entries(localTasks)) {
+      if (!local || this._deletedTaskIds.has(id)) continue;
+      if (!this._dirtyTaskIds.has(id) && (previousStatus.has(id) || Object.hasOwn(target, id))) continue;
+      const deletedAt = deletedTasks[id];
+      if (deletedAt && (!local.createdAt || local.createdAt <= deletedAt)) continue;
+      target[id] = mergeTaskRecord(target[id], local);
+    }
+  }
+
   /**
    * Atomically persist state.json under a cross-process lock, merging concurrent
    * field-level settings, task-by-ID records, and deletion tombstones.
@@ -369,23 +421,7 @@ class TaskStore {
           typeof opts.expectedSettingsVersion === "number" && Number.isFinite(opts.expectedSettingsVersion);
         const dirtySettingsKeys = Object.keys(this._dirtySettingsPatch);
 
-        // Check whether another process modified state.json since our last read/write
-        let canUseFastPath = false;
-        if (!hasExplicitExpected && this._lastDiskNonce !== null && fs.existsSync(this.statePath)) {
-          try {
-            const st = fs.statSync(this.statePath);
-            const revNonce = this._readDiskRevNonce();
-            if (
-              revNonce === this._lastDiskNonce &&
-              st.size === this._lastDiskSize &&
-              st.mtimeMs === this._lastDiskMtimeMs
-            ) {
-              canUseFastPath = true;
-            }
-          } catch {
-            canUseFastPath = false;
-          }
-        }
+        const canUseFastPath = !hasExplicitExpected && this._matchesDiskRevision();
 
         let nextTasks;
         let nextSettings;
@@ -414,6 +450,7 @@ class TaskStore {
           // Re-read latest disk state inside the lock and perform conflict-checked merge
           const disk = this._readDiskStateRaw();
           if (disk.exists && !disk.parsed) {
+            if (disk.error) this.stateLoadError = { ...disk.error, at: new Date(this.now()).toISOString() };
             const stateError = new Error(
               `Refusing to overwrite unreadable state.json. Repair or move the file at ${this.statePath} before saving. ${disk.error?.message || "The file is not a valid JSON object."}`
             );
@@ -461,19 +498,10 @@ class TaskStore {
                 );
               }
             }
-            let anyChanged = false;
+            nextSettingsVersion = diskSettingsVersion + 1;
             for (const key of dirtySettingsKeys) {
-              const incomingVal = this._dirtySettingsPatch[key];
-              if (nextSettings[key] !== incomingVal || !nextFieldVersions[key]) {
-                anyChanged = true;
-              }
-            }
-            if (anyChanged || dirtySettingsKeys.length > 0) {
-              nextSettingsVersion = diskSettingsVersion + 1;
-              for (const key of dirtySettingsKeys) {
-                nextSettings[key] = this._dirtySettingsPatch[key];
-                nextFieldVersions[key] = nextSettingsVersion;
-              }
+              nextSettings[key] = this._dirtySettingsPatch[key];
+              nextFieldVersions[key] = nextSettingsVersion;
             }
           }
 
@@ -494,21 +522,7 @@ class TaskStore {
             }
           }
 
-          for (const [id, localTask] of Object.entries(this.tasks)) {
-            if (!localTask) continue;
-            if (this._deletedTaskIds.has(id)) continue;
-            const tombIso = nextDeletedTasks[id];
-            if (tombIso && (!localTask.createdAt || localTask.createdAt <= tombIso)) {
-              // Deleted by another process -> do not resurrect
-              continue;
-            }
-            const diskTask = nextTasks[id];
-            if (diskTask && !this._dirtyTaskIds.has(id)) {
-              // Keep disk version when local process did not modify this task
-              continue;
-            }
-            nextTasks[id] = mergeTaskRecord(diskTask, localTask);
-          }
+          this._mergeLocalTasks(nextTasks, this.tasks, nextDeletedTasks, this._persistedStatus);
         }
 
         // Prune excess finished tasks and record tombstones
@@ -663,8 +677,14 @@ class TaskStore {
     return true;
   }
 
-  /** Synchronous persistence entrypoint preserved for settings, pruning, and cleanup operations. */
+  /**
+   * Persist settings or a batch of in-place task edits in one write.
+   * @param {{expectedSettingsVersion?: number, changedTaskIds?: string[]}} [writeOpts]
+   */
   save(writeOpts = {}) {
+    for (const id of writeOpts.changedTaskIds || []) {
+      if (this.getTask(id)) this._dirtyTaskIds.add(id);
+    }
     this._dirty = true;
     return this.flush(true, writeOpts);
   }
@@ -711,6 +731,20 @@ class TaskStore {
         this._pendingDirRemovals.add(id);
       }
     }
+  }
+
+  /**
+   * A provisional task may already be on disk when the scheduler rejects it.
+   * Persist the deletion before removing its directory, just as for pruning.
+   * @param {string} taskId
+   */
+  discardRejectedTask(taskId) {
+    if (!this.getTask(taskId)) return;
+    delete this.tasks[taskId];
+    this._dirtyTaskIds.delete(taskId);
+    this._deletedTaskIds.set(taskId, new Date(this.now()).toISOString());
+    this._pendingDirRemovals.add(taskId);
+    this.save();
   }
 
   /**
@@ -1167,7 +1201,7 @@ class TaskStore {
 
   /** @param {string} taskId */
   getTask(taskId) {
-    return this.tasks[taskId] || null;
+    return Object.hasOwn(this.tasks, taskId) ? this.tasks[taskId] || null : null;
   }
 
   /**
@@ -1347,6 +1381,8 @@ class TaskStore {
           ? /** @type {any} */ (patch).expectedSettingsVersion
           : undefined;
 
+    const prevDirty = this._dirty;
+    const hadTimer = Boolean(this._timer);
     const prevDirtyPatch = Object.assign(Object.create(null), this._dirtySettingsPatch);
     Object.assign(this._dirtySettingsPatch, fieldDelta);
     this.settings = next;
@@ -1355,6 +1391,11 @@ class TaskStore {
     } catch (err) {
       this.settings = prevSettings;
       this._dirtySettingsPatch = prevDirtyPatch;
+      if (err instanceof ConflictError) {
+        // The rejected settings patch must not consume a pending task flush.
+        this._dirty = prevDirty;
+        if (hadTimer) this._scheduleTimer(this._retryDelayMs || this.saveDelayMs);
+      }
       throw err;
     }
     return this.getSettings();

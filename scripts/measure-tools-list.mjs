@@ -46,8 +46,8 @@ async function queryToolsList(serverPath, { withUiExtension = false, exposeAll =
   /** @type {Map<number, { resolve: (v: any) => void, reject: (e: Error) => void, timer: NodeJS.Timeout }>} */
   const pending = new Map();
 
-  proc.stdout.on("data", (chunk) => {
-    stdoutBuf += chunk.toString("utf8");
+  proc.stdout.setEncoding("utf8").on("data", (chunk) => {
+    stdoutBuf += chunk;
     let nl;
     while ((nl = stdoutBuf.indexOf("\n")) >= 0) {
       const line = stdoutBuf.slice(0, nl).trim();

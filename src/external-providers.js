@@ -2,7 +2,7 @@
 "use strict";
 
 const crypto = require("crypto");
-const fs = require("fs");
+const { fileStamp, isRecord, readDataFile } = require("./json-data-file");
 const net = require("net");
 const os = require("os");
 const path = require("path");
@@ -263,43 +263,36 @@ class ExternalProviderStore {
     this.load();
   }
 
-  _statStamp() {
-    try {
-      const st = fs.statSync(this.providersPath);
-      return `${st.mtimeMs}:${st.size}`;
-    } catch {
-      return "";
-    }
-  }
-
   _refreshIfChangedOnDisk() {
-    const stamp = this._statStamp();
-    if (!stamp) {
-      if (this._diskStamp) {
-        this.providers = [];
-        this._diskStamp = "";
-      }
-      return;
-    }
-    if (stamp !== this._diskStamp) {
-      this.providers = this._readDiskProviders();
-      this._diskStamp = stamp;
-    }
+    const stamp = fileStamp(this.providersPath);
+    if (stamp === null || stamp !== this._diskStamp) this.load(stamp);
   }
 
-  load() {
-    this.providers = this._readDiskProviders();
-    this._diskStamp = this._statStamp();
+  getLoadError() {
+    this._refreshIfChangedOnDisk();
+    return this.loadError;
+  }
+
+  load(stamp = fileStamp(this.providersPath)) {
+    try {
+      this.providers = this._readDiskProviders();
+      this.loadError = null;
+    } catch (err) {
+      this.providers = [];
+      this.loadError = err.message;
+    }
+    this._diskStamp = stamp;
   }
 
   _readDiskProviders() {
-    if (!fs.existsSync(this.providersPath)) return [];
-    try {
-      const raw = JSON.parse(fs.readFileSync(this.providersPath, "utf8"));
-      return Array.isArray(raw) ? raw : Array.isArray(raw?.providers) ? raw.providers : [];
-    } catch {
-      return [];
-    }
+    const raw = readDataFile(this.providersPath, (value) => {
+      const entries = Array.isArray(value) ? value : value?.providers;
+      return Array.isArray(entries) && entries.every((entry) =>
+        isRecord(entry) && typeof entry.id === "string" && typeof entry.baseUrl === "string" &&
+        (entry.models == null || Array.isArray(entry.models))
+      );
+    });
+    return Array.isArray(raw) ? raw : raw?.providers || [];
   }
 
   _persist(providers = this.providers) {
@@ -307,7 +300,8 @@ class ExternalProviderStore {
       encoding: "utf8",
       mode: 0o600,
     });
-    this._diskStamp = this._statStamp();
+    this._diskStamp = fileStamp(this.providersPath);
+    this.loadError = null;
   }
 
   _sanitize(entry) {
@@ -527,9 +521,7 @@ class ExternalProviderStore {
    * @param {{ timeoutMs?: number }} [opts]
    */
   async pingProvider(id, opts = {}) {
-    if (fs.existsSync(this.providersPath)) {
-      this.providers = this._readDiskProviders();
-    }
+    this.load();
     const entry = this.getRaw(id);
     if (!entry) throw new Error(`Unknown external provider: ${id}`);
     const providerSnapshot = { ...entry, models: Array.isArray(entry.models) ? entry.models.slice() : [] };

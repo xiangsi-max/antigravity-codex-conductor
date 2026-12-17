@@ -4,6 +4,24 @@ All notable changes to **Antigravity × Codex Conductor** will be documented in 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.11.1] - 2026-12-16
+
+### Changed
+- Instances sharing a data directory now refresh saved tasks, settings, briefs and providers on read. `codex_wait` follows tasks in other instances via file notifications and a final read at timeout. Active tasks must be cancelled in their owning instance.
+- The Console and Sidebar queue concurrent requests, show tool errors, retain the selected diff source and ignore stale responses after a task or provider change. The Console preserves brief drafts when a save conflicts.
+- The npm package now includes the Simplified Chinese README that the plugin installer copies for offline use.
+
+### Fixed
+- Check the displayed settings revision on model, provider and collaboration changes in both views. Keep late replies and slow Git diffs from pairing saved settings with an older revision.
+- Detect the CLI bundled with the Windows DeepSeek Harness desktop app when it is absent from PATH. Flag unlisted saved Codex models after catalog discovery and let users clear only the affected overrides.
+- Exclude pending and failed edits from the changed file list. Report failed patch attempts when Codex exits successfully but Git confirms no changes, while allowing successful retries.
+- Preserve pending task writes through settings conflicts and remove provisional tasks from disk after a late capacity rejection. Report unreadable state, session and provider data in Doctor and block overwrites of those files.
+- Keep rework history when another instance saves settings during launch. Prevent idle instances from restoring cleared tasks after old deletion records expire.
+- Decode fragmented UTF-8 worker output correctly, handle broken input pipes and surface a failed Codex turn even when the worker exits with code zero.
+- Reply in each request's framing format on mixed stdio streams and avoid repeatedly copying large fragmented messages.
+
 ## [0.11.0] - 2026-12-16
 
 ### Added

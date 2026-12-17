@@ -803,7 +803,7 @@ class TaskManager extends EventEmitter {
         : safeArgs.prompt;
       const feedback = task.kind === "rework" ? (safeArgs.feedback ?? rawPrompt) : safeArgs.feedback;
       const record = buildInvocationRecord({
-        ...task, assembledPrompt, reviewScope, args: safeArgs,
+        ...task, assembledPrompt, reviewScope,
         rawPrompt,
         files: safeArgs.files, acceptanceCriteria: safeArgs.acceptanceCriteria, feedback,
         extraContext: safeArgs.extraContext, reuseSession: safeArgs.reuseSession,
@@ -1861,8 +1861,7 @@ class TaskManager extends EventEmitter {
           survivingRoot.reworkMaxRound = Math.max(Number(survivingRoot.reworkMaxRound || 0), reworkRound);
           survivingRoot.reworkHistory = [...freshHistory, entry].slice(-MAX_REWORK_HISTORY_ENTRIES);
           survivingRoot.updatedAt = new Date(this.now()).toISOString();
-          this.store.tasks[survivingRoot.taskId] = survivingRoot;
-          this._safeSaveStore("rework_history");
+          this._safeSaveStore("rework_history", [survivingRoot]);
           return taskRecord;
         }
         // Root was pruned while inserting the new rework task; transfer canonical history to a surviving chain member.
@@ -1900,7 +1899,7 @@ class TaskManager extends EventEmitter {
         liveTaskRecord.reworkRootTaskId = newRoot.taskId;
         taskRecord.reworkRootTaskId = newRoot.taskId;
         this.reworkRootRedirects.set(rootTaskId, newRoot.taskId);
-        this._safeSaveStore("rework_history_redirect");
+        this._safeSaveStore("rework_history_redirect", chain);
         return this.store.getTask(taskRecord.taskId) || liveTaskRecord;
       };
 
@@ -2033,7 +2032,7 @@ class TaskManager extends EventEmitter {
     for (const id of rootIds) {
       if (id !== newRoot.taskId) this.reworkRootRedirects.set(id, newRoot.taskId);
     }
-    this._safeSaveStore("repair_rework_history");
+    this._safeSaveStore("repair_rework_history", chain);
     return newRoot;
   }
 
@@ -2169,16 +2168,7 @@ class TaskManager extends EventEmitter {
       taskId: cfg.taskId,
       lockKey,
       onCreate: buildInitialTask,
-      onCapacityRejected: () => {
-        if (this.store.tasks && Object.prototype.hasOwnProperty.call(this.store.tasks, cfg.taskId)) {
-          delete this.store.tasks[cfg.taskId];
-          this.store._dirtyTaskIds?.delete?.(cfg.taskId);
-          this.store._persistedStatus?.delete?.(cfg.taskId);
-        }
-        try {
-          fs.rmSync(this.store.getTaskDir(cfg.taskId), { recursive: true, force: true });
-        } catch {}
-      },
+      onCapacityRejected: () => this.store.discardRejectedTask(cfg.taskId),
       getTask: () => this.store.getTask(cfg.taskId),
       acquireExternalLock:
         needsWriteLock && this.enableCrossProcessWorkspaceLock
@@ -2257,13 +2247,6 @@ class TaskManager extends EventEmitter {
         this.processes.set(cfg.taskId, child);
         this.emit("task_updated", cur);
 
-        if (child.stdin) {
-          if (cfg.stdinText) {
-            child.stdin.write(cfg.stdinText, "utf8");
-          }
-          child.stdin.end();
-        }
-
         const idleMs =
           typeof cfg.idleTimeoutMs === "number" && Number.isFinite(cfg.idleTimeoutMs)
             ? Math.max(0, cfg.idleTimeoutMs)
@@ -2298,6 +2281,10 @@ class TaskManager extends EventEmitter {
         resetIdleTimer();
 
         const seenFiles = new Set();
+        let failedEdit = false;
+        let appliedEdit = false;
+        let turnFailure = "";
+        let inputFailure = "";
         const parser = createStreamParser((evt) => {
           if (!evt) return;
           const current = this.store.getTask(cfg.taskId);
@@ -2306,6 +2293,8 @@ class TaskManager extends EventEmitter {
           const timestamp = new Date(this.now()).toISOString();
           const stamped = Object.assign({ ts: timestamp }, evt);
           this._safeAppendEvent(cfg.taskId, stamped);
+          if (evt.rawType === "turn.failed") turnFailure = evt.text || "Codex turn failed.";
+          if (evt.kind === "turn_completed") turnFailure = "";
 
           if (evt.threadId && !current.codexThreadId) {
             current.codexThreadId = evt.threadId;
@@ -2324,11 +2313,17 @@ class TaskManager extends EventEmitter {
             current.phase = evt.status === "completed" ? "thinking" : "executing";
             if (evt.status === "completed") current.commandsRunCount += 1;
           }
-          if (evt.kind === "file_change" && Array.isArray(evt.files)) {
-            for (const f of evt.files) {
-              if (f.path && !seenFiles.has(f.path)) {
-                seenFiles.add(f.path);
-                current.filesChanged.push(f);
+          if (evt.kind === "file_change") {
+            // Codex names the proposed files even before approval, including on
+            // rejected edits. Only a successful result confirms the change.
+            if (["failed", "declined", "rejected"].includes(evt.status)) failedEdit = true;
+            if (["completed", "applied", "succeeded", "success"].includes(evt.status)) {
+              appliedEdit = true;
+              for (const f of evt.files || []) {
+                if (f.path && !seenFiles.has(f.path)) {
+                  seenFiles.add(f.path);
+                  current.filesChanged.push(f);
+                }
               }
             }
           }
@@ -2394,13 +2389,13 @@ class TaskManager extends EventEmitter {
                 } else if (spawnErr) {
                   nextStatus = "failed";
                   nextError = spawnErr.message || String(spawnErr);
-                } else if (code === 0) {
+                } else if (code === 0 && !inputFailure && !turnFailure) {
                   nextStatus = "completed";
                 } else {
                   nextStatus = "failed";
                   const stderrTail = this.store.readStderr(cfg.taskId, 800);
                   nextError =
-                    stderrTail || `Codex exited with code ${code}${signal ? ` (signal ${signal})` : ""}`;
+                    turnFailure || stderrTail || inputFailure || `Codex exited with code ${code}${signal ? ` (signal ${signal})` : ""}`;
                 }
               }
 
@@ -2553,7 +2548,22 @@ class TaskManager extends EventEmitter {
                 }
               }
 
+              // A rejected edit can still end with turn.completed and exit 0.
+              // Allow successful retries and edits made via other tools.
+              if (nextStatus === "completed" && failedEdit && !appliedEdit &&
+                  current.gitDelta?.available && !current.gitDelta.headChanged &&
+                  current.gitDelta.allTouchedFiles?.length === 0) {
+                nextStatus = "failed";
+                nextError = "Codex could not apply the requested edits. Git detected no file changes. Check the task output for approval or patch errors.";
+              }
+
               // Re-check cancelled flag in case cancelTask ran during async gitDelta inspection
+              const latest = this.store.getTask(cfg.taskId);
+              if (latest?.status === "cancelled" && latest !== current) {
+                current.status = latest.status;
+                current.error = latest.error;
+                current.finishedAt = latest.finishedAt;
+              }
               const finalStatus = current.status === "cancelled" ? "cancelled" : nextStatus;
               current.status = finalStatus;
               current.phase = finalStatus;
@@ -2562,7 +2572,7 @@ class TaskManager extends EventEmitter {
               }
               current.exitCode = typeof code === "number" ? code : null;
               current.finishedAt = current.finishedAt || endIso;
-              current.updatedAt = endIso;
+              current.updatedAt = finalStatus === "cancelled" ? current.finishedAt : endIso;
               this._syncReworkHistoryStatus(current);
 
               if (current.threadDecision && current.threadDecision.attempted) {
@@ -2618,6 +2628,24 @@ class TaskManager extends EventEmitter {
           child.once("close", (code, signal) => {
             void finalize(code, signal, null);
           });
+
+          // A worker can close its input before a large prompt finishes writing.
+          // Its pipe emits its own error, independently of the ChildProcess.
+          if (child.stdin) {
+            const onInputError = (err) => {
+              if (!finalized && cfg.stdinText && !inputFailure) {
+                inputFailure = `Failed to send prompt to Codex: ${err.message || err}`;
+              }
+            };
+            child.stdin.on("error", onInputError);
+            try {
+              if (cfg.stdinText) child.stdin.write(cfg.stdinText, "utf8");
+              child.stdin.end();
+            } catch (err) {
+              onInputError(err);
+              child.stdin.destroy();
+            }
+          }
         });
 
         return {
@@ -2653,10 +2681,13 @@ class TaskManager extends EventEmitter {
     }
   }
 
-  /** @param {string} label */
-  _safeSaveStore(label) {
+  /**
+   * @param {string} label
+   * @param {Array<Record<string, any>>} tasks
+   */
+  _safeSaveStore(label, tasks) {
     try {
-      this.store.save();
+      this.store.save({ changedTaskIds: tasks.map((task) => task.taskId) });
       return null;
     } catch (err) {
       try {
@@ -2774,10 +2805,13 @@ class TaskManager extends EventEmitter {
 
     return new Promise((resolve) => {
       let done = false;
+      /** @type {import("node:fs").FSWatcher | undefined} */
+      let watcher;
       const cleanup = () => {
         if (done) return;
         done = true;
         clearTimeout(timer);
+        watcher?.close();
         this.removeListener("task_finished", onFinish);
       };
 
@@ -2801,8 +2835,28 @@ class TaskManager extends EventEmitter {
         }
       };
 
-      const timer = setTimeout(() => finishNow(true), timeoutMs);
+      const hasPeer = initial.some((task) => !isTaskSettled(task) && task.serverPid && task.serverPid !== process.pid);
+      const checkPeer = (expired = false) => {
+        if (done) return;
+        this.store.refreshIfChanged();
+        if (isSettled(getSnapshot())) finishNow(false);
+        else if (expired) finishNow(true);
+      };
+      const timer = setTimeout(() => hasPeer ? checkPeer(true) : finishNow(true), timeoutMs);
       this.on("task_finished", onFinish);
+      if (hasPeer) {
+        // Atomic replacement changes the file inode. Watch the directory and recheck
+        // immediately after subscribing to cover completions during registration.
+        try {
+          watcher = fs.watch(this.store.dataDir, { persistent: false }, (_event, filename) => {
+            if (!filename || filename === "state.json" || filename === "state.rev") checkPeer();
+          });
+          watcher.on("error", () => watcher?.close());
+        } catch {
+          // The final read at timeout still works where filesystem watching is unavailable.
+        }
+        checkPeer();
+      }
     });
   }
 
@@ -2820,6 +2874,9 @@ class TaskManager extends EventEmitter {
     }
     if (TERMINAL_STATES.has(task.status)) {
       return { cancelled: false, alreadyFinished: true, task };
+    }
+    if (task.serverPid && task.serverPid !== process.pid && !this.scheduler.hasTask(taskId)) {
+      throw new Error(`Task ${taskId} belongs to another Conductor instance. Cancel it in the instance that started it.`);
     }
 
     const persistCancelled = (cancelReason) => {

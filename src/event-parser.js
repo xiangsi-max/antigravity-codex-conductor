@@ -1,6 +1,8 @@
 // @ts-check
 "use strict";
 
+const { StringDecoder } = require("node:string_decoder");
+
 const MAX_PREVIEW_CHARS = 2000;
 
 /**
@@ -12,7 +14,10 @@ const MAX_PREVIEW_CHARS = 2000;
 function truncateText(value, limit = MAX_PREVIEW_CHARS) {
   const str = String(value ?? "");
   if (str.length <= limit) return str;
-  return `${str.slice(0, limit)}… [truncated ${str.length - limit} chars]`;
+  let end = Math.max(0, Math.trunc(limit));
+  const last = str.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${str.slice(0, end)}… [truncated ${str.length - end} chars]`;
 }
 
 /**
@@ -153,13 +158,15 @@ function parseCodexJsonlLine(rawLine) {
       return {
         kind: "file_change",
         rawType: `${rawType}:${itemType}`,
-        status: String(item.status || "completed"),
+        status: String(item.status || (rawType === "item.completed" ? "completed" : "in_progress")),
         files,
       };
     }
 
     if (itemType === "agent_message" || itemType === "assistant_message" || itemType === "message") {
-      const text = item.text || (Array.isArray(item.content) ? item.content.map((c) => c.text || "").join("\n") : "");
+      const text = item.text || (Array.isArray(item.content)
+        ? item.content.map((c) => typeof c === "string" ? c : c?.text).filter(Boolean).join("\n")
+        : "");
       return {
         kind: "agent_message",
         rawType: `${rawType}:${itemType}`,
@@ -208,11 +215,12 @@ function parseCodexJsonlLine(rawLine) {
  * @param {(event: ReturnType<typeof parseCodexJsonlLine>) => void} onEvent
  */
 function createStreamParser(onEvent) {
+  const decoder = new StringDecoder("utf8");
   let buffer = "";
 
   return {
     push(chunk) {
-      buffer += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk || "");
+      buffer += Buffer.isBuffer(chunk) ? decoder.write(chunk) : decoder.end() + String(chunk || "");
       let idx;
       while ((idx = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, idx);
@@ -222,6 +230,7 @@ function createStreamParser(onEvent) {
       }
     },
     flush() {
+      buffer += decoder.end();
       if (buffer.trim()) {
         const parsed = parseCodexJsonlLine(buffer);
         if (parsed) onEvent(parsed);

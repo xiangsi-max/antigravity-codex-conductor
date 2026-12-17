@@ -54,7 +54,7 @@ function filterToolsForClient(tools, { supportsUi = false, exposeAll = false } =
 }
 
 /**
- * Build the complete 34-tool MCP registry (19 core + 15 app-only).
+ * Build the complete 36-tool MCP registry (19 core + 17 app-only).
  * @param {{ openWorld?: boolean }} [opts]
  */
 function buildToolDefinitions({ openWorld = true } = {}) {
@@ -119,6 +119,7 @@ function buildToolDefinitions({ openWorld = true } = {}) {
   };
 
   const providerSetting = { type: "string", description: "CLI model_provider name ([A-Za-z0-9_.-]+); omit, '' or 'auto' clears override." };
+  const expectedSettingsVersion = { type: "integer", minimum: 0, description: "Optional settings version check; conflicts if stale." };
   const collaboration = { type: "boolean", description: "True enables Codex runs; false blocks ask/dispatch/resume/fork/review/rework without stopping active tasks." };
   const modelRefresh = { type: "boolean", description: "Bypass 60s Codex model cache (default false)." };
   const preferredModel = { type: "string", description: "Default Codex CLI model ID ('auto'/'' clears; external IDs require allowCodexCli)." };
@@ -300,10 +301,10 @@ function buildToolDefinitions({ openWorld = true } = {}) {
       name: "codex_wait",
       title: "Wait for Codex Workers",
       description:
-        "Wait via in-process events for specified Codex tasks to reach a terminal state (completed, failed, cancelled or interrupted). " +
+        "Wait for specified Codex tasks to finish (completed, failed, cancelled or interrupted). " +
         "Use after dispatch, fork or review, not for an immediate snapshot (codex_status) or ID lookup (codex_list_tasks).\n" +
         "Behavior: Read-only, idempotent and local-only (no network I/O or file writes); works with Collaboration Mode OFF. " +
-        "Checks current states first and returns immediately if satisfied; otherwise listens on task_finished without polling. " +
+        "Returns immediately if satisfied. Otherwise listens for local completions and shared state file changes for peer tasks, rechecking at timeout. " +
         "Timeout never cancels workers, and concurrent waits on overlapping taskIds do not interfere.\n" +
         "Parameters: Pick mode='all' for parallel fan-in or mode='any' for the first finish/failure; example: {taskIds: ['cdx_20261212101500_a1b2c3'], mode: 'all', timeoutMs: 60000}. " +
         "When every ID is missing, mode='all' settles immediately (settled=true, tasks=[]) while mode='any' waits until timeoutMs expires. " +
@@ -542,7 +543,7 @@ function buildToolDefinitions({ openWorld = true } = {}) {
       name: "codex_cancel",
       title: "Cancel Codex Task",
       description:
-        "Cancel a queued or running Conductor task locally. Use to halt active work, not delete history (codex_manage_threads).\n" +
+        "Cancel a queued or running task in the Conductor instance that started it. Use codex_manage_threads for history.\n" +
         "Behavior: Works regardless of Collaboration Mode; terminal tasks return unchanged. Active tasks persist status='cancelled', abort in-flight external HTTP asks, and terminate CLI process trees (Windows taskkill /T /F; POSIX SIGTERM -> SIGKILL process group).\n" +
         "Parameters: Required taskId (cdx_...) and optional reason ('' clears error; omission uses default).\n" +
         "Returns: Confirmation text and structuredContent {cancelled, alreadyFinished, task} (Quota-Saver trimmed, no recentEvents).",
@@ -680,7 +681,7 @@ function buildToolDefinitions({ openWorld = true } = {}) {
           serviceTier: savedServiceTier,
           quotaSaverMode,
           autoShareSession,
-          expectedSettingsVersion: { type: "integer", minimum: 0, description: "Optional settings version check; conflicts if stale." },
+          expectedSettingsVersion,
         },
         additionalProperties: false,
       },
@@ -699,7 +700,7 @@ function buildToolDefinitions({ openWorld = true } = {}) {
         "Read, update or clear a shared workspace brief for future Codex runs. " +
         "Use for goals, decisions and constraints, not thread archival (codex_manage_threads) or dashboard edits (codex_ui_session).\n" +
         "Behavior: Local-only (no network I/O), works regardless of Collaboration Mode; update and clear require write access to sessions.json. " +
-        "get and list read memory; update applies goal, replaces supplied arrays before deduplicated appends (max 12), bumps briefRevision on changes, prunes past 40 sessions and saves; clear deletes the brief, handoffs and thread binding (not the Codex CLI thread). " +
+        "get and list read briefs. update applies goal, replaces supplied arrays before deduplicated appends (max 12), bumps briefRevision on changes, prunes past 40 sessions and saves. clear deletes the brief, handoffs and thread binding (not the Codex CLI thread). " +
         "Mutations lock and merge sessions.json across instances with revision conflict checks; disk errors roll back memory.\n" +
         "Parameters: Empty sessionKey falls through to cwd then server cwd; whitespace or reserved keys ('__proto__', 'constructor', 'prototype') map to 'default'; 2-64 char slugs lowercase and paths resolve with platform casing. " +
         "list ignores other fields; get/clear ignore brief fields; both sessionKey and cwd on update keys by sessionKey while binding cwd. " +
@@ -823,7 +824,7 @@ function buildToolDefinitions({ openWorld = true } = {}) {
       name: "codex_ui_cancel_task",
       title: "UI Cancel Task",
       description:
-        "Stop a queued or running task from the console. " + appOnly +
+        "Stop a queued or running task from its owning instance's console. " + appOnly +
         "Use for cancellation, not deletion; models use codex_cancel. " +
         "Marks the local task cancelled and attempts to terminate its process tree without reverting edits. Finished tasks are unchanged on retry; unknown IDs return isError: true. " +
         "Returns 'cancelled' and a refreshed structuredContent snapshot with tasks, stats, selectedTask and selectedDiff.",
@@ -870,6 +871,7 @@ function buildToolDefinitions({ openWorld = true } = {}) {
         type: "object",
         properties: {
           provider: providerSetting,
+          expectedSettingsVersion,
         },
         additionalProperties: false,
       },
@@ -888,6 +890,7 @@ function buildToolDefinitions({ openWorld = true } = {}) {
         type: "object",
         properties: {
           enabled: collaboration,
+          expectedSettingsVersion,
         },
         required: ["enabled"],
         additionalProperties: false,
@@ -918,7 +921,7 @@ function buildToolDefinitions({ openWorld = true } = {}) {
           preferredServiceTier: savedServiceTier,
           saveDiffSnapshots: { type: "boolean", description: "Optional: save completion diff snapshots under tasks/<taskId>/diff-snapshot.json before releasing write locks (initially false)." },
           updateCheckIntervalHours: { type: "integer", minimum: 0, maximum: 168, description: "Optional: hours between automatic GitHub update checks (0-168, default 6); set 0 to disable periodic checks." },
-          expectedSettingsVersion: { type: "integer", minimum: 0, description: "Optional settings version check; conflicts if stale." },
+          expectedSettingsVersion,
         },
         additionalProperties: false,
       },
@@ -1062,6 +1065,7 @@ function buildToolDefinitions({ openWorld = true } = {}) {
           fastModel,
           reasoningEffort: uiEffort,
           serviceTier: savedServiceTier,
+          expectedSettingsVersion,
         },
         additionalProperties: false,
       },
@@ -1123,7 +1127,7 @@ function buildToolDefinitions({ openWorld = true } = {}) {
         "List, edit or clear shared workspace briefs from the dashboard. " + appOnly +
         "Use for goals and constraints, not thread archival (codex_ui_threads); models use codex_sync_context.\n" +
         "Behavior: Works regardless of Collaboration Mode; update and clear need write access to sessions.json. " +
-        "Applies the action, then awaits a full snapshot (15s-cached health with possible loopback TCP probes, up to 50 tasks, retained telemetry totals with a 7-day trend, 16 KiB patch-body diff); snapshot errors do not roll back saved mutations, and failed saves leave memory mutated. " +
+        "Applies the action, then awaits a full snapshot (15s-cached health with possible loopback TCP probes, up to 50 tasks, retained telemetry totals with a 7-day trend, 16 KiB patch-body diff). Snapshot errors do not roll back saved mutations. " +
         "update bumps briefRevision on changes and prunes past 40 sessions; clear removes the brief, handoffs and binding (not the Codex CLI thread). " +
         "Mutations lock and merge sessions.json across instances with revision conflict checks; disk errors roll back memory.\n" +
         "Parameters: Empty key falls through to cwd then server cwd; whitespace or reserved keys ('__proto__') map to 'default'; 2-64 char slugs lowercase and paths resolve with platform casing. " +

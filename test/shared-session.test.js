@@ -12,6 +12,22 @@ const {
   buildSharedContextBlock,
 } = require("../src/shared-session");
 
+test("live readers refresh briefs, warm threads and cleared sessions without losing revision checks", (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-live-session-"));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const a = new SharedSessionStore({ dataDir });
+  const b = new SharedSessionStore({ dataDir });
+  a.upsertBrief("demo", { goal: "first" });
+  assert.equal(b.getSession("demo").goal, "first");
+  a.upsertBrief("demo", { goal: "other" });
+  assert.throws(() => b.upsertBrief("demo", { goal: "stale" }), /conflict/i);
+  assert.equal(b.listSessions()[0].goal, "other");
+  b.recordTurn("demo", { taskId: "task", role: "reviewer", threadId: "thread", bindThread: true });
+  assert.equal(a.getSession("demo").activeThreadId, "thread");
+  b.clearSession("demo");
+  assert.equal(a.getSession("demo"), null);
+});
+
 test("SharedSessionStore normalizes keys, persists briefs, caps block length, and clears cleanly", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-shared-sess-"));
   const wsDir = path.join(tmpDir, "payments-api");
