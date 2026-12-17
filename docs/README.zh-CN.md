@@ -22,13 +22,13 @@ Conductor 是本地运行的 Antigravity 插件和 MCP 服务器，零 npm 运�
 
 本例中，搜索服务先分页再排序，导致第 11 条的精确匹配没能排到首页。跟随演示查看 Codex 如何根据评审意见调整顺序、补上测试并交回修改。画面来自 v0.11.1 的实际界面，任务、模型和用量均为示例数据。
 
-## v0.11.1 更新要点
+## v0.11.2 更新要点
 
-- **任务结果更准确。** 待确认和被拒绝的编辑不再计入已改文件。所有补丁都失败且 Git 确认没有变化时，任务会标记为失败。
-- **多窗口共享进度。** 共用数据目录时，可以在另一个窗口用 `codex_wait` 跟踪任务。取消任务仍需回到发起窗口。设置冲突时会提示刷新，简报保存失败时会保留草稿。
-- **诊断更具体。** 控制台可单独清除当前模型列表中缺失的选项。Windows 还会查找 DeepSeek Harness 桌面版自带的 CLI。
+- **更可靠的协作模式触发。** 协作门禁现已明确覆盖多脚本自动化、多文档/交付物核查与修改，以及用户明确要求的复查任务，不再局限于 Git 代码修改；开启协作模式但本轮跳过 Codex 时，要求用 1 句话明说原因，避免静默漏触发。
+- **非 Git 与交付物核验路径。** `rules/AGENTS.md`、两份技能手册及 `codex_ask` 描述均补齐了非 Git 目录用法（传可信目录 `cwd` + `skipGitRepoCheck: true`，`codex_dispatch` 串行且 `worktree: false`），并支持对 Git 内未改动/未追踪交付物走只读 `codex_ask` 独立复查。
+- **更稳健的 PreInvocation 钩子。** 后续轮次的精简 ON 心跳不再丢失核心门禁约束；当已有 `state.json` 损坏或不可读时，会输出防抖动的 `codex_doctor` 诊断警告，而不再静默当成 Solo 模式。
 
-[完整发布说明](https://github.com/xiangsi-max/antigravity-codex-conductor/releases/tag/v0.11.1) · [历史版本](../CHANGELOG.md)
+[完整发布说明](https://github.com/xiangsi-max/antigravity-codex-conductor/releases/tag/v0.11.2) · [历史版本](../CHANGELOG.md)
 
 ## 快速安装
 
@@ -177,7 +177,7 @@ flowchart LR
 
 ### 界面专用工具（17 个）
 
-声明 `io.modelcontextprotocol/ui` 扩展的客户端可见完整列表（77,760 字节），其他客户端默认收到核心列表（45,704 字节）。运行 `npm run measure:tools` 可复核。`CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` 可向目录检查器列出全部工具，保存导出文件仍需 MCP Apps 客户端。
+声明 `io.modelcontextprotocol/ui` 扩展的客户端可见完整列表（77,853 字节），其他客户端默认收到核心列表（45,797 字节）。运行 `npm run measure:tools` 可复核。`CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` 可向目录检查器列出全部工具，保存导出文件仍需 MCP Apps 客户端。
 
 - `codex_ui_snapshot`、`codex_ui_cancel_task`、`codex_ui_clear_finished`、`codex_ui_set_provider`、`codex_ui_set_collab_mode`、`codex_ui_set_model`、`codex_ui_rework`、`codex_ui_session`、`codex_ui_update_settings`、`codex_ui_check_updates`、`codex_ui_clear_telemetry`、`codex_ui_quota`、`codex_ui_models`、`codex_ui_providers`、`codex_ui_threads`、`codex_ui_dsh_setup`、`codex_ui_export_transcript`
 

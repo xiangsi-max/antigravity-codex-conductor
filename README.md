@@ -22,13 +22,13 @@ Conductor runs locally as an Antigravity plugin and MCP server with no npm runti
 
 An exact title match lands on page two because the search service limits results before ranking them. Follow the review back to the original worker, check the fix in a saved diff, and export the conversation. This 60-second walkthrough uses the v0.11.1 interface with sample tasks, models and usage data.
 
-## What's new in v0.11.1
+## What's new in v0.11.2
 
-- **Task results** exclude pending and rejected edits. If every patch fails and Git confirms no changes, the task reports a failure.
-- **Multiple windows** can follow the same task with `codex_wait` when they share a data directory. Cancel it from the window that started it. The Console warns about conflicting settings and keeps your brief draft if saving fails.
-- **Diagnostics** let you clear only the saved models missing from the current catalog. Windows also detects the CLI bundled with DeepSeek Harness Desktop.
+- **Stronger Collaboration Mode triggers.** Collaboration gates now explicitly cover batch scripts, multi-document or deliverable audits and fixes, and explicit re-check requests—not just Git code changes—and require a 1-line explanation whenever Collaboration Mode is ON and a turn skips Codex.
+- **Outside-Git and deliverable audits.** `rules/AGENTS.md`, both skills, and `codex_ask` now document the non-Git route (`cwd` + `skipGitRepoCheck: true`, with serial `worktree: false` edits on `codex_dispatch`) plus read-only `codex_ask` verification for standalone, unchanged, or untracked deliverables even inside Git.
+- **Safer PreInvocation hook.** Subsequent-turn ON heartbeats retain all mandatory gates, and corrupt or unreadable `state.json` files emit a debounced `codex_doctor` warning instead of silently falling back to Solo Mode.
 
-[Release notes](https://github.com/xiangsi-max/antigravity-codex-conductor/releases/tag/v0.11.1) · [Earlier releases](./CHANGELOG.md)
+[Release notes](https://github.com/xiangsi-max/antigravity-codex-conductor/releases/tag/v0.11.2) · [Earlier releases](./CHANGELOG.md)
 
 ## Quick Start
 
@@ -177,7 +177,7 @@ flowchart LR
 
 ### App-only UI tools (17)
 
-Clients declaring `io.modelcontextprotocol/ui` receive the full list (77,760 bytes). Other clients receive the core list (45,704 bytes). Run `npm run measure:tools` to check the current build. `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` lists all tools for inspectors. Saving transcripts still requires an MCP Apps client.
+Clients declaring `io.modelcontextprotocol/ui` receive the full list (77,853 bytes). Other clients receive the core list (45,797 bytes). Run `npm run measure:tools` to check the current build. `CODEX_CONDUCTOR_EXPOSE_ALL_TOOLS=1` lists all tools for inspectors. Saving transcripts still requires an MCP Apps client.
 
 - `codex_ui_snapshot`, `codex_ui_cancel_task`, `codex_ui_clear_finished`, `codex_ui_set_provider`, `codex_ui_set_collab_mode`, `codex_ui_set_model`, `codex_ui_rework`, `codex_ui_session`, `codex_ui_update_settings`, `codex_ui_check_updates`, `codex_ui_clear_telemetry`, `codex_ui_quota`, `codex_ui_models`, `codex_ui_providers`, `codex_ui_threads`, `codex_ui_dsh_setup`, `codex_ui_export_transcript`
 

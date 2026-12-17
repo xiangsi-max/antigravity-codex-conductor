@@ -25,6 +25,7 @@ function resolveStatePath(opts = {}) {
  */
 function readConductorSettings(statePath) {
   const defaults = {
+    stateReadError: false,
     collaborationEnabled: false,
     preferredProvider: null,
     preferredModel: null,
@@ -33,15 +34,25 @@ function readConductorSettings(statePath) {
     autoShareSession: true,
     quotaSaverMode: true,
   };
+  if (!statePath) return defaults;
   try {
-    if (!statePath || !fs.existsSync(statePath)) {
-      return defaults;
-    }
     const parsed = JSON.parse(fs.readFileSync(statePath, "utf8"));
-    const s = parsed && typeof parsed === "object" ? parsed.settings : null;
-    if (!s || typeof s !== "object") return defaults;
+    // Mirror TaskStore._readDiskStateRaw without loading the store in the hook.
+    const isRecord = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+    if (
+      !isRecord(parsed) ||
+      ["tasks", "settings", "deletedTasks", "settingsFieldVersions"].some(
+        (key) => Object.hasOwn(parsed, key) && !isRecord(parsed[key])
+      ) ||
+      (isRecord(parsed.tasks) && Object.values(parsed.tasks).some((task) => !isRecord(task)))
+    ) {
+      return { ...defaults, stateReadError: true };
+    }
+    const s = parsed.settings;
+    if (!s) return defaults;
     const cleanStr = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
     return {
+      stateReadError: false,
       collaborationEnabled: Boolean(s.collaborationEnabled),
       preferredProvider: cleanStr(s.preferredProvider),
       preferredModel: cleanStr(s.preferredModel),
@@ -50,14 +61,15 @@ function readConductorSettings(statePath) {
       autoShareSession: typeof s.autoShareSession === "boolean" ? s.autoShareSession : true,
       quotaSaverMode: typeof s.quotaSaverMode === "boolean" ? s.quotaSaverMode : true,
     };
-  } catch {
-    return defaults;
+  } catch (err) {
+    // Only a missing file implies the default mode. An access or parse failure leaves it unknown.
+    return /** @type {any} */ (err)?.code === "ENOENT" ? defaults : { ...defaults, stateReadError: true };
   }
 }
 
 /**
  * Evaluate the Antigravity `PreInvocation` hook payload and return strict `PreInvocationHookResult`.
- * Never throws; returns `{}` on non-0 invocations or when unchanged for this conversation.
+ * Never throws. Skip non-0 invocations and repeated OFF or error messages per conversation.
  * @param {Record<string, any>} input
  * @param {{ pluginDataDir?: string }} [opts]
  * @returns {{ injectSteps?: Array<{ systemMessage: { systemMessage: string } }> }}
@@ -71,9 +83,11 @@ function evaluatePreInvocationHook(input, opts = {}) {
 
     const statePath = resolveStatePath(opts);
     const settings = readConductorSettings(statePath);
-    const signature = settings.collaborationEnabled
-      ? `on:${settings.preferredProvider || "auto"}:${settings.preferredModel || "auto"}:${settings.fastModel || "auto"}:${settings.quotaSaverMode ? 1 : 0}:${settings.autoShareSession ? 1 : 0}`
-      : "off";
+    const signature = settings.stateReadError
+      ? "error"
+      : settings.collaborationEnabled
+        ? `on:${settings.preferredProvider || "auto"}:${settings.preferredModel || "auto"}:${settings.fastModel || "auto"}:${settings.quotaSaverMode ? 1 : 0}:${settings.autoShareSession ? 1 : 0}`
+        : "off";
 
     const artifactDir =
       typeof payload.artifactDirectoryPath === "string" ? payload.artifactDirectoryPath.trim() : "";
@@ -121,13 +135,26 @@ function evaluatePreInvocationHook(input, opts = {}) {
 
     const modelHint = `model: ${settings.preferredModel || "auto"}${settings.fastModel ? `, fastAsk: ${settings.fastModel}` : ""}`;
     let message;
-    if (!settings.collaborationEnabled) {
+    if (settings.stateReadError) {
+      message =
+        "[Codex Conductor] Warning: could not read Conductor state.json; run codex_doctor before assuming Solo Mode.";
+    } else if (!settings.collaborationEnabled) {
       message =
         "[Codex Conductor] Collaboration Mode is OFF (Antigravity Solo Mode). Work solo as Antigravity only; do NOT call Codex dispatch/review tools unless the user turns Collaboration Mode ON.";
-    } else if (wasUnchanged) {
-      message = `[Codex Conductor] Collaboration ON (${settings.preferredProvider || "auto"}, ${modelHint}). Mandatory gates: sync context (codex_sync_context/sessionContext), delegate non-trivial coding/tests/debugging via codex_dispatch (worktree: true if parallel), and run codex_review/codex_ask before finishing or committing.`;
     } else {
-      message = `[Codex Conductor] Collaboration Mode is ON (provider: ${settings.preferredProvider || "auto"}, ${modelHint}, sharedSession: ${settings.autoShareSession ? "ON" : "OFF"}, quotaSaver: ${settings.quotaSaverMode ? "ON" : "OFF"}). MANDATORY WORKFLOW: For any non-trivial coding, refactoring, debugging, or multi-file change, sync requirements via codex_sync_context/sessionContext, delegate focused implementation/tests via codex_dispatch (use worktree: true when editing in parallel), and run codex_review or codex_ask before finishing or committing. Do NOT silently complete multi-file engineering work solo.`;
+      const intro = wasUnchanged
+        ? `[Codex Conductor] Collaboration ON (${settings.preferredProvider || "auto"}, ${modelHint}) — ` +
+          "For non-trivial coding/tests/debugging, multi-file/script/deliverable edits and audits, "
+        : `[Codex Conductor] Collaboration Mode is ON (provider: ${settings.preferredProvider || "auto"}, ${modelHint}, sharedSession: ${settings.autoShareSession ? "ON" : "OFF"}, quotaSaver: ${settings.quotaSaverMode ? "ON" : "OFF"}). ` +
+          "MANDATORY WORKFLOW: For non-trivial coding, refactoring, debugging, multi-file changes, batch scripts, or multi-document/deliverable audits and fixes, ";
+      const rechecks = wasUnchanged ? "explicit re-checks" : "explicit user re-check requests";
+      message =
+        intro +
+        "sync via codex_sync_context/sessionContext, delegate edits via codex_dispatch (worktree: true only for parallel Git edits) and read-only audits via codex_ask. " +
+        "Outside Git, pass trusted target cwd and skipGitRepoCheck: true to codex_ask, codex_dispatch (worktree: false for serial edits), and codex_resume. " +
+        `Before finishing or committing and for ${rechecks}, use codex_review for tracked text Git diffs (check reviewCoverage.complete) and read-only codex_ask with explicit files outside Git or for standalone, unchanged, untracked, binary or truncated deliverables even in Git. ` +
+        (wasUnchanged ? "" : "Do NOT silently complete multi-file/deliverable work solo. ") +
+        "If no codex_* tool ran, state why in 1 line in your reply (including Fast-Path or Codex self-repair). Never silently skip.";
     }
 
     return {

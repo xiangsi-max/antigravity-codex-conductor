@@ -182,9 +182,9 @@ function buildToolDefinitions({ openWorld = true } = {}) {
       name: "codex_ask",
       title: "Ask Codex (Fast Read-Only Consultation)",
       description:
-        "Ask Codex or an enabled external model a repository question. " +
-        "Use for analysis or a second opinion, not edits (codex_dispatch) or a Git diff review (codex_review). " +
-        "Read-only against the repository (sandbox='read-only'; never edits repository files or user configuration). Each non-idempotent external LLM call sends context to the provider and logs local run metadata (and shared context when enabled). " +
+        "Ask Codex or an enabled external model a repository, document, or deliverable question (including outside Git with skipGitRepoCheck: true). " +
+        "Use for analysis, independent verification, or a second opinion, not edits (codex_dispatch) or a Git diff review (codex_review). " +
+        "Read-only against cwd (sandbox='read-only'; never edits workspace files or user configuration). Each non-idempotent external LLM call sends context to the provider and logs local run metadata (and shared context when enabled). " +
         "Waits 45s by default, then continues in the background. Collaboration Mode OFF, a blank prompt or an unsupported explicit serviceTier returns isError: true; incompatible saved preferredServiceTier degrades explicitly to standard with a warning. " +
         "Returns status or answer text and structuredContent {settled, timedOut, task} with taskId and lastMessage (4000 chars in Quota-Saver mode, 24000 otherwise).",
       inputSchema: {

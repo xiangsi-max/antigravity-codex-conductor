@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-17
+
+### Changed
+- Broadened Collaboration Mode gates across `rules/AGENTS.md`, `hooks/collab-mode-hook.js`, `skills/codex-orchestration/SKILL.md`, and `skills/codex-cross-review/SKILL.md` to cover multi-script automation, multi-document or deliverable audits and fixes, and explicit user re-check requests even outside Git repositories.
+- Documented explicit outside-Git workflows (`cwd` + `skipGitRepoCheck: true` for `codex_ask`, `codex_dispatch`, and `codex_resume`, with serial edits and `worktree: false` on `codex_dispatch`) and read-only `codex_ask` audits for standalone, unchanged, untracked, binary, or truncated deliverables even inside Git (including `reviewCoverage.complete` checks and `model="auto"` / native CLI routing for large or binary suites).
+- Added a mandatory 1-line skip disclosure rule whenever Collaboration Mode is ON and a turn finishes without calling any `codex_*` tool (distinguishing Fast-Path exemptions and Codex self-repair from silent misses), and updated the `codex_ask` tool description to cover repositories, documents, and deliverables (keeping 19 core / 36 total tools and 211 parameters unchanged; non-UI `tools/list` is `45,797 B`, UI `tools/list` is `77,853 B`).
+
+### Fixed
+- Kept the full mandatory collaboration gates intact in the `PreInvocation` hook's compact ON heartbeat on unchanged subsequent turns instead of dropping multi-file/deliverable and no-silent-skip constraints.
+- Aligned `hooks/collab-mode-hook.js` structural validation of `state.json` with `TaskStore._readDiskStateRaw` (plus null-safe exception handling), emitting a debounced `codex_doctor` warning on corrupt or unreadable `state.json` instead of silently reporting Collaboration Mode OFF, while keeping missing or empty `{}` state defaulting to OFF.
+
 ## [0.11.1] - 2026-12-16
 
 ### Changed
