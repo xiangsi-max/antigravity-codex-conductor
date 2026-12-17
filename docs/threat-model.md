@@ -1,6 +1,6 @@
-# Threat Model — Antigravity × Codex Conductor (`v0.10.4`)
+# Threat Model — Antigravity × Codex Conductor
 
-This document records the concrete security boundaries of `antigravity-codex-conductor` verified directly against the `v0.10.4` source tree.
+This document describes the local storage, process and network boundaries of Codex Conductor. See the [security policy](../SECURITY.md) for supported versions and the [changelog](../CHANGELOG.md) for release history.
 
 ---
 
@@ -20,6 +20,7 @@ This document records the concrete security boundaries of `antigravity-codex-con
 
 1. **Conductor Data Directory (`src/store.js`, `src/telemetry.js`, `src/shared-session.js`, `src/external-providers.js`, `src/update-checker.js`, `src/file-lock.js`)**:
    - Default root: `~/.gemini/codex-conductor-data` (overridable via `--data-dir=<path>`).
+   - Instances using the same directory can read each other's tasks, settings, provider configuration and workspace briefs. Revision checks protect against conflicting edits. Doctor flags unreadable state, session and provider files, and Conductor blocks writes to the affected file until it can be read again. See [sharing a data directory](../README.md#sharing-a-data-directory).
    - Files written by this Node process:
      - `state.json` (compact JSON via atomic temp file + `renameSync` with Windows `EPERM`/`EBUSY`/`EACCES` `copyFileSync` fallback, guaranteed temp-file cleanup on write/rename failures, cross-process `state.json.lock` re-read + field/task merge + deletion tombstones, and fast-path `state.rev` generation nonce).
      - `state.json.lock`, `state.rev`, `sessions.json.lock`, `providers.json.lock`, and `telemetry.jsonl.lock` (atomic `wx` lockfiles recording `lockId`, `pid`, `hostname`, timestamps; stale recovery only when same-host PID is confirmed dead; live holder locks are never stolen).
@@ -43,6 +44,7 @@ This document records the concrete security boundaries of `antigravity-codex-con
    - Copies only: `package.json`, `plugin.json`, `mcp_config.json`, `hooks.json`, `LICENSE`, `README.md`, `docs/README.zh-CN.md`, `assets/`, `hooks/`, `rules/`, `skills/`, `src/`, and `ui/`.
    - `--uninstall` validates both CLI args (`parseArgs`, `scripts/install.mjs:151-173`, rejects missing/empty/flag-like `--target`) and target directory (`validateUninstallTarget`, `scripts/install.mjs:77-149`): refuses filesystem roots, user home directory, repository root, **any ancestor directory containing them** (using canonical `realpathSync` component-aware comparison; fails closed on canonicalization errors), missing `<target>/plugin.json`, or mismatched `plugin.json` `name !== "codex-conductor"`, exiting non-zero without removing files.
 6. **Optional Explicit DSH Auto-Configuration (`src/dsh-setup.js`, app-only `codex_ui_dsh_setup`)**:
+   - CLI discovery checks `DSH_CLI_PATH` and `PATH`. On Windows it can also locate the bundled `dsh.cmd` through the registered DeepSeek Harness Desktop installation. An invalid explicit override stops discovery.
    - Triggered from the Antigravity Console's **Use with DSH** tab (`visibility: ["app"]`; `tools/call` also gates execution on the MCP Apps UI capability `io.modelcontextprotocol/ui` as protocol-level protection against standard non-UI clients such as DSH, though MCP stdio does not cryptographically authenticate host identity).
    - Validates profile names (`/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/`, blocking `..`, slashes, and leading `-`) and forwarded environment variable identifiers (`/^[A-Za-z_][A-Za-z0-9_]{0,127}$/`, max 10 keys).
    - Refuses symlinks (`lstatSync` + canonical root containment inside `$DSH_HOME/profiles` or `~/.dsh/profiles`) and refuses to overwrite or duplicate hand-written `mcp-codex-conductor` entries or malformed marker blocks.
@@ -111,7 +113,7 @@ Every outbound network call in `src/` (cross-checked against `grep -n "fetch(\|h
 
 ---
 
-## 7. Known Unmitigated Risks (`v0.10.4`)
+## 7. Known Unmitigated Risks
 
 1. **Cross-host / network-filesystem lock limits**: Local multi-instance coordination (`src/file-lock.js`, `src/store.js`, `src/shared-session.js`, `src/external-providers.js`, `src/telemetry.js`, `src/task-manager.js`) uses atomic `wx` lockfiles, same-host PID liveness verification, and lock-protected re-read/merge with deletion tombstones. Stale lock recovery and mutual exclusion assume processes run on the same host against a local filesystem and are not guaranteed across remote NFS/SMB mounts shared by multiple hosts.
 2. **Unverified OS binary signature**: `binaryProvenance` distinguishes `discovered-unverified` vs `custom-override` (with `overridePathKind` diagnostic classification), but OS code-signing / publisher signatures on the resolved `codex` binary are not cryptographically verified (`provenanceVerified: false`).

@@ -1,65 +1,32 @@
-# MCP Directory Submissions
+# MCP 目录与发布信息
 
-各目录的提交信息使用英文，方便直接复制粘贴。入口、账号要求和费用说明按当前任务中已核验的信息整理。
+## 已发布的条目
 
-## Glama (`glama.ai`)
-
-**状态**：项目已自动收录。访问项目页并点击 **Claim**，无需重复提交。根目录已有 `glama.json`，其中维护者为 `xiangsi-max`；用户已通过 GitHub 登录 Glama。
-
-| Field | Copy-ready value |
+| 入口 | 维护方式 |
 | --- | --- |
-| Name | Antigravity × Codex Conductor |
-| Tagline | Coordinate official Codex CLI work from Antigravity. |
-| Description | Antigravity × Codex Conductor is an open-source Antigravity plugin and MCP server that connects to the official Codex CLI. It provides tools for dispatching and tracking Codex workers, shared workspace session context, thread resume and fork, Git change summaries, and structured code reviews. An MCP App adds a status sidebar and console. It runs locally with Node.js and has no npm runtime dependencies. |
-| Category suggestion | Coding Agents / Developer Tools |
-| Tags | Antigravity, OpenAI Codex, MCP, coding agent, developer tools |
-| Claim URL | https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor |
-| Search entry | https://glama.ai/mcp/servers |
-| Account | GitHub sign-in required. The maintainer is already signed in. |
-| Pricing | Free for the open-source listing and claim. Optional paid plans cover cloud hosting or promoted placement. Use the free listing and claim route. |
+| [GitHub Releases](https://github.com/xiangsi-max/antigravity-codex-conductor/releases/latest) | 发布说明、源码和版本标签。 |
+| [npm](https://www.npmjs.com/package/antigravity-codex-conductor) | 包名为 `antigravity-codex-conductor`，通过 `npx -y antigravity-codex-conductor` 启动。 |
+| [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xiangsi-max%2Fantigravity-codex-conductor/versions/latest) | `io.github.xiangsi-max/antigravity-codex-conductor` 与 [package.json](../package.json) 的 `mcpName` 和 [server.json](../server.json) 的 `name` 一致。 |
+| [Glama](https://glama.ai/mcp/servers/xiangsi-max/antigravity-codex-conductor) | 已认领。仓库中的 [glama.json](../glama.json) 记录维护者。 |
 
-## Smithery (`smithery.ai`)
+发布正式 GitHub Release 后，[发布工作流](../.github/workflows/release.yml)会校验版本标签和清单，发布 npm 包，并校验及发布 MCP Registry 条目。只修改首页文案或图片时，无需发布新包。可用以下命令核对当前版本。
 
-提交入口 `https://www.smithery.ai/servers` 已核验返回 HTTP 200。旧入口 `/new` 返回 404。使用 GitHub 登录后，可通过 dashboard 发布，或使用 Smithery CLI 的 stdio 发布流程。stdio 一键安装最好在项目发布到 npm 后使用，也可添加可选 `smithery.yaml`。
-
-| Field | Copy-ready value |
-| --- | --- |
-| Name | Antigravity × Codex Conductor |
-| Tagline | Coordinate official Codex CLI work from Antigravity. |
-| Description | Antigravity × Codex Conductor is an open-source Antigravity plugin and MCP server that connects to the official Codex CLI. It provides tools for dispatching and tracking Codex workers, shared workspace session context, thread resume and fork, Git change summaries, and structured code reviews. An MCP App adds a status sidebar and console. It runs locally with Node.js and has no npm runtime dependencies. |
-| Category suggestion | Coding Agents / Developer Tools |
-| Tags | Antigravity, OpenAI Codex, MCP, coding agent, developer tools |
-| Entry URL | https://www.smithery.ai/servers |
-| Publish command | `smithery mcp publish <bundle.mcpb> -n <org/server>` (via Smithery CLI) |
-| Account | GitHub account login required. |
-| Pricing | Free for a public open-source listing. Use the free listing route. |
-
-## MCP.so (`mcp.so`)
-
-项目尚未收录。提交入口 `https://mcp.so/submit` 已核验返回 HTTP 200。
-
-| Field | Copy-ready value |
-| --- | --- |
-| Name | Antigravity × Codex Conductor |
-| Tagline | Coordinate official Codex CLI work from Antigravity. |
-| Description | Antigravity × Codex Conductor is an open-source Antigravity plugin and MCP server that connects to the official Codex CLI. It provides tools for dispatching and tracking Codex workers, shared workspace session context, thread resume and fork, Git change summaries, and structured code reviews. An MCP App adds a status sidebar and console. It runs locally with Node.js and has no npm runtime dependencies. |
-| Category suggestion | Coding Agents / Developer Tools |
-| Tags | Antigravity, OpenAI Codex, MCP, coding agent, developer tools |
-| Submission URL | https://mcp.so/submit |
-| Account | Sign in to mcp.so with GitHub to submit. |
-| Pricing | Free for a standard open-source directory listing. Optional paid sponsorship is not needed. |
-
-## Official MCP Registry (`registry.modelcontextprotocol.io`)
-
-`server.json` 位于仓库根目录。当前 npm 包尚未发布，`registry.npmjs.org` 查询返回 404。发布 Registry 条目前，需要先在 `package.json` 添加以下字段并发布 npm 包，以满足 Registry 双侧包所有权校验：
-
-```json
-"mcpName": "io.github.xiangsi-max/antigravity-codex-conductor"
+```sh
+npm run check:version
+gh release view --json tagName,url
+npm view antigravity-codex-conductor version --registry=https://registry.npmjs.org
+npm run measure:tools
 ```
 
-操作步骤：
+## 目录简介
 
-1. 安装 `mcp-publisher`：使用 Homebrew 执行 `brew install mcp-publisher`，或从 [MCP Registry 官方 releases](https://github.com/modelcontextprotocol/registry/releases) 下载对应平台的二进制文件。
-2. 在确认将发布到 npm 后，将 `mcpName` 加入 `package.json` 并执行 `npm publish`。确保 `server.json` 中的 npm 包名和版本与已发布版本一致。
-3. 使用 GitHub 登录并验证 `io.github.xiangsi-max/*` 命名空间：`mcp-publisher login github`。
-4. 在仓库根目录校验并发布：`mcp-publisher publish`。
+以下文案可用于 [Smithery](https://smithery.ai/servers)、[MCP.so](https://mcp.so/submit) 等目录。提交前先按仓库地址检查是否已有条目。
+
+| Field | Text |
+| --- | --- |
+| Name | Antigravity × Codex Conductor |
+| Tagline | Delegate tasks to Codex CLI, review changes and request fixes from Antigravity. |
+| Description | Codex Conductor is an Antigravity plugin and local MCP server for OpenAI Codex CLI. Share workspace goals, run workers in Git worktrees, inspect prompts and diffs, and send structured review findings back to the original thread. The MCP App includes a Console and Sidebar for tracking tasks and exporting redacted transcripts. Standard MCP clients can use the core tools. The server runs on Node.js with no npm runtime dependencies. |
+| Category | Coding Agents / Developer Tools |
+| Tags | Antigravity, OpenAI Codex, MCP, MCP Apps, Git worktrees, code review |
+| Repository | https://github.com/xiangsi-max/antigravity-codex-conductor |

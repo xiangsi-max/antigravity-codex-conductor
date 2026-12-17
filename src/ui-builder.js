@@ -32,7 +32,7 @@ function assertByteLimit(html, label) {
 }
 
 /**
- * Builds the standalone, zero-external-network HTML document for the 4-tab
+ * Builds the standalone, zero-external-network HTML document for the
  * global Antigravity × Codex Conductor Console MCP App.
  *
  * @param {{ baseDir?: string }} [options]

@@ -1,54 +1,38 @@
-# 60-Second Demo Recording Script (`docs/demo.gif`, `v0.10.1`)
+# Codex Conductor in 60 seconds
 
-This script outlines a crisp **60-second** walkthrough showcasing the core value proposition of **Antigravity × Codex Conductor `v0.10.1`**:
-**Shared Session Brief & Speed Tiers → parallel isolated `--worktree` workers → strict schema-validated review & 1-click rework → Live/Snapshot diff inspection**.
+[English walkthrough](./demo.gif) · [中文演示](./demo.zh-CN.gif) · [Social preview](./social-preview.png)
 
----
+The two recordings use the Console from v0.11.1. Each runs for one minute in a loop, with ten six-second scenes. The sample project, `atlas-docs`, has a search bug. An exact title match at position 11 disappears when the search service takes ten results before sorting.
 
-## Recording Setup
+## Storyboard and suggested narration
 
-- **Window Layout**: Antigravity Chat on the left (~60% width), **Codex Conductor** sidecar Console or Sidebar open on the right (~40% width).
-- **Resolution & Frame Rate**: `1280×800` crop exported to `1000×625` GIF (keep under ~2 MB for fast GitHub README loading).
-- **Theme**: Dark theme primary (optionally flash the Crisp Light Theme on the Overview tab).
-- **Pre-condition**: Run `codex_doctor` beforehand to verify Codex CLI, `safetyAudit`, and `safetyPolicy` are green, and clear old finished tasks (`Clear Finished`) so the queue starts clean.
+| Time | View | English | 中文 |
+| --- | --- | --- | --- |
+| 00:00–00:06 | Overview | Share the goal with Codex. Exact titles should appear first, even from the second page. | 在简报里写下目标，让第二页的标题精确匹配项也能排在最前面。 |
+| 00:06–00:12 | Workers & History | Compare the request, referenced files and acceptance criteria with the assembled prompt. | 对照原始请求、引用文件、验收标准和发给 Codex 的完整提示词。 |
+| 00:12–00:18 | Structured review | The reviewer finds the early page limit and a missing test for the eleventh result. | 评审发现分页过早，也缺少第 11 条结果的边界测试。 |
+| 00:18–00:24 | Rework Findings | Check the feedback and send it to the thread that implemented the change. | 核对评审意见，把修改要求发回原来的实现线程。 |
+| 00:24–00:30 | Task Snapshot | The saved diff shows ranking before pagination. The new test passes. | 查看已开启的完工快照，确认先排序再分页，新增测试也已通过。 |
+| 00:30–00:36 | Threads | Save the workspace conversation and choose whether to include events. | 保存工作区会话，按需包含过程事件。 |
+| 00:36–00:42 | Providers & Models | Choose a separate Fast Ask model for read-only questions. | 为只读提问单独指定快速模型。 |
+| 00:42–00:48 | Settings & Health | Clear an unavailable model without resetting other preferences. | 仅清除当前目录中已不可用的模型，保留其他设置。 |
+| 00:48–00:54 | Use with DSH | Select desktop and terminal profiles for the optional DeepSeek Harness integration. | 如需接入 DeepSeek Harness，选择桌面端和终端配置。 |
+| 00:54–01:00 | Overview, light theme | Compare provider cache usage with the local estimate of compacted text. | 分别查看服务商上报的缓存命中率和本地估算的压缩量。 |
 
----
+## Refresh the images for a release
 
-## Shot-by-Shot Storyboard (60s)
+From the repository root, install the optional drawing and browser tools in the ignored `.tmp/showcase` directory. Use a system with fonts for English and Simplified Chinese.
 
-### Shot 1 (`00:00 – 00:08`) — Turn ON Collaboration Mode, Speed Tier & Shared Brief
-- **On-Screen Action**:
-  1. Show the **Codex Conductor** console header (`v0.10.1`), toggle **Collaboration ON**, confirm active `Channel` (e.g. `magpie`), `Model`, and select `Speed: Fast (priority)`.
-  2. Briefly highlight the **Overview** KPI cards showing separated **Provider Usage** vs. **Cache & Compaction** and the synced **Shared Antigravity × Codex Session Brief**.
-- **Voiceover**:
-  - **EN**: *"One click activates Antigravity × Codex orchestration with shared workspace briefs, speed tiers, and transparent Quota-Saver metrics."*
-  - **ZH**: *"一键点亮协同开关，同步共享工作区简报、速度档位与拆分透明的省额统计。"*
+```sh
+npm install --prefix .tmp/showcase --no-audit --no-fund --ignore-scripts playwright-core@1.66.0 gifenc@1.0.3 pngjs@7.0.0
+node .tmp/showcase/node_modules/playwright-core/cli.js install chromium --only-shell
+node scripts/demo/render.mjs
+```
 
-### Shot 2 (`00:08 – 00:22`) — Parallel Isolated `--worktree` Dispatch
-- **On-Screen Action**:
-  1. Dispatch two concurrent workers in isolated `--worktree` sandboxes while same-repo writers serialize automatically via cross-instance write locks.
-  2. Show both cards updating live in **Workers & History** with `worktree`, `priority` / `ultrafast`, and `Reused Session` badges.
-- **Voiceover**:
-  - **EN**: *"Antigravity dispatches parallel Codex workers in isolated Git worktrees while protecting shared working trees with cross-instance write locks."*
-  - **ZH**: *"Antigravity 并行派发多个独立 Git Worktree 沙箱 Worker，同时用跨实例写锁保护共享工作区不冲突。"*
+If Chromium is already installed, set `CHROMIUM_PATH` to its executable and skip the browser installation. Pass `--social-only` to render just the 1280 × 640 share card.
 
-### Shot 3 (`00:22 – 00:38`) — Strict Cross-Model Review & 1-Click Rework Drawer
-- **On-Screen Action**:
-  1. Select the completed **Cross-Model Reviewer** task showing `Thread Selection`, `Git Delta Verified`, and the schema-validated **Structured Review Findings** table (`request_changes`, `HIGH` / `MEDIUM` findings with exact `file:line` and suggestions).
-  2. Click **Rework Findings** to open the pre-filled **Send Acceptance Rework** drawer targeting the original implementer thread.
-- **Voiceover**:
-  - **EN**: *"Independent cross-model review enforces strict schema and diff coverage gates—then closes the loop in one click via acceptance rework."*
-  - **ZH**: *"独立跨模型审查带严格 Schema 与覆盖率门禁，发现问题可一键打开返工抽屉在原线程闭环修复。"*
+[The renderer](../scripts/demo/render.mjs) loads the bundled Console and Sidebar in an offline browser using [sample data](../scripts/demo/preview.mjs). It reads the release version from the project and counts the tool definitions for the share card. It never starts a worker, reads a user profile, or changes DSH configuration. The fixed clock, models, quotas, prompts and task results are illustrative.
 
-### Shot 4 (`00:38 – 00:52`) — Completion Diff Snapshot, Speed Tiers & Official Safety
-- **On-Screen Action**:
-  1. Scroll to **Scoped Git Status & Diff** and toggle between `Current Workspace` (`live`) and `Task Snapshot` (`snapshot`, 32 KiB completion diff).
-  2. Briefly flash **Providers & Models** (`Speed Tiers` column + `✓ Default` / `⚡ Fast Ask` + local relay ping) and **Settings & Health** (`OFFICIAL PROTOCOL` measured `safetyAudit` vs. declared `safetyPolicy`).
-- **Voiceover**:
-  - **EN**: *"Inspect live diffs or saved completion snapshots, switch models and speed tiers in one click, and verify official CLI safety."*
-  - **ZH**: *"支持实时与完工快照双 Diff 视图、一键切换模型与速度档位，并可核验官方协议安全边界。"*
-
-### Shot 5 (`00:52 – 01:00`) — Closing Tagline
-- **Voiceover**:
-  - **EN**: *"Antigravity conducts, Codex executes. Zero runtime dependencies — 163 tests across Windows, macOS, and Linux."*
-  - **ZH**: *"Antigravity 总控验收，Codex 沙箱执行。零运行时依赖，三平台 CI 全覆盖。"*
+1. Check `docs/demo.gif`, `docs/demo.zh-CN.gif` and the screenshots under `docs/images/`. Review the captions and confirm the controls are visible in both languages.
+2. Update the release notes and walkthrough version in both READMEs and this script. Keep earlier release details in [CHANGELOG.md](../CHANGELOG.md).
+3. Commit the generated files. Upload `docs/social-preview.png` separately under **Settings → General → Social preview → Edit**. [GitHub's social preview guide](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/customizing-your-repositorys-social-media-preview) explains how to replace the hosted copy.

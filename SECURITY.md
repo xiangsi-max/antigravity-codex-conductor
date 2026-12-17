@@ -6,8 +6,8 @@ Only the latest minor release receives security fixes:
 
 | Version | Supported |
 | ------- | --------- |
-| `0.10.x` | Yes      |
-| `< 0.10` | No       |
+| [Latest minor series](https://github.com/xiangsi-max/antigravity-codex-conductor/releases/latest) (`0.11.x`) | Yes |
+| Earlier minor series | No |
 
 ## Reporting a Vulnerability
 
@@ -43,5 +43,6 @@ Please include:
 ## Credential & Data Handling Summary
 
 - Conductor reads `~/.codex/config.toml` and probes `~/.codex/auth.json` / `OPENAI_API_KEY` **only** to determine provider names, endpoint types, and whether authentication is configured. Credential values are never returned to MCP clients, never written to logs, and never sent to external services.
-- Optional API keys for user-configured external `codex_ask` providers are stored locally in `<dataDir>/providers.json` (`0o600` on POSIX), masked as `sk-***xxxx` in all responses/UI, and transmitted only in `Authorization: Bearer` headers to that provider's own configured `baseUrl`.
+- External providers default to read-only questions. Their keys are stored in `<dataDir>/providers.json` (`0o600` on POSIX) and masked in the UI. If you opt into `allowCodexCli`, the targeted CLI worker and commands it starts can inherit the provider key. Use that mode only with trusted workspaces.
+- Invocation records and saved transcripts can include prompts, file paths, changes and model output. Review them before sharing. Redaction is best effort, and clearing tasks leaves saved exports intact.
 - For full asset boundaries, network egress inventory, process execution rules, and known unmitigated risks, see [docs/threat-model.md](./docs/threat-model.md).

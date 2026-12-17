@@ -46,6 +46,7 @@ This copies the plugin bundle in-place to `~/.gemini/config/plugins/codex-conduc
    - Never log, return, or commit API keys, bearer tokens, private URLs, or personal user directories.
 6. **Bilingual Documentation**:
    - Keep `README.md` and `docs/README.zh-CN.md` synchronized when adding tools, changing CLI flags, or updating workflows.
+   - For a release or UI change, [refresh the screenshots, demo GIFs and social preview](./docs/demo-script.md#refresh-the-images-for-a-release) with the bundled UI and sample data.
 
 ---
 
